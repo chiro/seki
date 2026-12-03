@@ -272,6 +272,7 @@ instance Arbitrary EventHistory where
           , (2, labelled "OutputCreated" OutputCreated <$> output')
           , (1, labelled "OutputRemoved" OutputRemoved <$> output')
           , (1, labelled "WindowInteraction" WindowInteraction <$> window)
+          , (1, labelled "OutputInteraction" OutputInteraction <$> output')
           , (1, labelled "FullscreenRequested" FullscreenRequested <$> window)
           , (1, labelled "ExitFullscreenRequested" ExitFullscreenRequested <$> window)
           , (3, labelled "StartOp" StartOp <$> opRequest window)

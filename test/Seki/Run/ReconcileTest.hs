@@ -3,29 +3,30 @@
 module Seki.Run.ReconcileTest (tests) where
 
 import Control.Exception (onException)
+import Data.ByteString qualified as ByteString
 import Data.Set qualified as Set
 import Seki.Internal.Core.Action (sendMessage, windows)
 import Seki.Internal.Core.Geometry (mkSize)
 import Seki.Internal.Core.Layout (ChangeLayout (..), (|||))
 import Seki.Internal.Core.ManageHook (idHook)
 import Seki.Internal.Core.Scene (defaultSceneStyle)
-import Seki.Internal.Core.StackSet (WindowId (..), view)
-import Seki.Internal.Core.State (CoreState (..))
+import Seki.Internal.Core.StackSet (OutputId (..), Screen (..), StackSet (..), WindowId (..), view)
+import Seki.Internal.Core.State (CoreState (..), Workspaces (..))
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Internal.Layout.Tall (Tall (..))
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Run.Inventory (RiverDimensionsHint (..))
-import Seki.Run.MockRiver (encodedFrame, expectMockSuccess, expectRight, handshake, newFrameReader, receiveExpectedRequest, receiveKeyBindingRequest, receiveLayerShellOutputRequest, receiveLayerShellSeatRequest, receiveNewIdRequest, requireObjectId, runMock, sendFrames, withRuntimePair)
+import Seki.Run.MockRiver (callbackDoneFrame, encodedFrame, expectMockSuccess, expectRight, handshake, newFrameReader, receiveExpectedRequest, receiveFrame, receiveGlobalBind, receiveKeyBindingRequest, receiveLayerShellOutputRequest, receiveLayerShellSeatRequest, receiveNewIdRequest, receiveRuntimeBinds, receiveStartupRequests, registryGlobalFrame, requireObjectId, runMock, sendFrames, withRuntimePair)
 import Seki.Run.Policy (PolicyConfig (..), newPolicy, policyRuntimeHandlers, readPolicyState)
 import Seki.Run.Reconcile (clampToHint)
 import Seki.Run.Runtime (RiverExit (..), openRiverSessionAt, runRiverSession)
 import Seki.Run.Xkb (RiverKeyBinding (..))
-import Seki.Wire.Arguments (putInt, putNewId, putNullableObject, putObject, putUint)
+import Seki.Wire.Arguments (DecodeResult (..), getNewId, getObject, getUint, putInt, putNewId, putNullableObject, putObject, putUint, runCompleteArgumentDecoder)
 import Seki.Wire.Connection.ObjectTable (defaultObjectLimit)
 import Seki.Wire.Transport (closeTransport)
-import Seki.Wire.Types (Opcode (..))
+import Seki.Wire.Types (Opcode (..), RawFrame (..))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, testCase, (@?=))
+import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase, (@?=))
 
 tests :: TestTree
 tests =
@@ -36,6 +37,7 @@ tests =
     , testCase "respects layer focus and recovers on every focus_none report" testLayerFocus
     , testCase "focuses the window again after river unlocks the session" testUnlockFocus
     , testCase "flags a single Tall window tiled on every edge" testSingleTall
+    , testCase "reconciles per-output backdrops, handles shell-surface clicks, resets cursor shape, and tears down cleanly" testOutputBackdrop
     , testGroup
         "Tolerate proposals"
         [ testCase "no hint, or a hint of zeros, leaves the tile size" $ do
@@ -609,3 +611,196 @@ testSingleTall = withRuntimePair $ \target peer -> do
   result <- runRiverSession session
   expectMockSuccess done
   result @?= Right RiverEnded
+
+testOutputBackdrop :: Assertion
+testOutputBackdrop = withRuntimePair $ \target peer -> do
+  window <- requireObjectId 0xff000070
+  out1 <- requireObjectId 0xff000071
+  out2 <- requireObjectId 0xff000072
+  seat <- requireObjectId 0xff000073
+  staleShell <- requireObjectId 0x00009999
+  policy <- expectRight =<< newPolicy (PolicyConfig [] [] Full [1 :: Int, 2] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ()))
+  done <- runMock $ flip onException (closeTransport peer) $ do
+    reader <- newFrameReader
+    (registry, callback) <- receiveStartupRequests reader peer
+    sendFrames
+      peer
+      [ registryGlobalFrame registry 7 "river_window_manager_v1" 4
+      , registryGlobalFrame registry 8 "river_xkb_bindings_v1" 3
+      , registryGlobalFrame registry 9 "river_layer_shell_v1" 1
+      , registryGlobalFrame registry 10 "wl_compositor" 6
+      , registryGlobalFrame registry 11 "wp_viewporter" 1
+      , registryGlobalFrame registry 12 "wp_single_pixel_buffer_manager_v1" 1
+      , registryGlobalFrame registry 13 "wp_cursor_shape_manager_v1" 2
+      , registryGlobalFrame registry 14 "wl_seat" 9
+      , callbackDoneFrame callback 1
+      ]
+    (manager, _, layerShell) <- receiveRuntimeBinds reader peer
+    compositor <- receiveGlobalBind reader peer "compositor" 10 "wl_compositor" 4
+    viewporter <- receiveGlobalBind reader peer "viewporter" 11 "wp_viewporter" 1
+    singlePixel <- receiveGlobalBind reader peer "single pixel" 12 "wp_single_pixel_buffer_manager_v1" 1
+    transparentBuf <- receiveNewIdAndUints reader peer singlePixel (Opcode 1) [0, 0, 0, 0]
+    cursorMgr <- receiveGlobalBind reader peer "cursor shape" 13 "wp_cursor_shape_manager_v1" 1
+    let request sender opcode args = receiveExpectedRequest reader peer sender (Opcode opcode) args
+        event sender opcode args = encodedFrame sender (Opcode opcode) args
+        start = sendFrames peer [event manager 2 (pure ())]
+        render = sendFrames peer [event manager 3 (pure ())]
+        border focused = request window 8 (putUint 15 >> putInt 2 >> mapM_ putUint (if focused then [0, 0x80000000, 0xffffffff, 0xffffffff] else [0x40000000, 0x40000000, 0x40000000, 0xffffffff]))
+        receiveBackdrop = do
+          surf <- receiveNewIdRequest reader peer compositor (Opcode 0)
+          shell <- receiveNewIdAndObject reader peer manager (Opcode 5) surf
+          bdNode <- receiveNewIdRequest reader peer shell (Opcode 1)
+          vp <- receiveNewIdAndObject reader peer viewporter (Opcode 1) surf
+          pure (surf, shell, bdNode, vp)
+        expectBackdropMap (surf, shell, bdNode, vp) place pos (w, h) = do
+          if place then request bdNode 3 (pure ()) else pure ()
+          case pos of
+            Just (x, y) -> request bdNode 1 (putInt x >> putInt y)
+            Nothing -> pure ()
+          request shell 2 (pure ())
+          request surf 1 (putNullableObject (Just transparentBuf) >> putInt 0 >> putInt 0)
+          request vp 2 (putInt w >> putInt h)
+          request surf 6 (pure ())
+        expectBackdropUnmap (surf, shell, _, vp) = do
+          request shell 2 (pure ())
+          request surf 1 (putNullableObject Nothing >> putInt 0 >> putInt 0)
+          request vp 2 (putInt (-1) >> putInt (-1))
+          request surf 6 (pure ())
+    sendFrames
+      peer
+      [ event manager 6 (putNewId window)
+      , event manager 7 (putNewId out1)
+      , event manager 7 (putNewId out2)
+      , event manager 8 (putNewId seat)
+      ]
+    node <- receiveNewIdRequest reader peer window (Opcode 2)
+    ls1 <- receiveLayerShellOutputRequest reader peer layerShell out1
+    bd1@(_, _, _, _) <- receiveBackdrop
+    ls2 <- receiveLayerShellOutputRequest reader peer layerShell out2
+    bd2@(bdSurf2, bdShell2, bdNode2, bdVp2) <- receiveBackdrop
+    layerSeat <- receiveLayerShellSeatRequest reader peer layerShell seat
+    sendFrames peer [event seat 1 (putUint 14)]
+    wlSeat <- receiveGlobalBind reader peer "wl_seat" 14 "wl_seat" 5
+    sendFrames peer [event wlSeat 0 (putUint 1)]
+    wlPtr <- receiveNewIdRequest reader peer wlSeat (Opcode 0)
+    cursorDev <- receiveNewIdAndObject reader peer cursorMgr (Opcode 1) wlPtr
+    sendFrames
+      peer
+      [ event out1 2 (putInt 0 >> putInt 0)
+      , event out1 3 (putInt 800 >> putInt 600)
+      , event out2 2 (putInt 800 >> putInt 0)
+      , event out2 3 (putInt 800 >> putInt 600)
+      , event ls1 0 (putInt 0 >> putInt 0 >> putInt 800 >> putInt 600)
+      , event ls2 0 (putInt 800 >> putInt 0 >> putInt 800 >> putInt 600)
+      ]
+    start
+    request window 7 (pure ())
+    request window 14 (putUint 4)
+    request window 9 (putUint 15)
+    request window 3 (putInt 796 >> putInt 596)
+    request ls1 1 (pure ())
+    request seat 3 (pure ())
+    request manager 2 (pure ())
+    sendFrames peer [event window 2 (putInt 796 >> putInt 596)]
+    render
+    request node 1 (putInt 2 >> putInt 2)
+    request window 22 (putInt 0 >> putInt 0 >> putInt 796 >> putInt 596)
+    expectBackdropMap bd1 True (Just (0, 0)) (800, 600)
+    expectBackdropMap bd2 True (Just (800, 0)) (800, 600)
+    request node 2 (pure ())
+    border True
+    request window 5 (pure ())
+    request manager 4 (pure ())
+    request manager 3 (pure ())
+    start
+    request ls1 1 (pure ())
+    request seat 1 (putObject window)
+    request manager 2 (pure ())
+    render
+    request manager 4 (pure ())
+    -- Entering the backdrop surface resets the cursor shape to default.
+    sendFrames peer [event wlPtr 0 (putUint 42 >> putObject bdSurf2 >> putInt 256 >> putInt 512)]
+    request cursorDev 1 (putUint 42 >> putUint 1)
+    -- Clicking empty output 2 focuses output 2, updates default layer-shell output, clears keyboard focus, and unfocuses window borders.
+    sendFrames peer [event seat 5 (putObject bdShell2)]
+    start
+    request ls2 1 (pure ())
+    request seat 3 (pure ())
+    request manager 2 (pure ())
+    afterEmptyClick <- readPolicyState policy
+    case coreWorkspaces afterEmptyClick of
+      AttachedState ss _ -> output (current ss) @?= OutputId 0xff000072
+      HeadlessState _ -> assertFailure "expected attached state after empty-output click"
+    render
+    border False
+    request manager 4 (pure ())
+    -- Clicking output 1's backdrop reclaims non-exclusive layer focus and refocuses window on output 1.
+    sendFrames peer [event layerSeat 1 (pure ())]
+    start
+    request ls2 1 (pure ())
+    request manager 2 (pure ())
+    render
+    request manager 4 (pure ())
+    let (_, bdShell1, _, _) = bd1
+    sendFrames peer [event seat 5 (putObject bdShell1), event seat 5 (putObject staleShell)]
+    start
+    request ls1 1 (pure ())
+    request seat 1 (putObject window)
+    request manager 2 (pure ())
+    render
+    border True
+    request manager 4 (pure ())
+    -- Zero usable area unmaps output 2's backdrop; positive usable area remaps it without re-placing at bottom.
+    sendFrames peer [event ls2 0 (putInt 800 >> putInt 0 >> putInt 0 >> putInt 600)]
+    start
+    request ls1 1 (pure ())
+    request manager 2 (pure ())
+    render
+    expectBackdropUnmap bd2
+    request manager 4 (pure ())
+    sendFrames peer [event ls2 0 (putInt 800 >> putInt 32 >> putInt 800 >> putInt 568)]
+    start
+    request ls1 1 (pure ())
+    request manager 2 (pure ())
+    render
+    expectBackdropMap bd2 False (Just (800, 32)) (800, 568)
+    request manager 4 (pure ())
+    -- Removing output 2 and seat 1 tears down backdrop and cursor objects in dependency order.
+    sendFrames peer [event out2 0 (pure ()), event seat 0 (pure ())]
+    request bdVp2 0 (pure ())
+    request bdNode2 0 (pure ())
+    request bdShell2 0 (pure ())
+    request bdSurf2 0 (pure ())
+    request ls2 0 (pure ())
+    request out2 0 (pure ())
+    request cursorDev 0 (pure ())
+    request wlPtr 1 (pure ())
+    request wlSeat 3 (pure ())
+    request layerSeat 0 (pure ())
+    request seat 0 (pure ())
+    closeTransport peer
+  session <- expectRight =<< openRiverSessionAt target defaultObjectLimit (policyRuntimeHandlers policy)
+  result <- runRiverSession session
+  expectMockSuccess done
+  result @?= Right RiverEnded
+ where
+  receiveNewIdAndObject reader peer sender opcode expectedObject = do
+    frame <- receiveFrame reader peer
+    assertEqual "sender" sender (rawFrameSender frame)
+    assertEqual "opcode" opcode (rawFrameOpcode frame)
+    case runCompleteArgumentDecoder ((,) <$> getNewId <*> getObject) (rawFramePayload frame) ([] :: [()]) of
+      Done (newId, actualObj) remaining []
+        | ByteString.null remaining -> do
+            assertEqual "referenced object" expectedObject actualObj
+            pure newId
+      other -> assertFailure ("unexpected new_id+object payload: " <> show other)
+  receiveNewIdAndUints reader peer sender opcode expectedUints = do
+    frame <- receiveFrame reader peer
+    assertEqual "sender" sender (rawFrameSender frame)
+    assertEqual "opcode" opcode (rawFrameOpcode frame)
+    case runCompleteArgumentDecoder ((,) <$> getNewId <*> mapM (const getUint) expectedUints) (rawFramePayload frame) ([] :: [()]) of
+      Done (newId, actualUints) remaining []
+        | ByteString.null remaining -> do
+            assertEqual "uint arguments" expectedUints actualUints
+            pure newId
+      other -> assertFailure ("unexpected new_id+uints payload: " <> show other)

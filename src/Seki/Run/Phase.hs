@@ -39,6 +39,10 @@ module Seki.Run.Phase (
   placeNodeBottom,
   placeNodeAbove,
   placeNodeBelow,
+  syncShellSurfaceNextCommit,
+  attachSurfaceBuffer,
+  setViewportDestination,
+  commitSurface,
 )
 where
 
@@ -49,6 +53,8 @@ import Data.Word (Word32)
 import Seki.Protocol.RiverLayerShellV1 qualified as LayerShell
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.RiverXkbBindingsV1 qualified as Xkb
+import Seki.Protocol.Viewporter qualified as Viewporter
+import Seki.Protocol.Wayland qualified as Wayland
 import Seki.Wire.Binding (Interface, RequestEncoder)
 import Seki.Wire.Connection (Connection, ConnectionError, submitRequest)
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
@@ -320,3 +326,35 @@ placeNodeBelow node other =
     River.riverNodeV1Interface
     node
     (River.encodeRiverNodeV1PlaceBelow (objectId other))
+
+-- | Synchronize the shell surface's next commit with this render sequence's @render_finish@.
+syncShellSurfaceNextCommit :: Object River.RiverShellSurfaceV1 -> RenderM ()
+syncShellSurfaceNextCommit shellSurface =
+  phaseRequest
+    River.riverShellSurfaceV1Interface
+    shellSurface
+    River.encodeRiverShellSurfaceV1SyncNextCommit
+
+-- | Attach (or detach with 'Nothing') a buffer to a shell surface before committing it in a render sequence.
+attachSurfaceBuffer :: Object Wayland.WlSurface -> Maybe (Object Wayland.WlBuffer) -> Int32 -> Int32 -> RenderM ()
+attachSurfaceBuffer surface buffer x y =
+  phaseRequest
+    Wayland.wlSurfaceInterface
+    surface
+    (Wayland.encodeWlSurfaceAttach (objectId <$> buffer) x y)
+
+-- | Set a shell surface's viewport destination size before committing it in a render sequence.
+setViewportDestination :: Object Viewporter.WpViewport -> Int32 -> Int32 -> RenderM ()
+setViewportDestination viewport width height =
+  phaseRequest
+    Viewporter.wpViewportInterface
+    viewport
+    (Viewporter.encodeWpViewportSetDestination width height)
+
+-- | Commit a shell surface's pending buffer and viewport state during a render sequence.
+commitSurface :: Object Wayland.WlSurface -> RenderM ()
+commitSurface surface =
+  phaseRequest
+    Wayland.wlSurfaceInterface
+    surface
+    Wayland.encodeWlSurfaceCommit

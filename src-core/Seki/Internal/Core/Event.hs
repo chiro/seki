@@ -22,7 +22,7 @@ import Seki.Internal.Core.PointerOp qualified as PointerOp
 import Seki.Internal.Core.Scratchpad (closePad, managePad)
 import Seki.Internal.Core.Scratchpad.Types (Scratchpad)
 import Seki.Internal.Core.StackSet (OutputId, WindowId)
-import Seki.Internal.Core.State (CoreState (..), addOutput, applyOpInput, focusWindowIn, normalizeCore, overWorkspaces, removeOutput, startPointerOp)
+import Seki.Internal.Core.State (CoreState (..), addOutput, applyOpInput, focusOutputIn, focusWindowIn, normalizeCore, overWorkspaces, removeOutput, startPointerOp)
 
 -- | A change river reported, or a key binding's action.
 data CoreEvent i l
@@ -32,6 +32,8 @@ data CoreEvent i l
   | OutputRemoved OutputId
   | -- | A click or other interaction with the window (click-to-focus).
     WindowInteraction WindowId
+  | -- | A click or other interaction on an output's unoccupied area.
+    OutputInteraction OutputId
   | -- | The client asked to be fullscreen. Its output hint is ignored: the
     -- window goes fullscreen on its own workspace's output.
     FullscreenRequested WindowId
@@ -60,6 +62,7 @@ reduce definitions hook event st = case event of
   OutputCreated o -> (overWorkspaces (addOutput o) st, [])
   OutputRemoved o -> (overWorkspaces (removeOutput o) st, [])
   WindowInteraction w -> (overWorkspaces (focusWindowIn w) st, [])
+  OutputInteraction o -> (overWorkspaces (focusOutputIn o) st, [])
   FullscreenRequested w -> (st{coreFullscreen = Set.insert w (coreFullscreen st)}, [])
   ExitFullscreenRequested w -> (st{coreFullscreen = Set.delete w (coreFullscreen st)}, [])
   StartOp request -> (startPointerOp request st, [])

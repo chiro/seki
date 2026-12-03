@@ -13,11 +13,13 @@ module Seki.Run.Inventory (
   riverInventoryOutputs,
   lookupRiverWindow,
   lookupRiverOutput,
+  lookupRiverOutputByShellSurface,
   riverOutputRectangle,
   addRiverWindow,
   addRiverOutput,
   attachRiverWindowNode,
   attachRiverOutputLayerShell,
+  attachRiverOutputBackdrop,
   attachRiverOutputWlOutput,
   applyWlOutputEvent,
   applyRiverWindowEvent,
@@ -26,6 +28,7 @@ module Seki.Run.Inventory (
 )
 where
 
+import Data.Foldable (find)
 import Data.Int (Int32)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -36,6 +39,7 @@ import Seki.Internal.Core.Geometry (GeometryError, Point (..), Rect, mkRect, mkS
 import Seki.Protocol.RiverLayerShellV1 qualified as LayerShell
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.Wayland qualified as Wayland
+import Seki.Run.Backdrop (RiverOutputBackdrop (..))
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (ObjectId)
 
@@ -91,6 +95,7 @@ data RiverOutputState = RiverOutputState
   , riverOutputPosition :: Maybe RiverPoint
   , riverOutputDimensions :: Maybe RiverSize
   , riverOutputLayerShell :: Maybe (Object LayerShell.RiverLayerShellOutputV1)
+  , riverOutputBackdrop :: Maybe RiverOutputBackdrop
   , riverOutputUsableArea :: Maybe Rect
   -- ^ The latest @non_exclusive_area@, in global coordinates. The planner
   -- reads it; it stays 'Nothing' until river sends the first one.
@@ -118,6 +123,7 @@ data RiverInventoryError
   | RiverInventoryRepeatedOutputName ObjectId
   | RiverInventoryWindowNodeAlreadyAttached ObjectId
   | RiverInventoryOutputLayerShellAlreadyAttached ObjectId
+  | RiverInventoryOutputBackdropAlreadyAttached ObjectId
   | RiverInventoryInvalidUsableArea ObjectId GeometryError
   deriving (Eq, Show)
 
@@ -135,6 +141,11 @@ lookupRiverWindow identifier = Map.lookup identifier . inventoryWindows
 
 lookupRiverOutput :: ObjectId -> RiverInventory -> Maybe RiverOutputState
 lookupRiverOutput identifier = Map.lookup identifier . inventoryOutputs
+
+-- | Find the live output whose transparent backdrop owns this @river_shell_surface_v1@ id.
+lookupRiverOutputByShellSurface :: ObjectId -> RiverInventory -> Maybe RiverOutputState
+lookupRiverOutputByShellSurface shellSurfaceId =
+  find (maybe False ((== shellSurfaceId) . objectId . backdropShellSurface) . riverOutputBackdrop) . riverInventoryOutputs
 
 riverOutputRectangle :: RiverOutputState -> Maybe RiverRectangle
 riverOutputRectangle output = do
@@ -183,6 +194,7 @@ addRiverOutput output inventory = do
           , riverOutputPosition = Nothing
           , riverOutputDimensions = Nothing
           , riverOutputLayerShell = Nothing
+          , riverOutputBackdrop = Nothing
           , riverOutputUsableArea = Nothing
           }
   pure
@@ -221,6 +233,17 @@ attachRiverOutputLayerShell output layerShell inventory = do
   case riverOutputLayerShell current of
     Just _ -> Left (RiverInventoryOutputLayerShellAlreadyAttached (objectId output))
     Nothing -> Right (updateOutput current{riverOutputLayerShell = Just layerShell} inventory)
+
+attachRiverOutputBackdrop ::
+  Object River.RiverOutputV1 ->
+  RiverOutputBackdrop ->
+  RiverInventory ->
+  Either RiverInventoryError RiverInventory
+attachRiverOutputBackdrop output backdrop inventory = do
+  current <- requireOutput output inventory
+  case riverOutputBackdrop current of
+    Just _ -> Left (RiverInventoryOutputBackdropAlreadyAttached (objectId output))
+    Nothing -> Right (updateOutput current{riverOutputBackdrop = Just backdrop} inventory)
 
 applyRiverLayerShellOutputEvent ::
   Object River.RiverOutputV1 ->

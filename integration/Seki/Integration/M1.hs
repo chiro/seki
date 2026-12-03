@@ -103,6 +103,7 @@ m1Scenarios =
   , scenario "m1-layer-exclusive-zone" 1 layerScenario
   , scenario "m1-layer-focus" 1 layerFocusScenario
   , scenario "m1-output-readd" 2 outputScenario
+  , scenario "m1-empty-output-click" 2 emptyOutputClickScenario
   ]
  where
   scenario name count run = (name, withFixture m1Config name count run)
@@ -257,6 +258,48 @@ outputScenario fixture probe = do
   press fixture One
   picture fixture "explicit greedy view restores tag one to first head" [(first, pair True), (second, [full Blue False])]
   delivery fixture probe [a, b, c] b
+
+emptyOutputClickScenario :: Fixture -> Probe -> IO ()
+emptyOutputClickScenario fixture probe = do
+  a <- openWindow probe Red
+  (first, second) <- twoOutputNames fixture
+  picture fixture "initial window focused on first output, second empty" [(first, [full Red True]), (second, [])]
+  delivery fixture probe [a] a
+  -- Click empty space on the second output: moves StackSet current to output 2, clears keyboard focus, and unfocuses window a.
+  click (mSocket fixture) (1600, 600) (1200, 300)
+  _ <- waitUntil "empty-output click focuses second output workspace" assertionTimeoutMicroseconds (coreWorkspaces <$> readPolicyState (mPolicy fixture)) (\case AttachedState ss _ -> SS.currentTag ss == "2"; HeadlessState _ -> False)
+  _ <- waitUntil "empty-output click clears keyboard focus" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== Nothing) . keyboardOwner)
+  picture fixture "first window unfocused while second stays visually empty" [(first, [full Red False]), (second, [])]
+  -- Workspace switching and new windows now target the clicked second output.
+  press fixture Three
+  _ <- waitUntil "workspace switch targets clicked second output" assertionTimeoutMicroseconds (coreWorkspaces <$> readPolicyState (mPolicy fixture)) (\case AttachedState ss _ -> SS.currentTag ss == "3"; HeadlessState _ -> False)
+  b <- openWindowWith probe (windowSpec Green){specCommit = CommitFixed 300 200}
+  picture fixture "new fixed-size window opens on clicked second output" [(first, [full Red False]), (second, [Paint Green (Box 2 2 300 200) True])]
+  delivery fixture probe [a, b] b
+  -- Clicking window a on the first output still moves focus back to a.
+  click (mSocket fixture) (1600, 600) (400, 300)
+  picture fixture "window click returns focus to first output" [(first, [full Red True]), (second, [Paint Green (Box 2 2 300 200) False])]
+  delivery fixture probe [a, b] a
+  -- Clicking unoccupied space beside window b on the second output focuses output 2 and its window b.
+  click (mSocket fixture) (1600, 600) (1400, 450)
+  picture fixture "unoccupied workspace click focuses second output and its window" [(first, [full Red False]), (second, [Paint Green (Box 2 2 300 200) True])]
+  delivery fixture probe [a, b] b
+  -- Switch second output back to empty workspace 2, open an on-demand layer bar, verify clicks on the bar work and clicking empty output 2 reclaims focus.
+  press fixture Two
+  _ <- waitUntil "second output switches to empty workspace" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== Nothing) . keyboardOwner)
+  click (mSocket fixture) (1600, 600) (400, 300)
+  delivery fixture probe [a, b] a
+  withLayer fixture Layer.KeyboardInteractivityOnDemand $ do
+    mapped <- layerTakesKeyboard fixture probe "mapped on-demand layer"
+    picture fixture "layer focus draws unfocused border on first output" [(first, [Paint Red (Box 2 34 796 564) False]), (second, [])]
+    -- Click the top layer bar itself: layer keeps focus (not eaten by backdrop).
+    click (mSocket fixture) (1600, 600) (400, 16)
+    layerKeepsKeyboard fixture probe mapped "after clicking top layer bar"
+    -- Click empty space on the second output: reclaims non-exclusive layer focus and moves current to second output.
+    click (mSocket fixture) (1600, 600) (1200, 300)
+    _ <- waitUntil "empty-output click ends non-exclusive layer focus" assertionTimeoutMicroseconds (seatLayerFocus fixture) (\(current, focus) -> current > mapped && focus == RiverLayerFocusNone)
+    _ <- waitUntil "empty-output click selects second output workspace" assertionTimeoutMicroseconds (coreWorkspaces <$> readPolicyState (mPolicy fixture)) (\case AttachedState ss _ -> SS.currentTag ss == "2"; HeadlessState _ -> False)
+    pure ()
 
 twoOutputNames :: Fixture -> IO (Text, Text)
 twoOutputNames fixture = case mOutputs fixture of

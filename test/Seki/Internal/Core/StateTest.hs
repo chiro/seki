@@ -26,6 +26,7 @@ import Seki.Internal.Core.State (
   WorkspaceTagError (..),
   Workspaces (..),
   addOutput,
+  focusOutputIn,
   focusWindowIn,
   fromWorkspaces,
   manageWindow,
@@ -157,6 +158,21 @@ tests =
         , testCase "changes nothing while headless" $
             let st = HeadlessState (HeadlessWorkspaces (wsWith 'a' (Stack w2 [] [w1])) [ws 'b'] Map.empty)
              in focusWindowIn w1 st @?= st
+        ]
+    , testGroup
+        "focusing an output"
+        [ testCase "makes an empty visible output current while keeping other workspaces on their screens" $
+            focusOutputIn o2 (AttachedState (StackSet (Screen (wsWith 'a' (Stack w1 [] [])) o1) [Screen (ws 'b') o2] [ws 'c'] Map.empty) [])
+              @?= AttachedState (StackSet (Screen (ws 'b') o2) [Screen (wsWith 'a' (Stack w1 [] [])) o1] [ws 'c'] Map.empty) []
+        , testCase "makes a non-empty visible output current and keeps its stack focus" $
+            focusOutputIn o2 (AttachedState (StackSet (Screen (wsWith 'a' (Stack w1 [] [])) o1) [Screen (wsWith 'b' (Stack w3 [] [w2])) o2] [] Map.empty) [])
+              @?= AttachedState (StackSet (Screen (wsWith 'b' (Stack w3 [] [w2])) o2) [Screen (wsWith 'a' (Stack w1 [] [])) o1] [] Map.empty) []
+        , testCase "leaves the current, unassigned, unknown, and headless states unchanged" $ do
+            let withUnassigned = addOutput o4 full
+            focusOutputIn o1 withUnassigned @?= withUnassigned
+            focusOutputIn o4 withUnassigned @?= withUnassigned
+            focusOutputIn o5 withUnassigned @?= withUnassigned
+            focusOutputIn o1 initial @?= initial
         ]
     , testGroup
         "hotplug properties"

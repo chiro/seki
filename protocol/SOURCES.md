@@ -65,6 +65,10 @@ retain their v0.4.5 source pin. Arrays remain opaque in generated bindings.
   - `wayland-protocols/ext-image-capture-source-v1.xml`
   - `wayland-protocols/ext-image-copy-capture-v1.xml`
   - `wayland-protocols/ext-foreign-toplevel-list-v1.xml`
+  - `wayland-protocols/viewporter.xml`
+  - `wayland-protocols/single-pixel-buffer-v1.xml`
+  - `wayland-protocols/cursor-shape-v1.xml`
+  - `wayland-protocols/tablet-unstable-v2.xml`
 - Upstream: <https://gitlab.freedesktop.org/wayland/wayland-protocols>
 - Tag: `1.49`
 - Commit: `ee78491a237eaff9389a0ccf8680521d074407d3`
@@ -73,10 +77,19 @@ retain their v0.4.5 source pin. Arrays remain opaque in generated bindings.
 - Use: the native integration fixture binds xdg-shell and the two image capture
   protocols. The scanner also uses xdg-shell to resolve layer-shell's `xdg_popup`.
   ext-foreign-toplevel-list is a reference for capture-source validation only.
-- Staging sources at the same tag and commit:
+  seki binds `wp_viewporter`, `wp_single_pixel_buffer_manager_v1`, and
+  `wp_cursor_shape_manager_v1` when advertised to map transparent per-output
+  `river_shell_surface_v1` backdrops and restore the default cursor shape over
+  them; `tablet-unstable-v2.xml` is a scanner reference only (for
+  `cursor-shape-v1`'s `zwp_tablet_tool_v2` argument).
+- Additional sources at the same tag and commit:
+  - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/stable/viewporter/viewporter.xml>
   - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/staging/ext-image-capture-source/ext-image-capture-source-v1.xml>
   - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml>
   - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml>
+  - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/staging/single-pixel-buffer/single-pixel-buffer-v1.xml>
+  - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/staging/cursor-shape/cursor-shape-v1.xml>
+  - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/1.49/unstable/tablet/tablet-unstable-v2.xml>
 
 ## wlr-protocols
 

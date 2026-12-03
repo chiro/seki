@@ -52,15 +52,16 @@ import Data.Either (fromRight)
 import Data.Int (Int32)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Seki.Internal.Core.Geometry (Point (..), Rect, Size, mkRect, mkSize, rectHeight, rectOrigin, rectSize, rectWidth, rectX, rectY, sizeHeight, sizeWidth)
 import Seki.Internal.Core.Layout (SizePolicy (..))
 import Seki.Internal.Core.PointerOp (HEdge (..), OpId, ResizeEdges (..), SeatId (..), VEdge (..))
 import Seki.Internal.Core.Scene (BorderColor (..), DesiredScene (..), Placement (..), SceneStyle (..), placementShown, stackWindows)
 import Seki.Internal.Core.StackSet (OutputId (..), WindowId (..))
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
-import Seki.Run.Inventory (RiverDimensionsHint (..), RiverInventory, RiverOutputState (..), RiverSize (..), RiverWindowState (..), lookupRiverOutput, lookupRiverWindow, riverInventoryWindows)
-import Seki.Run.Phase (ManageM, RenderM, clearFocus, endPointerOp, exitWindowFullscreen, focusWindow, fullscreenWindow, hideWindow, informResizeEnd, informResizeStart, informWindowFullscreen, informWindowNotFullscreen, placeNodeTop, proposeWindowDimensions, setDefaultLayerShellOutput, setNodePosition, setWindowBorders, setWindowCapabilities, setWindowContentClipBox, setWindowTiled, showWindow, startPointerOp, useWindowSsd)
+import Seki.Run.Backdrop (RiverOutputBackdrop (..))
+import Seki.Run.Inventory (RiverDimensionsHint (..), RiverInventory, RiverOutputState (..), RiverSize (..), RiverWindowState (..), lookupRiverOutput, lookupRiverWindow, riverInventoryOutputs, riverInventoryWindows)
+import Seki.Run.Phase (ManageM, RenderM, attachSurfaceBuffer, clearFocus, commitSurface, endPointerOp, exitWindowFullscreen, focusWindow, fullscreenWindow, hideWindow, informResizeEnd, informResizeStart, informWindowFullscreen, informWindowNotFullscreen, placeNodeBottom, placeNodeTop, proposeWindowDimensions, setDefaultLayerShellOutput, setNodePosition, setViewportDestination, setWindowBorders, setWindowCapabilities, setWindowContentClipBox, setWindowTiled, showWindow, startPointerOp, syncShellSurfaceNextCommit, useWindowSsd)
 import Seki.Run.Runtime (RenderOutcome (..), RiverLayerFocus (..), RiverRuntimeSnapshot (..), RiverSeatBindings (..))
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (ObjectId, mkObjectId, objectIdValue)
@@ -105,13 +106,22 @@ data Applied = Applied
 -- | The seat, its layer focus revision, the focus seki last sent, whether it overrode layer focus, and the op river runs.
 data SeatApplied = SeatApplied (Object River.RiverSeatV1) Integer (Maybe (Maybe WindowId)) Bool (Maybe OpId) deriving (Eq, Show)
 
-data ReconcileState = ReconcileState (Map WindowId Applied) (Map ObjectId SeatApplied) [Object River.RiverNodeV1] deriving (Eq, Show)
+-- | What river last received for one output's transparent backdrop shell surface.
+data BackdropApplied = BackdropApplied
+  { appliedBackdrop :: RiverOutputBackdrop
+  , appliedBackdropPlaced :: Bool
+  , appliedBackdropPosition :: Maybe Point
+  , appliedBackdropSize :: Maybe Size
+  }
+  deriving (Eq, Show)
+
+data ReconcileState = ReconcileState (Map WindowId Applied) (Map ObjectId SeatApplied) [Object River.RiverNodeV1] (Map ObjectId BackdropApplied) deriving (Eq, Show)
 emptyReconcileState :: ReconcileState
-emptyReconcileState = ReconcileState Map.empty Map.empty []
+emptyReconcileState = ReconcileState Map.empty Map.empty [] Map.empty
 
 -- | Each window's content box as last rendered, less what its content clip box hides.
 reconciledBoxes :: ReconcileState -> Map WindowId Rect
-reconciledBoxes (ReconcileState applied _ _) = Map.mapMaybe shownBox applied
+reconciledBoxes (ReconcileState applied _ _ _) = Map.mapMaybe shownBox applied
  where
   shownBox a = do
     r <- appliedRect a
@@ -121,7 +131,7 @@ reconciledBoxes (ReconcileState applied _ _) = Map.mapMaybe shownBox applied
 
 -- | The op river runs on each seat: what seki last sent, not what the core wants.
 reconciledOps :: ReconcileState -> Map SeatId OpId
-reconciledOps (ReconcileState _ seats _) = Map.fromList [(seatIdOf seat, op) | SeatApplied seat _ _ _ (Just op) <- Map.elems seats]
+reconciledOps (ReconcileState _ seats _ _) = Map.fromList [(seatIdOf seat, op) | SeatApplied seat _ _ _ (Just op) <- Map.elems seats]
 
 seatIdOf :: Object River.RiverSeatV1 -> SeatId
 seatIdOf = SeatId . objectIdValue . objectId
@@ -149,7 +159,7 @@ liveStates snapshot old = Map.fromList [(windowIdOf w, release (settle w (previo
     _ -> a
 
 reconcileManage :: Bool -> DesiredScene -> RiverRuntimeSnapshot -> ReconcileState -> (ReconcileState, ManageM ())
-reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking) = (ReconcileState managed seats stacking, plan)
+reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking backdrops) = (ReconcileState managed seats stacking backdrops, plan)
  where
   inventory = riverRuntimeInventory snapshot
   states = liveStates snapshot old
@@ -230,7 +240,7 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking) = 
   currentOutput = sceneOutput scene >>= \(OutputId o) -> mkObjectId o >>= (`lookupRiverOutput` inventory) >>= riverOutputLayerShell
 
 reconcileRender :: SceneStyle -> DesiredScene -> RiverRuntimeSnapshot -> ReconcileState -> (ReconcileState, RenderM RenderOutcome)
-reconcileRender style scene snapshot (ReconcileState old seats oldStacking) = (ReconcileState rendered seats stacking, plan)
+reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBackdrops) = (ReconcileState rendered seats stacking nextBackdrops, plan)
  where
   inventory = riverRuntimeInventory snapshot
   states = liveStates snapshot old
@@ -313,14 +323,60 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking) = (R
       (if shown then showWindow else hideWindow) (riverWindowObject w)
    where
     shown = targets Map.! windowIdOf w /= Hidden
+  backdropSteps = mapMaybe (reconcileBackdrop oldBackdrops) (riverInventoryOutputs inventory)
+  nextBackdrops = Map.fromList [(ident, applied) | (ident, applied, _) <- backdropSteps]
   plan = do
     mapM_ position windows
     mapM_ clipping windows
+    mapM_ (\(_, _, request) -> request) backdropSteps
     unless (stacking == oldStacking) $
       mapM_ placeNodeTop stacking
     mapM_ borders windows
     mapM_ visibility windows
     pure (RenderOutcome (changedFocusVisibility || focusRecovery || superseded || opPending))
+
+reconcileBackdrop :: Map ObjectId BackdropApplied -> RiverOutputState -> Maybe (ObjectId, BackdropApplied, RenderM ())
+reconcileBackdrop oldBackdrops output = do
+  backdrop <- riverOutputBackdrop output
+  let ident = objectId (riverOutputObject output)
+      previous = case Map.lookup ident oldBackdrops of
+        Just applied | appliedBackdrop applied == backdrop -> applied
+        _ -> BackdropApplied backdrop False Nothing Nothing
+      desired = do
+        rect <- riverOutputUsableArea output
+        if rectWidth rect > 0 && rectHeight rect > 0 then Just rect else Nothing
+  pure $ case desired of
+    Just rect ->
+      let pos = rectOrigin rect
+          sz = rectSize rect
+          needsPlace = not (appliedBackdropPlaced previous)
+          needsPos = appliedBackdropPosition previous /= Just pos
+          needsCommit = appliedBackdropSize previous /= Just sz
+          next =
+            previous
+              { appliedBackdropPlaced = True
+              , appliedBackdropPosition = Just pos
+              , appliedBackdropSize = Just sz
+              }
+          request = do
+            when needsPlace (placeNodeBottom (backdropNode backdrop))
+            when needsPos (setNodePosition (backdropNode backdrop) (pointX pos) (pointY pos))
+            when needsCommit $ do
+              syncShellSurfaceNextCommit (backdropShellSurface backdrop)
+              attachSurfaceBuffer (backdropSurface backdrop) (Just (backdropBuffer backdrop)) 0 0
+              setViewportDestination (backdropViewport backdrop) (sizeWidth sz) (sizeHeight sz)
+              commitSurface (backdropSurface backdrop)
+       in (ident, next, request)
+    Nothing ->
+      let wasMapped = isJust (appliedBackdropSize previous)
+          next = previous{appliedBackdropSize = Nothing}
+          request =
+            when wasMapped $ do
+              syncShellSurfaceNextCommit (backdropShellSurface backdrop)
+              attachSurfaceBuffer (backdropSurface backdrop) Nothing 0 0
+              setViewportDestination (backdropViewport backdrop) (-1) (-1)
+              commitSurface (backdropSurface backdrop)
+       in (ident, next, request)
 
 isShownAt :: RenderTarget -> Bool
 isShownAt = \case
