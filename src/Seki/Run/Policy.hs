@@ -77,7 +77,7 @@ import Seki.Run.BuildSession
 import Seki.Run.ConfigBuild (BuildContext, ValidatedTarget)
 import Seki.Run.External
 import Seki.Run.InputSnapshot (inputStatusValue)
-import Seki.Run.Inventory (RiverDimensionsHint (..), RiverInventory, RiverOutputState (..), RiverPoint (..), RiverRectangle (..), RiverWindowState (..), lookupRiverOutput, lookupRiverWindow, riverInventoryOutputs, riverInventoryWindows, riverOutputRectangle)
+import Seki.Run.Inventory (RiverDimensionsHint (..), RiverInventory, RiverOutputState (..), RiverPoint (..), RiverRectangle (..), RiverWindowState (..), lookupRiverOutput, lookupRiverOutputByShellSurface, lookupRiverWindow, riverInventoryOutputs, riverInventoryWindows, riverOutputRectangle)
 import Seki.Run.Phase (ManageM, RenderM, closeWindow)
 import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.Reconcile (ReconcileState, emptyReconcileState, reconcileManage, reconcileRender, reconciledBoxes, reconciledOps)
@@ -178,7 +178,7 @@ data PolicyState i l = PolicyState
   { stateCore :: CoreState i l
   , stateReconcile :: ReconcileState
   , stateScene :: DesiredScene
-  , stateQueue :: [DrainView -> CoreEvent i l]
+  , stateQueue :: [DrainView -> Maybe (CoreEvent i l)]
   -- ^ Newest first.
   , statePendingStartup :: Maybe (Action i l ())
   -- ^ The startup hook until an output arrives.
@@ -260,6 +260,8 @@ policyRuntimeHandlers policy =
           , handleRiverSeatCreated = \_ -> pure ()
           , handleRiverSeatEvent = \seat -> \case
               River.RiverSeatV1WindowInteraction window -> enqueue (WindowInteraction (WindowId (objectIdValue window)))
+              River.RiverSeatV1ShellSurfaceInteraction shellSurface ->
+                enqueueMaybe (fmap (OutputInteraction . outputIdOf . riverOutputObject) . lookupRiverOutputByShellSurface shellSurface . drainInventory)
               River.RiverSeatV1OpDelta dx dy -> enqueueWith (opInput seat (OpMoved dx dy))
               River.RiverSeatV1OpRelease -> enqueueWith (opInput seat OpReleased)
               River.RiverSeatV1Removed -> enqueue (SeatRemoved (seatIdOf seat))
@@ -287,18 +289,19 @@ policyRuntimeHandlers policy =
     StartOp (OpRequest seat window kind origin (drainShownBox view window) (sizeBounds window (drainInventory view)))
   opInput seat input view = OpInput (seatIdOf seat) (drainRiverOp view (seatIdOf seat)) input
   update f = atomicModifyIORef' (policyState policy) (\st -> (f st, ()))
-  enqueueWith = update . queueEvent
+  enqueueMaybe = update . queueEvent
+  enqueueWith f = enqueueMaybe (Just . f)
   enqueue = enqueueWith . const
 
-queueEvent :: (DrainView -> CoreEvent i l) -> PolicyState i l -> PolicyState i l
+queueEvent :: (DrainView -> Maybe (CoreEvent i l)) -> PolicyState i l -> PolicyState i l
 queueEvent event st = st{stateQueue = event : stateQueue st}
 
 outputArrived :: OutputId -> PolicyState i l -> PolicyState i l
 outputArrived o st = case statePendingStartup st of
   Nothing -> arrived
-  Just hook -> (queueEvent (const (RunAction hook)) arrived){statePendingStartup = Nothing}
+  Just hook -> (queueEvent (const (Just (RunAction hook))) arrived){statePendingStartup = Nothing}
  where
-  arrived = queueEvent (const (OutputCreated o)) st
+  arrived = queueEvent (const (Just (OutputCreated o))) st
 
 prepareManagePlan :: (Eq i, Show i, LayoutClass l) => Policy i l -> RiverRuntimeSnapshot -> IO (ManageM ManageOutcome)
 prepareManagePlan policy snapshot = do
@@ -364,7 +367,7 @@ stepManage config canBuild snapshot external stored = (next, ManageStep effects 
   (unordered, notes) = maybe (stateCore stored, []) (\saved -> restoreCore (liveInventoryOf inventory) saved (stateCore stored)) pending
   restored = unordered{coreScreenOrder = screenOrder inventory}
   view = DrainView inventory (shownBox restored previous) (`Map.lookup` reconciledOps previous)
-  events = map ($ view) (reverse (stateQueue stored))
+  events = mapMaybe ($ view) (reverse (stateQueue stored))
   (st, raised) = drainCoreWithScratchpads (policyScratchpads config) (policyManageHook config) (events <> map RunAction external) restored
   intents = interpretIntents raised
   scene =
@@ -403,6 +406,7 @@ stepManage config canBuild snapshot external stored = (next, ManageStep effects 
   liveWindow (WindowId w) =
     riverWindowObject <$> (mkObjectId w >>= (`lookupRiverWindow` inventory))
   isInteraction WindowInteraction{} = True
+  isInteraction OutputInteraction{} = True
   isInteraction (StartOp request) = reqOrigin request == FromBinding
   isInteraction _ = False
   shownBox core reconciledState w = do

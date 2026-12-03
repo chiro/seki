@@ -44,6 +44,7 @@ module Seki.Internal.Core.State (
   manageWindow,
   unmanageWindow,
   focusWindowIn,
+  focusOutputIn,
   syncRaiseOrder,
   syncFullscreen,
   startPointerOp,
@@ -203,6 +204,14 @@ or for an unknown window, nothing changes.
 focusWindowIn :: (Eq i) => WindowId -> Workspaces i l -> Workspaces i l
 focusWindowIn w (AttachedState ss unassigned) = AttachedState (focusWindow w ss) unassigned
 focusWindowIn _ st@HeadlessState{} = st
+
+{- | Make the screen showing this output current, keeping every workspace on
+its screen. Headless, or for an unassigned or unknown output, nothing changes.
+-}
+focusOutputIn :: (Eq i) => OutputId -> Workspaces i l -> Workspaces i l
+focusOutputIn o (AttachedState ss unassigned) =
+  AttachedState (maybe ss (`StackSet.view` ss) (StackSet.lookupWorkspace o ss)) unassigned
+focusOutputIn _ st@HeadlessState{} = st
 
 -- | Focusing a tile leaves the raise order alone (M2-D02). Syncing twice changes nothing more.
 syncRaiseOrder :: CoreState i l -> CoreState i l

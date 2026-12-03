@@ -19,6 +19,10 @@ xdg=protocol/wayland-protocols/xdg-shell.xml
 toplevel=protocol/wayland-protocols/ext-foreign-toplevel-list-v1.xml
 source=protocol/wayland-protocols/ext-image-capture-source-v1.xml
 copy=protocol/wayland-protocols/ext-image-copy-capture-v1.xml
+viewporter=protocol/wayland-protocols/viewporter.xml
+singlepixel=protocol/wayland-protocols/single-pixel-buffer-v1.xml
+cursorshape=protocol/wayland-protocols/cursor-shape-v1.xml
+tablet=protocol/wayland-protocols/tablet-unstable-v2.xml
 wlrlayer=protocol/river/upstream/wlr-layer-shell-unstable-v1.xml
 pointer=protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml
 libinput=protocol/river/river-libinput-config-v1.xml
@@ -52,6 +56,9 @@ generate Seki.Protocol.RiverLayerShellV1 "$river045" src-generated/Seki/Protocol
 generate Seki.Protocol.RiverInputManagementV1 "$river050" src-generated/Seki/Protocol/RiverInputManagementV1.hs "$input" "$wl"
 generate Seki.Protocol.RiverLibinputConfigV1 "$river050" src-generated/Seki/Protocol/RiverLibinputConfigV1.hs "$libinput" "$wl" "$input"
 generate Seki.Protocol.RiverXkbConfigV1 "$river050" src-generated/Seki/Protocol/RiverXkbConfigV1.hs "$xkbconfig" "$wl" "$input"
+generate Seki.Protocol.Viewporter "$protocols149" src-generated/Seki/Protocol/Viewporter.hs "$viewporter" "$wl"
+generate Seki.Protocol.SinglePixelBufferV1 "$protocols149" src-generated/Seki/Protocol/SinglePixelBufferV1.hs "$singlepixel" "$wl"
+generate Seki.Protocol.CursorShapeV1 "$protocols149" src-generated/Seki/Protocol/CursorShapeV1.hs "$cursorshape" "$wl" "$tablet"
 generate Seki.Fixture.Protocol.WlrLayerShellUnstableV1 "$river045" "$fixture/WlrLayerShellUnstableV1.hs" "$wlrlayer" "$wl" "$xdg"
 generate Seki.Fixture.Protocol.WlrVirtualPointerUnstableV1 "$wlr" "$fixture/WlrVirtualPointerUnstableV1.hs" "$pointer" "$wl"
 generate Seki.Fixture.Protocol.XdgShell "$protocols149" "$fixture/XdgShell.hs" "$xdg" "$wl" "$toplevel"

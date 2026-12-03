@@ -94,6 +94,32 @@ reducerTests =
     , testCase "ignores interaction with an unknown window" $
         let (st, _) = drainCore idHook onTwoOutputs initial
          in stepCore idHook (WindowInteraction w3) st @?= (st, [])
+    , testCase "makes an empty output current on output interaction" $
+        drainCore idHook [OutputCreated o1, OutputCreated o2, created w1, OutputInteraction o2] initial
+          @?= ( fromWorkspaces
+                  ( AttachedState
+                      (StackSet (Screen (ws 'b') o2) [Screen (wsWith 'a' (Stack w1 [] [])) o1] [ws 'c'] Map.empty)
+                      []
+                  )
+              , []
+              )
+    , testCase "makes a non-empty output current on output interaction and keeps its focus" $
+        drainCore idHook (onTwoOutputs ++ [OutputInteraction o2]) initial
+          @?= ( fromWorkspaces
+                  ( AttachedState
+                      (StackSet (Screen (wsWith 'b' (Stack w2 [] [])) o2) [Screen (wsWith 'a' (Stack w1 [] [])) o1] [ws 'c'] Map.empty)
+                      []
+                  )
+              , [ReclaimFocus, ReclaimFocus]
+              )
+    , testCase "ignores interaction with an unknown output" $
+        let (st, _) = drainCore idHook onTwoOutputs initial
+         in stepCore idHook (OutputInteraction (OutputId 99)) st @?= (st, [])
+    , testCase "output interaction on another output keeps a fullscreen window fullscreen" $ do
+        let (st, _) = drainCore idHook [OutputCreated o1, OutputCreated o2, created w1, FullscreenRequested w1] initial
+            (after, _) = stepCore idHook (OutputInteraction o2) st
+        coreFullscreen after @?= Set.singleton w1
+        peekCurrent after @?= Nothing
     , testCase "runs the manage hook on each created window's properties" $
         drainCore (appId =? "mpv" --> doShift 'b') [OutputCreated o1, WindowCreated w1 foot, WindowCreated w2 mpv] initial
           @?= (fromWorkspaces (AttachedState (StackSet (Screen (wsWith 'a' (Stack w1 [] [])) o1) [] [wsWith 'b' (Stack w2 [] []), ws 'c'] Map.empty) []), [])
