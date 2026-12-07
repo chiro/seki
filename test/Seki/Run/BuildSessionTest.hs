@@ -31,7 +31,7 @@ import System.Directory
 import System.Environment (setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode)
+import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode, setFileTimes)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, dup, dupTo, openFd)
 import System.Posix.IO.ByteString (fdRead)
 import System.Posix.Types (Fd (..))
@@ -286,6 +286,24 @@ tests =
           (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
           mode <- fileMode <$> getFileStatus (state </> "cabal.config")
           mode .&. 0o777 @?= 0o600
+    , testCase "a successful build leaves no list-bin log" $
+        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+          session <- newBuildSession (pure ()) context
+          (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
+          listDirectory state >>= (@?= []) . filter ("list-bin" `isPrefixOf`)
+    , testCase "a build keeps only the newest logs of each kind" $
+        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+          let old kind n = state </> (kind <> "1-" <> show n <> ".log")
+              kinds = ["build", "list-bin", "resources"]
+          mapM_ (\(kind, n) -> writeFile (old kind n) "" >> setFileTimes (old kind n) (fromIntegral n) (fromIntegral n)) [(kind, n) | kind <- kinds, n <- [1 .. 20 :: Int]]
+          session <- newBuildSession (pure ()) context
+          target <- (requestBuild session >> awaitReady session) `finally` closeBuildSession session
+          names <- listDirectory state
+          let logsOf kind = sort [state </> name | name <- names, (kind <> "1-") `isPrefixOf` name]
+          logsOf "build" @?= sort (map (old "build") [12 .. 20])
+          doesFileExist (validatedLog target) >>= assertBool "the new build log stays"
+          logsOf "list-bin" @?= sort (map (old "list-bin") [11 .. 20])
+          logsOf "resources" @?= sort (map (old "resources") [11 .. 20])
     , testCase "compile success and invalid checker never become ready" $
         fixture "exit 78" $ \context _ -> do
           session <- newBuildSession (pure ()) context
