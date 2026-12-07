@@ -174,7 +174,7 @@ followInstalled resources path = do
     Right content -> do
       let updated = B8.intercalate (B8.singleton '\n') (map line (B8.split '\n' content))
       when (updated /= content) $ do
-        BS.writeFile path updated
+        canonicalizePath path >>= (`writeAtomic` updated)
         hPutStrLn stderr ("seki: pointed " <> path <> " at the installed seki archive and compiler")
  where
   encoded = encodeUtf8 . Text.pack
@@ -215,7 +215,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
       Nothing -> do
         let path = state </> "cabal.config"
         present <- doesPathExist path
-        unless present $ writeFile path ("active-repositories: :none\nremote-repo-cache: " <> (state </> "cache") <> "\nstore-dir: " <> (state </> "store") <> "\n")
+        unless present $ writeAtomic path . encodeUtf8 . Text.pack $ "active-repositories: :none\nremote-repo-cache: " <> (state </> "cache") <> "\nstore-dir: " <> (state </> "store") <> "\n"
         pure path
   let command args = (proc (environment resources) (cabal resources : ("--config-file=" <> cabalConfig) : args)){cwd = Just config}
       flags = ["exe:seki-user", "--offline", "--enable-optimization=2", "-j1"]
@@ -290,6 +290,16 @@ runLogged path handle bound command = do
             Nothing -> ioError (userError "subprocess did not exit after SIGKILL")
             Just _ -> pure ()
     reap 100
+
+{- | Replace a file in one step, so a reader sees its old bytes or its new ones.
+The new file keeps the old one's permissions, or is private when there was
+none.
+-}
+writeAtomic :: FilePath -> BS.ByteString -> IO ()
+writeAtomic path bytes = do
+  mode <- either (const Nothing) (Just . intersectFileModes accessModes . fileMode) <$> try @IOException (getFileStatus path)
+  (temporary, handle) <- openBinaryTempFile (takeDirectory path) (takeFileName path <> "-next")
+  (BS.hPut handle bytes >> hClose handle >> mapM_ (setFileMode temporary) mode >> renameFile temporary path) `onException` (hClose handle >> removeFile temporary)
 
 -- | The 'FilePath' the operating system knows by these bytes.
 pathText :: BS.ByteString -> IO String

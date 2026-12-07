@@ -9,6 +9,8 @@ import Control.Exception (IOException, bracket, bracket_, finally, throwIO, try)
 import Control.Monad (void)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bits ((.&.))
+import Data.ByteString.Char8 qualified as ByteString.Char8
 import Data.IORef
 import Data.List (isPrefixOf, sort)
 import Data.Maybe (isJust)
@@ -29,8 +31,9 @@ import System.Directory
 import System.Environment (setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (createSymbolicLink, readSymbolicLink, setFileMode)
-import System.Posix.IO (OpenMode (WriteOnly), closeFd, defaultFileFlags, dup, dupTo, openFd)
+import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode)
+import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, dup, dupTo, openFd)
+import System.Posix.IO.ByteString (fdRead)
 import System.Posix.Types (Fd (..))
 import System.Timeout (timeout)
 import Test.Tasty
@@ -100,6 +103,28 @@ tests =
           writeFile project "packages: . \"/store/old-seki-config-source/seki-0.1.0.0.tar.gz\" \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/old-ghc/bin/ghc\noptimization: 1\n"
           generate installed config
           readFile project >>= (@?= "packages: . \"/store/new-seki-config-source/seki-0.2.0.0.tar.gz\" \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/new-ghc/bin/ghc\noptimization: 1\n")
+    , testCase "following the installed resources replaces cabal.project in one step and keeps its mode" $
+        fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
+          let project = config </> "cabal.project"
+              old = "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\n"
+          writeFile project old
+          setFileMode project 0o644
+          bracket (openFd project ReadOnly defaultFileFlags) closeFd $ \reader -> do
+            generate resources{archive = "/store/new/seki-0.2.0.0.tar.gz"} config
+            fdRead reader 4096 >>= (@?= ByteString.Char8.pack old)
+          readFile project >>= (@?= "packages: . \"/store/new/seki-0.2.0.0.tar.gz\"\n")
+          mode <- fileMode <$> getFileStatus project
+          mode .&. 0o777 @?= 0o644
+    , testCase "a cabal.project symlink stays a link, and its target follows the installed resources" $
+        fixture "exit 0" $ \(BuildContext resources _ config _) directory -> do
+          let project = config </> "cabal.project"
+              target = directory </> "dotfiles" </> "cabal.project"
+          createDirectory (directory </> "dotfiles")
+          writeFile target "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\n"
+          createSymbolicLink target project
+          generate resources{archive = "/store/new/seki-0.2.0.0.tar.gz"} config
+          readSymbolicLink project >>= (@?= target)
+          readFile target >>= (@?= "packages: . \"/store/new/seki-0.2.0.0.tar.gz\"\n")
     , testCase "a cabal.project that names the installed resources stays byte for byte" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
           let project = config </> "cabal.project"
@@ -255,6 +280,12 @@ tests =
               await ((>= 2) <$> readIORef wakes)
             )
             `finally` closeBuildSession session
+    , testCase "the cabal.config a build writes is private" $
+        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+          session <- newBuildSession (pure ()) context
+          (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
+          mode <- fileMode <$> getFileStatus (state </> "cabal.config")
+          mode .&. 0o777 @?= 0o600
     , testCase "compile success and invalid checker never become ready" $
         fixture "exit 78" $ \context _ -> do
           session <- newBuildSession (pure ()) context
