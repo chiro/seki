@@ -25,6 +25,10 @@ module Seki.Run.ConfigBuild (
   resolve,
   installedResources,
   pathText,
+  pathBytes,
+  startupBuildArguments,
+  candidateResourcesPath,
+  readCandidateResources,
 ) where
 
 import Control.Concurrent (threadDelay)
@@ -237,6 +241,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
       setFileMode candidate 0o500
       runLogged logPath logHandle (Just (10, 1048576)) (proc candidate ["--check"])
       hFlush logHandle
+      pathBytes (renderResources resources) >>= writeAtomic (candidateResourcesPath candidate)
       pure (ValidatedTarget candidate logPath (state </> "profile") resources)
     )
     `catch` \(e :: IOException) -> do
@@ -320,6 +325,25 @@ writeAtomic path bytes = do
 -- | The 'FilePath' the operating system knows by these bytes.
 pathText :: BS.ByteString -> IO String
 pathText bytes = getFileSystemEncoding >>= \encoding -> BS.useAsCStringLen bytes (Foreign.peekCStringLen encoding)
+
+-- | The bytes the operating system knows a path by.
+pathBytes :: String -> IO BS.ByteString
+pathBytes text = getFileSystemEncoding >>= \encoding -> Foreign.withCStringLen encoding text BS.packCStringLen
+
+-- | Arguments the launcher passes to the shipped default runtime when no profile exists yet.
+startupBuildArguments :: [String]
+startupBuildArguments = ["--startup-build"]
+
+-- | Sidecar recording the delivery resources a candidate was built from.
+candidateResourcesPath :: FilePath -> FilePath
+candidateResourcesPath candidate = takeDirectory candidate </> ("resources-" <> takeFileName candidate)
+
+-- | Read the delivery resources recorded for a candidate, if present and valid.
+readCandidateResources :: FilePath -> IO (Maybe Resources)
+readCandidateResources candidate =
+  try @IOException (BS.readFile (candidateResourcesPath candidate) >>= pathText) >>= \case
+    Right text | Right resources <- parseResources text -> pure (Just resources)
+    _ -> pure Nothing
 
 atomicLink :: FilePath -> FilePath -> IO ()
 atomicLink target profile = do

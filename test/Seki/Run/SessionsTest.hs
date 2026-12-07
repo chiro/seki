@@ -13,7 +13,8 @@ import Seki.Internal.Core.Action (restart)
 import Seki.Internal.Core.ManageHook (doShift, idHook)
 import Seki.Internal.Core.Scene (defaultSceneStyle)
 import Seki.Internal.Layout.Full (Full (..))
-import Seki.Run.Config (SekiArgs (..), parseSekiArgs, runConfig, runSessions)
+import Seki.Run.Config (SekiArgs (..), parseSekiArgs, runConfig, runSessions, runSessionsWith)
+import Seki.Run.ConfigBuild (Resources (..), resourceVariables)
 import Seki.Run.IPC (withIPCAt)
 import Seki.Run.MockRiver (FrameReader, encodedPayload, event, expectMockSuccess, handshake, newFrameReader, openRuntimePair, readUntil, receiveFrame, receiveLayerShellOutputRequest, receiveNewIdRequest, requests, requireObjectId, runMock, sendFrames)
 import Seki.Run.Policy (PolicyConfig (..), newPolicy)
@@ -21,10 +22,11 @@ import Seki.Run.Restart (Launch (..), RestartRefusal (..))
 import Seki.Wire.Arguments (putInt, putNewId, putString, putUint)
 import Seki.Wire.Transport (ConnectionTarget (..), ReceivedChunk (..), Transport, closeTransport, receiveChunk)
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..))
-import System.Directory (listDirectory)
+import System.Directory (createDirectoryIfMissing, listDirectory)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (setFileMode)
 import System.Posix.Types (Fd (..))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
@@ -34,13 +36,15 @@ tests =
   testGroup
     "restart sessions"
     [ testCase "no arguments start fresh" $ parseSekiArgs [] @?= Right Run
+    , testCase "--startup-build selects startup build mode" $ parseSekiArgs ["--startup-build"] @?= Right RunStartupBuild
     , testCase "--restore names the state file" $ parseSekiArgs ["--restore", "/run/seki/x.state"] @?= Right (Restore "/run/seki/x.state")
     , testCase "--check selects candidate validation" $ parseSekiArgs ["--check"] @?= Right Check
-    , testCase "any other arguments are a usage error" $ mapM_ (either (const (pure ())) (assertFailure . show) . parseSekiArgs) [["--restore"], ["--restore", "--check"], ["-v"], ["--restore", "a", "b"], ["--check", "--restore", "a"], ["--restore", "a", "--check"], ["--check", "--check"], ["--check", "extra"]]
+    , testCase "any other arguments are a usage error" $ mapM_ (either (const (pure ())) (assertFailure . show) . parseSekiArgs) [["--restore"], ["--restore", "--check"], ["--restore", "--startup-build"], ["--startup-build", "--check"], ["-v"], ["--restore", "a", "b"], ["--check", "--restore", "a"], ["--restore", "a", "--check"], ["--check", "--check"], ["--check", "extra"]]
     , testCase "a failed exec reconnects on the socket path and restores in the same process" testFallback
     , testCase "failed exec reconnects when diagnostic logging fails" (fallbackSession True)
     , testCase "unavailable at startup retries on the socket path" testUnavailableRetry
     , testCase "a state file of an unknown version starts fresh and is deleted" testUnknownVersion
+    , testCase "startup build hands over once and does not repeat on fallback reconnect" testStartupBuildHandover
     ]
 
 -- | A window with this identifier on an output named 56, then manage_start; returns the requests of that manage sequence.
@@ -113,7 +117,7 @@ fallbackSession brokenLog = withSystemTempDirectory "seki-sessions" $ \dir -> do
               modifyIORef' logged (line :)
               when (brokenLog && "restart: exec of " `isPrefixOf` line) (throwIO (userError "diagnostic logging unavailable"))
           }
-  result <- runSessions launch configFor Nothing
+  result <- withVariables [("XDG_RUNTIME_DIR", dir)] [("SEKI_CONFIG_ARCHIVE", Nothing)] (runSessions launch configFor Nothing)
   expectMockSuccess firstDone
   expectMockSuccess secondDone
   result @?= Right ()
@@ -144,7 +148,7 @@ testUnavailableRetry = withSystemTempDirectory "seki-retry-ipc" $ \dir -> do
   let launch = Launch (Right first) (Right second) (Right "/opt/seki") (Left NoStateDirectory) (\_ _ _ -> throwIO (userError "unused"))
   owner <- newPolicy (sessionConfig logged (Just ())) >>= either (assertFailure . show) pure
   result <-
-    withEnv "XDG_RUNTIME_DIR" dir $
+    withVariables [("XDG_RUNTIME_DIR", dir)] [("SEKI_CONFIG_ARCHIVE", Nothing)] $
       withIPCAt (dir </> "seki" </> "ipc.sock") owner $
         runSessions launch (const (sessionConfig logged (Just ())){policyStartupHook = pure ()}) Nothing
   expectMockSuccess firstDone
@@ -155,12 +159,13 @@ testUnavailableRetry = withSystemTempDirectory "seki-retry-ipc" $ \dir -> do
     assertBool "occupied IPC endpoint is diagnosed" (any ((== "IPC unavailable") . take 15) lines')
 
 testUnknownVersion :: Assertion
-testUnknownVersion = withSystemTempDirectory "seki-sessions" $ \dir -> do
+testUnknownVersion = withSystemTempDirectory "seki-sessions" $ \dir -> withSystemTempDirectory "seki-runtime" $ \runtime -> do
   (target, peer) <- openRuntimePair
   let file = dir </> "restore.state"
       fd = case target of
         InheritedSocket (Fd n) -> show n
         UnixSocketPath _ -> error "expected an inherited socket"
+  setFileMode runtime 0o700
   writeFile file "seki-restore 99\nRestoreState {}"
   done <- runMock $ flip onException (closeTransport peer) $ do
     reader <- newFrameReader
@@ -169,10 +174,98 @@ testUnknownVersion = withSystemTempDirectory "seki-sessions" $ \dir -> do
     window <- requireObjectId 0xff000040
     requests window 3 frames @?= []
     closeTransport peer
-  result <- withEnv "WAYLAND_SOCKET" fd (runConfig ["--restore", file] def{workspaces = ["1", "2"], manageHook = doShift "2"})
+  result <- withVariables [("WAYLAND_SOCKET", fd), ("XDG_RUNTIME_DIR", runtime)] [("SEKI_CONFIG_ARCHIVE", Nothing)] (runConfig ["--restore", file] def{workspaces = ["1", "2"], manageHook = doShift "2"})
   expectMockSuccess done
   either (assertFailure . show) pure result
   listDirectory dir >>= (@?= [])
 
-withEnv :: String -> String -> IO a -> IO a
-withEnv name value action = bracket (lookupEnv name) (maybe (unsetEnv name) (setEnv name)) (\_ -> setEnv name value >> action)
+testStartupBuildHandover :: Assertion
+testStartupBuildHandover = withSystemTempDirectory "seki-startup-build" $ \dir -> do
+  let templatesDir = dir </> "templates"
+      configHome = dir </> "config"
+      stateHome = dir </> "state"
+      runtimeDir = dir </> "runtime"
+      image = dir </> "image"
+      wrapper = dir </> "env"
+      buildsFile = dir </> "builds"
+  createDirectoryIfMissing True templatesDir
+  createDirectoryIfMissing True runtimeDir
+  setFileMode runtimeDir 0o700
+  mapM_ (\name -> writeFile (templatesDir </> name) "") ["Main.hs", "seki-user.cabal", "cabal.project"]
+  writeFile image "#!/bin/sh\nexit 0\n"
+  setFileMode image 0o700
+  writeFile wrapper ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo build >> '" <> buildsFile <> "'; exit 0;;\nlist-bin) printf '%s\\n' '" <> image <> "'; exit 0;;\nesac\ndone\nexit 2\n")
+  setFileMode wrapper 0o700
+  (first, firstPeer) <- openRuntimePair
+  (second, secondPeer) <- openRuntimePair
+  execs <- newIORef []
+  firstDone <- runMock $ flip onException (closeTransport firstPeer) $ do
+    reader <- newFrameReader
+    globals@(manager, _, _) <- handshake reader firstPeer
+    _ <- enumerate reader firstPeer globals 0xff000010 "w1"
+    -- River requires a render sequence after manage_finish before the next manage_start.
+    sendFrames firstPeer [event manager 3 (pure ())]
+    _ <- readUntil reader firstPeer manager 4
+    -- Build logging and completion each wake the owner with manage_dirty (opcode 3);
+    -- serve manage+render sequences until the validated target stops the session (opcode 0).
+    let waitForStop = do
+          frame <- receiveFrame reader firstPeer
+          case (rawFrameSender frame == manager, rawFrameOpcode frame) of
+            (True, Opcode 3) -> do
+              sendFrames firstPeer [event manager 2 (pure ())]
+              _ <- readUntil reader firstPeer manager 2
+              next <- receiveFrame reader firstPeer
+              case (rawFrameSender next == manager, rawFrameOpcode next) of
+                (True, Opcode 0) -> pure ()
+                (True, Opcode 3) -> do
+                  sendFrames firstPeer [event manager 3 (pure ())]
+                  _ <- readUntil reader firstPeer manager 4
+                  sendFrames firstPeer [event manager 2 (pure ())]
+                  _ <- readUntil reader firstPeer manager 2
+                  waitForStop
+                other -> assertFailure ("expected stop or manage_dirty, got " <> show other)
+            (True, Opcode 0) -> pure ()
+            other -> assertFailure ("expected manage_dirty or stop, got " <> show other)
+    waitForStop
+    window <- requireObjectId 0xff000010
+    sendFrames firstPeer [event window 0 (pure ()), event manager 1 (pure ())]
+    _ <- readUntil reader firstPeer manager 1
+    expectClosed firstPeer
+  secondDone <- runMock $ flip onException (closeTransport secondPeer) $ do
+    reader <- newFrameReader
+    globals <- handshake reader secondPeer
+    _ <- enumerate reader secondPeer globals 0xff000020 "w1"
+    closeTransport secondPeer
+  let resources = Resources "/store/seki-0.1.0.0.tar.gz" "/store/ghc" "/store/cabal" wrapper templatesDir
+      launch =
+        Launch
+          { launchFirstTarget = Right first
+          , launchReconnectTarget = Right second
+          , launchTarget = Right "/opt/seki-default"
+          , launchStateDir = Right (runtimeDir </> "seki")
+          , launchExec = \path args _ -> modifyIORef' execs ((path, args) :) >> throwIO (userError "exec refused in tests")
+          }
+      configFor _ = PolicyConfig [] [] Full ["1", "2"] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())
+      vars =
+        [ ("XDG_CONFIG_HOME", configHome)
+        , ("XDG_STATE_HOME", stateHome)
+        , ("XDG_RUNTIME_DIR", runtimeDir)
+        ]
+          <> resourceVariables resources
+  result <- withVariables vars [("SEKI_CONFIG_LAUNCHER", Nothing)] (runSessionsWith launch configFor True Nothing)
+  expectMockSuccess firstDone
+  expectMockSuccess secondDone
+  result @?= Right ()
+  readFile buildsFile >>= (@?= "build\n")
+  calls <- readIORef execs
+  case calls of
+    [(path, ["--restore", _])] -> path @?= (stateHome </> "seki" </> "profile")
+    other -> assertFailure ("expected one validated handover exec, got " <> show other)
+
+withVariables :: [(String, String)] -> [(String, Maybe String)] -> IO a -> IO a
+withVariables sets clears action = do
+  let names = map fst sets <> map fst clears
+  bracket
+    (mapM (\n -> (n,) <$> lookupEnv n) names)
+    (mapM_ (\(n, v) -> maybe (unsetEnv n) (setEnv n) v))
+    (const (mapM_ (uncurry setEnv) sets >> mapM_ (\(n, v) -> maybe (unsetEnv n) (setEnv n) v) clears >> action))

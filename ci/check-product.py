@@ -132,33 +132,80 @@ def prove(command, root, env, archive, provisioned=False):
             assert recorded.read_text() == str(installed / "bin/seki"), recorded.read_text()
         answer = dict(line.split("=", 1) for line in run(["--resources"], through=installed / "bin/seki").stdout.splitlines())
         assert answer["SEKI_CONFIG_ARCHIVE"] == str(archive)
-        # An unwritable/invalid state location fails check before runtime.
+        # An unwritable/invalid state location fails check and build before runtime.
         blocked = root / "blocked"
         blocked.write_text("file")
         run(["--check"], 1, {"XDG_STATE_HOME": str(blocked)})
+        run(["--build"], 1, {"XDG_STATE_HOME": str(blocked)})
         untouched()
-        # Real default boundary: failed initial build attempts the shipped runtime.
-        # The sentinel observes connection only; this is not a full default WM session.
-        with subprocess.Popen([str(command)], env=dict(env, SEKI_CONFIG_ENV="/missing/compiler"),
-                              cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-            sentinel.settimeout(10)
-            connection, _ = sentinel.accept()
-            connection.close()
-            out, err = process.communicate(timeout=10)
-            print("DEFAULT-ATTEMPT", process.returncode, out.decode(), err.decode(), flush=True)
-            assert b"attempting shipped default WM" in err
-        # Valid startup copies before promotion and preserves profile argv0.
-        main.write_text('module Main (main) where\nimport Seki\nmain :: IO ()\nmain = seki def\n')
+        # With no profile, startup immediately execs seki-default with --startup-build.
+        profile.unlink()
         with subprocess.Popen([str(command)], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
-                sentinel.settimeout(240)
+                sentinel.settimeout(10)
+                connection, _ = sentinel.accept()
+                cmdline = Path(f"/proc/{process.pid}/cmdline").read_bytes().split(b"\0")
+                assert cmdline[1] == b"--startup-build", cmdline
+                connection.close()
+                out, err = process.communicate(timeout=10)
+                print("FIRST-START-DEFAULT", process.returncode, out.decode(), err.decode(), flush=True)
+                assert b"no profile yet" in err
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=10)
+        # A dangling profile symlink falls back to seki-default with --startup-build.
+        dangling = root / "missing-profile-target"
+        profile.symlink_to(dangling)
+        with subprocess.Popen([str(command)], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                sentinel.settimeout(10)
+                connection, _ = sentinel.accept()
+                cmdline = Path(f"/proc/{process.pid}/cmdline").read_bytes().split(b"\0")
+                assert cmdline[1] == b"--startup-build", cmdline
+                connection.close()
+                out, err = process.communicate(timeout=10)
+                print("DEFAULT-ATTEMPT", process.returncode, out.decode(), err.decode(), flush=True)
+                assert b"attempting shipped default WM" in err
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=10)
+        # --build fails without touching profile when the configuration is invalid.
+        run(["--build"], 1)
+        assert profile.readlink() == dangling
+        untouched()
+        # --build validates and promotes a private copy with its delivery record; startup execs it directly.
+        main.write_text('module Main (main) where\nimport Seki\nmain :: IO ()\nmain = seki def\n')
+        run(["--build"])
+        untouched()
+        selected = profile.resolve()
+        assert selected.parent == state and selected.name.startswith("candidate")
+        assert selected.read_bytes() == binary.read_bytes()
+        assert not selected.stat().st_mode & 0o222
+        record = state / f"resources-{selected.name}"
+        assert f"SEKI_CONFIG_ARCHIVE={archive}" in record.read_text().splitlines()
+        with subprocess.Popen([str(command)], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                sentinel.settimeout(10)
                 connection, _ = sentinel.accept()
                 cmdline = Path(f"/proc/{process.pid}/cmdline").read_bytes().split(b"\0")
                 assert cmdline[0] == os.fsencode(profile) and cmdline[1] == b""
-                selected = profile.resolve()
-                assert selected.parent == state and selected.name.startswith("candidate")
-                assert selected.read_bytes() == binary.read_bytes()
-                assert not selected.stat().st_mode & 0o222
+                connection.close()
+            finally:
+                process.kill()
+                process.communicate(timeout=10)
+        # An existing profile built from another delivery receives its recorded SEKI_CONFIG_* while keeping SEKI_CONFIG_LAUNCHER.
+        older_archive = "/nix/store/0-older-delivery/seki-0.0.9.tar.gz"
+        record.write_text(record.read_text().replace(str(archive), older_archive))
+        with subprocess.Popen([str(installed / "bin/seki")], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                sentinel.settimeout(10)
+                connection, _ = sentinel.accept()
+                proc_env = dict(entry.split("=", 1) for entry in Path(f"/proc/{process.pid}/environ").read_text().split("\0") if "=" in entry)
+                if provisioned:
+                    assert proc_env["SEKI_CONFIG_LAUNCHER"] == str(installed / "bin/seki"), proc_env
+                    assert proc_env["SEKI_CONFIG_ARCHIVE"] == older_archive, proc_env
                 connection.close()
             finally:
                 process.kill()
