@@ -6,4 +6,4 @@ executable seki-user
   main-is: Main.hs
   default-language: GHC2021
   ghc-options: -threaded -rtsopts
-  build-depends: base >=4.20 && <4.21, seki ==0.1.0.0
+  build-depends: base, seki
