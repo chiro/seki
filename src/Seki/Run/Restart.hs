@@ -14,6 +14,7 @@ module Seki.Run.Restart (
   Launch (..),
   discoverLaunch,
   targetFromArgv0,
+  targetFromCmdline,
   checkRestart,
   RestartTarget (..),
   checkRestartTarget,
@@ -33,7 +34,7 @@ import Data.ByteString.Char8 qualified as Char8
 import Data.Void (Void, absurd)
 import GHC.Clock (getMonotonicTimeNSec)
 import Seki.Internal.Core.Restore (RestoreError (..), RestoreState, decodeRestoreState, encodeRestoreState)
-import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, resourceVariables, validatedPath, validatedProfile, validatedResources)
+import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, resourceVariables, validatedPath, validatedProfile, validatedResources)
 import Seki.Wire.Transport (ConnectionDiscoveryError, ConnectionTarget, discoverConnectionTarget, resolveConnectionTarget)
 import System.Directory (createDirectoryIfMissing, findExecutable, getCurrentDirectory, removeFile, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
@@ -107,10 +108,14 @@ recordRestartTarget :: IO (Either RestartRefusal FilePath)
 recordRestartTarget = do
   cmdline <- try (ByteString.readFile "/proc/self/cmdline")
   cwd <- getCurrentDirectory
-  fromArgv <- either (\(_ :: IOException) -> pure Nothing) (targetFromArgv0 cwd findExecutable . Char8.unpack . Char8.takeWhile (/= '\NUL')) cmdline
+  fromArgv <- either (\(_ :: IOException) -> pure Nothing) (targetFromCmdline cwd findExecutable) cmdline
   case fromArgv of
     Just path -> pure (Right path)
     Nothing -> either (\(_ :: IOException) -> Left TargetUnrecorded) Right <$> try getExecutablePath
+
+-- | 'targetFromArgv0' of the first field of @/proc/self/cmdline@.
+targetFromCmdline :: FilePath -> (String -> IO (Maybe FilePath)) -> ByteString.ByteString -> IO (Maybe FilePath)
+targetFromCmdline cwd search cmdline = pathText (Char8.takeWhile (/= '\NUL') cmdline) >>= targetFromArgv0 cwd search
 
 {- | argv[0] made absolute against the startup directory when it holds a
 slash, otherwise looked up on PATH as @execvp@ would, without following

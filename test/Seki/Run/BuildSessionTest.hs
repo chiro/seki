@@ -229,6 +229,18 @@ tests =
               buildStatus session >>= (@?= Just Null) . field "warning"
             )
             `finally` closeBuildSession session
+    , testCase "a launcher answer that names a path outside ASCII reads back as that path" $
+        fixture "exit 0" $ \(BuildContext started _ _ state) directory -> do
+          let launcher = directory </> "launcher"
+              others = unlines (filter (not . isPrefixOf "SEKI_CONFIG_TEMPLATES=") (lines (renderResources started)))
+          writeScript launcher ("#!/bin/sh\nd='" <> directory <> "'/\"$(printf '\\343\\201\\202')\"\nmkdir \"$d\"\ncat <<'ANSWER'\n" <> others <> "ANSWER\nprintf 'SEKI_CONFIG_TEMPLATES=%s\\n' \"$d\"\n")
+          resources <- installedResources 30 state launcher
+          doesDirectoryExist (templates resources) >>= assertBool ("the answer names the directory the launcher made: " <> show (templates resources))
+    , testCase "a Cabal executable path outside ASCII is copied and validated" $
+        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+          writeScript (environment resources) ("#!/bin/sh\nd='" <> directory <> "'/\"$(printf '\\343\\201\\202')\"\nfor arg do\ncase \"$arg\" in\nbuild) exit 0;;\nlist-bin) mkdir -p \"$d\"; cp '" <> directory </> "image' \"$d/image\"; printf '%s\\n' \"$d/image\"; exit 0;;\nesac\ndone\nexit 2\n")
+          session <- newBuildSession (pure ()) (BuildContext resources Nothing config state)
+          (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
     , testCase "worker validates immutable copy, reports full log and wakes the owner" $
         fixture "exit 0" $ \context directory -> do
           wakes <- newIORef (0 :: Int)

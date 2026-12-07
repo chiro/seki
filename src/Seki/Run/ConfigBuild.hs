@@ -24,6 +24,7 @@ module Seki.Run.ConfigBuild (
   Resolution (..),
   resolve,
   installedResources,
+  pathText,
 ) where
 
 import Control.Concurrent (threadDelay)
@@ -38,6 +39,8 @@ import Data.Text qualified as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Text.IO qualified as TextIO
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Foreign qualified as Foreign
+import GHC.IO.Encoding (getFileSystemEncoding)
 import GHC.IO.Handle (hDuplicate)
 import System.Directory hiding (isSymbolicLink)
 import System.Environment (getEnvironment, lookupEnv)
@@ -85,7 +88,7 @@ installedResources seconds state launcher = do
     runLogged path handle (Just (seconds, 65536)) (proc launcher ["--resources"]){env = Just withoutSessionResources}
     hFlush handle
     hSeek handle AbsoluteSeek 0
-    B8.unpack <$> BS.hGet handle 65536
+    BS.hGet handle 65536 >>= pathText
   resources <- either (\message -> ioError (userError (message <> "; " <> path))) pure (parseResources answer)
   removeFile path
   pure resources
@@ -223,7 +226,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
         runLogged binLog handle (Just (30, 65536)) ((command ("list-bin" : flags)){std_err = UseHandle logHandle})
         hFlush handle
         hSeek handle AbsoluteSeek 0
-        B8.unpack . B8.strip <$> BS.hGet handle 65536
+        BS.hGet handle 65536 >>= pathText . B8.strip
       unless (isAbsolute resolved && '\n' `notElem` resolved) (ioError (userError ("invalid Cabal list-bin result: " <> binLog)))
       (candidate, handle) <- openBinaryTempFile state "candidate"
       hClose handle
@@ -287,6 +290,10 @@ runLogged path handle bound command = do
             Nothing -> ioError (userError "subprocess did not exit after SIGKILL")
             Just _ -> pure ()
     reap 100
+
+-- | The 'FilePath' the operating system knows by these bytes.
+pathText :: BS.ByteString -> IO String
+pathText bytes = getFileSystemEncoding >>= \encoding -> BS.useAsCStringLen bytes (Foreign.peekCStringLen encoding)
 
 atomicLink :: FilePath -> FilePath -> IO ()
 atomicLink target profile = do
