@@ -27,10 +27,11 @@ this check is not a sandbox. Compilation has no deadline. Candidate checks have
 a ten-second deadline and a 1 MiB output threshold, sampled every 10 ms. Cabal
 `list-bin` has a thirty-second deadline and a 64 KiB output threshold. Child
 process groups are killed after completion or refusal. Output goes directly to
-private log files; failure diagnostics read at most the last 8 KiB. Build logs
-are retained in `$XDG_STATE_HOME/seki` (default `~/.local/state/seki`). Failed
-builds and unused checked copies are retained for diagnosis; remove unused files
-only when no session or profile references them.
+private log files; failure diagnostics read at most the last 8 KiB. Logs are
+kept in `$XDG_STATE_HOME/seki` (default `~/.local/state/seki`). Each build keeps
+the ten newest build logs there, and the ten newest logs of failed `list-bin`
+and launcher `--resources` lookups. Unused checked copies are retained; remove
+them only when no session or profile references them.
 
 Run `seki` for initial startup. Only a successfully built and checked generation
 can replace the stable `profile` symlink in the state directory. The launcher

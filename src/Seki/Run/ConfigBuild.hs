@@ -35,6 +35,7 @@ import Data.ByteString.Char8 qualified as B8
 import Data.Char (isDigit)
 import Data.List qualified as List
 import Data.Maybe (maybeToList)
+import Data.Ord (Down (..))
 import Data.Text qualified as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Text.IO qualified as TextIO
@@ -205,6 +206,7 @@ build resources config state = buildWithLog (Resolution resources Nothing) confi
 buildWithLog :: Resolution -> FilePath -> FilePath -> (FilePath -> IO ()) -> IO ValidatedTarget
 buildWithLog (Resolution resources warning) config state reportLog = bracket (openBinaryTempFile state "build.log") (hClose . snd) $ \(logPath, logHandle) -> do
   setFileMode logPath 0o600
+  pruneLogs state
   reportLog logPath
   hPutStrLn stderr ("seki: build log: " <> logPath)
   mapM_ (BS.hPut logHandle . encodeUtf8 . Text.pack . (<> "\n") . ("seki: " <>)) (("building against " <> archive resources) : maybeToList warning)
@@ -228,6 +230,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
         hSeek handle AbsoluteSeek 0
         BS.hGet handle 65536 >>= pathText . B8.strip
       unless (isAbsolute resolved && '\n' `notElem` resolved) (ioError (userError ("invalid Cabal list-bin result: " <> binLog)))
+      removeFile binLog
       (candidate, handle) <- openBinaryTempFile state "candidate"
       hClose handle
       copyFile resolved candidate
@@ -243,6 +246,19 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
       hSeek logHandle AbsoluteSeek (max 0 (size - 8192))
       BS.hGet logHandle 8192 >>= BS.hPut stderr
       ioError (userError (show e <> "; full log: " <> logPath))
+
+{- | Keep the ten newest logs of each kind in the state directory. A failed
+step keeps its log for diagnosis, so without this they pile up.
+-}
+pruneLogs :: FilePath -> IO ()
+pruneLogs state = do
+  names <- listDirectory state
+  mapM_ (prune names) ["build", "list-bin", "resources"]
+ where
+  prune names kind = do
+    let logs = [state </> name | name <- names, kind `List.isPrefixOf` name, ".log" `List.isSuffixOf` name]
+    dated <- mapM (\path -> (,path) <$> getModificationTime path) logs
+    mapM_ (try @IOException . removeFile . snd) (drop 10 (List.sortOn (Down . fst) dated))
 
 runLogged :: FilePath -> Handle -> Maybe (Integer, Integer) -> CreateProcess -> IO ()
 runLogged path handle bound command = do
