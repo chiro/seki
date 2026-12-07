@@ -132,7 +132,7 @@ testTrace layout tiles steps = withRuntimePair $ \target peer -> do
     _ <- receiveLayerShellSeatRequest reader peer layerShell seat
     sendFrames peer [event output 2 (putInt 0 >> putInt 0), event output 3 (putInt 200 >> putInt 100)]
     let crop = sizePolicy layout == Crop
-        run models (Step width acknowledge (dw, dh) hints) = do
+        run (models, lastFocused) (Step width acknowledge (dw, dh) hints) = do
           let hinted = [h <|> hint model | (model, h) <- zip models (hints ++ repeat Nothing)]
           sendFrames peer ([event window 1 (mapM_ putInt [a, b, c, d]) | (window, Just (a, b, c, d)) <- zip traced (hints ++ repeat Nothing)] ++ [event ls 0 (putInt 0 >> putInt 0 >> putInt width >> putInt 100), event manager 2 (pure ())])
           manage <- readUntil reader peer manager 2
@@ -146,12 +146,13 @@ testTrace layout tiles steps = withRuntimePair $ \target peer -> do
             assertEqual "one proposal only when no earlier proposal is pending" expected (requests window 3 manage)
             pure (if propose then size else pendingSize model)
           let focusEligible = shown (last models) == Just True && isJust (settledSize (last models)) && isJust (last desired)
-          unless (null (requests seat 1 manage)) $ do
-            assertBool "focus requires an already shown settled selection" focusEligible
-            focusPayload <- encodedPayload (putObject (last traced))
-            requests seat 1 manage @?= [focusPayload]
-          when focusEligible $
-            assertEqual "an already shown focused selection never emits clear_focus" [] (requests seat 3 manage)
+          focusPayload <- encodedPayload (putObject (last traced))
+          let (expectedFocus, expectedClear)
+                | lastFocused == Just focusEligible = ([], [])
+                | focusEligible = ([focusPayload], [])
+                | otherwise = ([], [mempty])
+          assertEqual "focus_window tracks transitions into an already shown settled selection" expectedFocus (requests seat 1 manage)
+          assertEqual "clear_focus tracks transitions out of an already shown settled selection" expectedClear (requests seat 3 manage)
           let settles = map (\p -> acknowledge && isJust p) pending
               commits = [if s then (\(w, h) -> (max 1 (w + dw), max 1 (h + dh))) <$> p else Nothing | (s, p) <- zip settles pending]
               settled = [if s then p else settledSize model | (s, p, model) <- zip3 settles pending models]
@@ -161,7 +162,7 @@ testTrace layout tiles steps = withRuntimePair $ \target peer -> do
             forM_ c $ \(w, h) -> sendFrames peer [event window 2 (putInt w >> putInt h)]
           sendFrames peer [event manager 3 (pure ())]
           render <- readUntil reader peer manager 4
-          forM (zip3 (zip traced nodes) (zip3 models visible desired) (zip3 pending' settled (zip hinted commits))) $ \((window, node), (model, v, tile), (p, s, (h, c))) -> do
+          models' <- forM (zip3 (zip traced nodes) (zip3 models visible desired) (zip3 pending' settled (zip hinted commits))) $ \((window, node), (model, v, tile), (p, s, (h, c))) -> do
             let visibility = [rawFrameOpcode frame | frame <- render, rawFrameSender frame == window, rawFrameOpcode frame `elem` [Opcode 4, Opcode 5]]
                 expectedVisibility = if shown model == Just v then [] else [Opcode (if v then 5 else 4)]
             assertEqual "visibility follows selection and settlement" expectedVisibility visibility
@@ -189,7 +190,8 @@ testTrace layout tiles steps = withRuntimePair $ \target peer -> do
                     assertBool "M2-D04: under Crop no committed content pixel leaves its tile" (min cw bw <= tw && min ch bh <= th)
                 else assertEqual "M2-D04: under Tolerate no content clip box is in effect" Nothing (clip model')
             pure model'
-    foldM_ run (map (const (Model Nothing Nothing Nothing Nothing Nothing Nothing Nothing)) traced) (steps ++ replicate 3 (Step 100 True (0, 0) []))
+          pure (models', Just focusEligible)
+    foldM_ run (map (const (Model Nothing Nothing Nothing Nothing Nothing Nothing Nothing)) traced, Nothing) (steps ++ replicate 3 (Step 100 True (0, 0) []))
     closeTransport peer
   policy <- expectRight =<< newPolicy (PolicyConfig [] [] layout [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ()))
   session <- expectRight =<< openRiverSessionAt target defaultObjectLimit (policyRuntimeHandlers policy)
@@ -441,7 +443,8 @@ testResizeKeepsFocus = withRuntimePair $ \target peer -> do
     assertEqual "Expand does not re-send focus_window" [] (requests seat 1 expanded)
     _ <- render
     sendFrames peer [event w1 2 (putInt 76 >> putInt 96), event w2 2 (putInt 116 >> putInt 96)]
-    _ <- render
+    expandedSettled <- render
+    assertEqual "pending Expand render does not request manage_dirty" [] (requests manager 3 expandedSettled)
     -- Shrink (Mod-h): no manage_dirty was emitted after Expand settled, and Shrink keeps focus too.
     sendFrames peer [event shrinkBinding 0 (pure ())]
     shrunk <- manage
@@ -450,7 +453,8 @@ testResizeKeepsFocus = withRuntimePair $ \target peer -> do
     assertEqual "Shrink does not emit clear_focus" [] (requests seat 3 shrunk)
     _ <- render
     sendFrames peer [event w1 2 (putInt 96 >> putInt 96), event w2 2 (putInt 96 >> putInt 96)]
-    _ <- render
+    shrunkSettled <- render
+    assertEqual "pending Shrink render does not request manage_dirty" [] (requests manager 3 shrunkSettled)
     -- Usable-area change (e.g. Waybar exclusive-zone change) resizes tiles without clear_focus.
     sendFrames peer [event ls 0 (putInt 0 >> putInt 20 >> putInt 200 >> putInt 80)]
     areaChanged <- manage
@@ -459,7 +463,8 @@ testResizeKeepsFocus = withRuntimePair $ \target peer -> do
     assertEqual "usable-area change does not emit clear_focus" [] (requests seat 3 areaChanged)
     _ <- render
     sendFrames peer [event w1 2 (putInt 96 >> putInt 76), event w2 2 (putInt 96 >> putInt 76)]
-    _ <- render
+    areaSettled <- render
+    assertEqual "pending usable-area render does not request manage_dirty" [] (requests manager 3 areaSettled)
     -- Closing w2 reflows already-shown w1 and focuses w1 immediately without clear_focus or focusRecovery.
     sendFrames peer [event w2 0 (pure ())]
     closed <- manage
@@ -470,7 +475,8 @@ testResizeKeepsFocus = withRuntimePair $ \target peer -> do
     assertEqual "closing w2 does not emit clear_focus" [] (requests seat 3 closed)
     _ <- render
     sendFrames peer [event w1 2 (putInt 196 >> putInt 76)]
-    _ <- render
+    closedSettled <- render
+    assertEqual "pending sibling-close render does not request manage_dirty" [] (requests manager 3 closedSettled)
     idle <- manage
     assertEqual "settling sibling-close reflow does not request manage_dirty for focus recovery" [] (requests manager 3 idle)
     assertEqual "idle manage after reflow sends no clear_focus" [] (requests seat 3 idle)
@@ -964,6 +970,7 @@ testPointerResize = pointerTrace (pointerConfig (Tall 1 (1 / 10) (1 / 2)) doFloa
     assertEqual "while the proposal is pending the right edge stays" [] (requests (ptNode t) 1 pendingRender)
     ptSend t [event window 2 (putInt 90 >> putInt 40)]
     committed <- ptRender t
+    assertEqual "pending float resize render does not request manage_dirty" [] (requests (ptManager t) 3 committed)
     anchored <- encodedPayload (putInt 50 >> putInt 30)
     assertEqual "a smaller commit keeps the right edge at 140" [anchored] (requests (ptNode t) 1 committed)
     ptSend t [event seat 7 (pure ())]
