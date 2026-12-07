@@ -5,6 +5,7 @@ module Seki.Run.RestartTest (tests) where
 import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
 import Data.Bits ((.&.))
+import Data.ByteString.Char8 qualified as Char8
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Set qualified as Set
 import Data.Text qualified as Text
@@ -12,10 +13,11 @@ import Seki.Internal.Core.Restore (RestoreError (..), RestoreState (..), SavedFl
 import Seki.Internal.Core.StackSet (Stack (..))
 import Seki.Run.Restart
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
-import System.Directory (createDirectory, doesFileExist, listDirectory)
+import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (setEnv, unsetEnv)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Directory.ByteString qualified as ByteStringDirectory
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, setFileMode)
 import System.Process (createProcess, getPid, proc)
 import Test.Tasty (TestTree, testGroup)
@@ -55,6 +57,12 @@ tests =
         , testCase "a bare argv[0] found through a relative PATH entry is made absolute" $ targetFromArgv0 "/home/u" (\_ -> pure (Just "bin/seki")) "seki" >>= (@?= Just "/home/u/bin/seki")
         , testCase "a bare argv[0] missing from PATH gives nothing" $ targetFromArgv0 "/home/u" noPath "seki" >>= (@?= Nothing)
         , testCase "an empty argv[0] gives nothing" $ targetFromArgv0 "/home/u" noPath "" >>= (@?= Nothing)
+        , testCase "an argv[0] outside ASCII names the file the process started from" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            let directory = Char8.pack (dir <> "/\227\129\130")
+            ByteStringDirectory.createDirectory directory 0o700
+            target <- targetFromCmdline "/" noPath (directory <> Char8.pack "/seki\0--restore\0state")
+            path <- maybe (assertFailure "no target") pure target
+            doesDirectoryExist (takeDirectory path) >>= assertBool ("the target's directory exists: " <> show path)
         ]
     , testGroup
         "the state file"
