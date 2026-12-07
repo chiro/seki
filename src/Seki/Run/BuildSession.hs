@@ -26,6 +26,8 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.IORef
 import Data.Text qualified as Text
+import Data.Text.Encoding (decodeUtf8With)
+import Data.Text.Encoding.Error (lenientDecode)
 import Seki.Run.ConfigBuild
 import System.Environment (getExecutablePath)
 import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hFileSize, hPutStrLn, hSeek, stderr, withBinaryFile)
@@ -105,7 +107,7 @@ runNextBuild context state warning wake = do
   outcome <- case result of
     Left err -> do
       tailBytes <- maybe (pure BS.empty) diagnosticTail path
-      pure (Left (show err <> "\n" <> map (toEnum . fromEnum) (BS.unpack tailBytes), path))
+      pure (Left (show err <> "\n" <> Text.unpack (decodeUtf8With lenientDecode tailBytes), path))
     Right target -> pure (Right target)
   step (BuildFinished outcome) >>= \case
     BuildFailed _ message _ -> void (try @IOException (hPutStrLn stderr ("seki: configuration build failed: " <> take 8192 message)))

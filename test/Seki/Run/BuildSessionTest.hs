@@ -252,6 +252,19 @@ tests =
               readyTarget session >>= (@?= Nothing)
             )
             `finally` closeBuildSession session
+    , testCase "the status reports a compiler diagnostic in the characters the compiler wrote" $
+        fixture "exit 0" $ \(BuildContext resources _ config state) _ -> do
+          writeScript (environment resources) "#!/bin/sh\nprintf '\\342\\200\\242 Couldn\\342\\200\\231t match\\n' >&2\nexit 1\n"
+          session <- newBuildSession (pure ()) (BuildContext resources Nothing config state)
+          ( do
+              requestBuild session
+              awaitStatus session "failed" 1
+              status <- buildStatus session
+              case field "error" status of
+                Just (String message) -> assertBool ("the error keeps the diagnostic: " <> show message) ("\8226 Couldn\8217t match" `Text.isInfixOf` message)
+                other -> assertFailure ("expected an error message, got " <> show other)
+            )
+            `finally` closeBuildSession session
     , testCase "diagnostic write failure does not abort the owner or future builds" $
         fixture "exit 78" $ \context directory -> do
           session <- newBuildSession (pure ()) context
