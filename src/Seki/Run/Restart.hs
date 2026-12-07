@@ -38,14 +38,14 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Void (Void, absurd)
 import GHC.Clock (getMonotonicTimeNSec)
 import Seki.Internal.Core.Restore (RestoreError (..), RestoreState, decodeRestoreState, encodeRestoreState, restoreMagic)
-import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, resourceVariables, validatedPath, validatedProfile, validatedResources)
+import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, privateDirectory, resourceVariables, validatedPath, validatedProfile, validatedResources)
 import Seki.Wire.Transport (ConnectionDiscoveryError, ConnectionTarget, discoverConnectionTarget, resolveConnectionTarget)
-import System.Directory (createDirectoryIfMissing, findExecutable, getCurrentDirectory, removeFile, renameFile)
+import System.Directory (findExecutable, getCurrentDirectory, removeFile, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath (isAbsolute, normalise, (</>))
 import System.IO (IOMode (ReadMode), hFlush, stderr, stdout, withBinaryFile)
 import System.IO.Error (isDoesNotExistError)
-import System.Posix.Files (fileAccess, getFileStatus, isRegularFile, readSymbolicLink, setFileMode)
+import System.Posix.Files (fileAccess, getFileStatus, isRegularFile, readSymbolicLink)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Process (executeFile, getAnyProcessStatus, getProcessID)
@@ -162,20 +162,20 @@ checkRestart launch = case launchTarget launch of
                   _ <- launchStateDir launch
                   Right ()
 
-{- | Write the state to @restore-<pid>-<ns>.state@ in a 0700 directory: a 0600
-temporary file renamed into place, so a reader never sees a partial file.
-The pid alone repeats across exec, hence the monotonic time.
+{- | Write the state to @restore-<pid>-<ns>.state@ in a 0700 directory that is
+not a symlink: a 0600 temporary file renamed into place, so a reader never
+sees a partial file, and removed if anything fails before the rename. The
+pid alone repeats across exec, hence the monotonic time.
 -}
 writeRestoreFile :: FilePath -> RestoreState String -> IO (Either IOException FilePath)
 writeRestoreFile dir saved = try $ do
-  createDirectoryIfMissing True dir
-  setFileMode dir 0o700
+  privateDirectory dir
   pid <- getProcessID
   now <- getMonotonicTimeNSec
   let path = dir </> ("restore-" <> show pid <> "-" <> show now <> ".state")
       temporary = path <> ".tmp"
-  bracket (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o600, trunc = True, exclusive = True}) closeFd $ \fd ->
-    writeAll fd (encodeUtf8 (Text.pack (encodeRestoreState saved)))
+  bracket (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o600, trunc = True, exclusive = True}) closeFd (\fd -> writeAll fd (encodeUtf8 (Text.pack (encodeRestoreState saved))))
+    `onException` try @IOException (removeFile temporary)
   renameFile temporary path
   pure path
  where

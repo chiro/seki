@@ -3,7 +3,7 @@
 module Seki.Run.RestartTest (tests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (throwIO)
+import Control.Exception (SomeException, throwIO, try)
 import Data.Bits ((.&.))
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as Char8
@@ -71,6 +71,20 @@ tests =
         "the state file"
         [ testCase "is written privately, read back, and deleted by the reader" testStateFileRoundTrip
         , testCase "of an unknown version is deleted and refused by version" testUnknownVersionFile
+        , testCase "is not written through a state directory that is a symlink" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            createDirectory (dir </> "elsewhere")
+            setFileMode (dir </> "elsewhere") 0o755
+            createSymbolicLink (dir </> "elsewhere") (dir </> "seki")
+            writeRestoreFile (dir </> "seki") sample >>= either (const (pure ())) (assertFailure . ("written to " <>))
+            listDirectory (dir </> "elsewhere") >>= (@?= [])
+            mode <- fileMode <$> getFileStatus (dir </> "elsewhere")
+            mode .&. 0o777 @?= 0o755
+        , testCase "leaves no temporary file when the write fails" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            let stateDir = dir </> "seki"
+                unwritable = sample{savedSpawnedOnce = Set.fromList [error "unwritable"]}
+            outcome <- try @SomeException (writeRestoreFile stateDir unwritable >>= either throwIO pure)
+            either (const (pure ())) (assertFailure . ("written to " <>)) outcome
+            listDirectory stateDir >>= (@?= [])
         , testCase "without the state header is refused and left in place" $ withSystemTempDirectory "seki-restart" $ \dir -> do
             let path = dir </> "Main.hs"
             writeFile path "main = seki def\n"
