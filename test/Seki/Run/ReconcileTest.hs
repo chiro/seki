@@ -112,7 +112,9 @@ testSettlement = withRuntimePair $ \target peer -> do
     dirty
     start
     request window 3 (putInt 116 >> putInt 76)
-    manageEnd ls
+    request ls 1 (pure ())
+    request seat 1 (putObject window)
+    request manager 2 (pure ())
     render
 
     request manager 4 (pure ())
@@ -121,20 +123,10 @@ testSettlement = withRuntimePair $ \target peer -> do
     position
 
     request manager 4 (pure ())
-    dirty
-    start
-    request ls 1 (pure ())
-    request seat 1 (putObject window)
-    request manager 2 (pure ())
-    render
-
-    request manager 4 (pure ())
     sendFrames peer [area ls 140]
     start
     request window 3 (putInt 136 >> putInt 76)
-    request ls 1 (pure ())
-    request seat 3 (pure ())
-    request manager 2 (pure ())
+    manageEnd ls
     render
     clip 136
 
@@ -142,14 +134,6 @@ testSettlement = withRuntimePair $ \target peer -> do
     sendFrames peer [dimensions 130]
     render
     position
-
-    request manager 4 (pure ())
-    dirty
-    start
-    request ls 1 (pure ())
-    request seat 1 (putObject window)
-    request manager 2 (pure ())
-    render
 
     request manager 4 (pure ())
     start
@@ -160,9 +144,7 @@ testSettlement = withRuntimePair $ \target peer -> do
     sendFrames peer [area ls 200]
     start
     request window 3 (putInt 196 >> putInt 76)
-    request ls 1 (pure ())
-    request seat 3 (pure ())
-    request manager 2 (pure ())
+    manageEnd ls
     render
     clip 196
     request manager 4 (pure ())
@@ -180,7 +162,9 @@ testSettlement = withRuntimePair $ \target peer -> do
     request manager 4 (pure ())
     sendFrames peer [area ls 0]
     start
-    manageEnd ls
+    request ls 1 (pure ())
+    request seat 3 (pure ())
+    request manager 2 (pure ())
     render
     request window 4 (pure ())
     request manager 4 (pure ())
@@ -443,7 +427,7 @@ testLayouts = withRuntimePair $ \target peer -> do
     press cycleBinding
     start
     proposal w2 196
-    clearedManage
+    manageEnd
     render
     clip w2 196
     request w1 4 (pure ())
@@ -452,15 +436,10 @@ testLayouts = withRuntimePair $ \target peer -> do
     render
     position n2 2
     end
-    dirty
-    start
-    focusedManage w2
-    render
-    end
     press cycleBinding
     start
     proposal w2 96
-    clearedManage
+    manageEnd
     render
     position n1 102
     clip w2 96
@@ -471,7 +450,7 @@ testLayouts = withRuntimePair $ \target peer -> do
     request w2 0 (pure ())
     start
     proposal w1 196
-    manageEnd
+    focusedManage w1
     render
     position n1 2
     clip w1 196
@@ -481,11 +460,6 @@ testLayouts = withRuntimePair $ \target peer -> do
     sendFrames peer [dimensions w1 196]
     render
     position n1 2
-    end
-    dirty
-    start
-    focusedManage w1
-    render
     end
     press hideBinding
     start

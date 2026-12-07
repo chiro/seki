@@ -192,7 +192,13 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
           _ -> next
   managed = Map.fromList [(windowIdOf w, update w) | w <- windows]
   eligible w = case (Map.lookup w states, Map.lookup w (sceneWindows scene)) of
-    (Just a, Just placement) | placementShown placement -> appliedShown a == Just True && proposal a == NoProposal && Map.notMember w proposed
+    (Just a, Just placement) | placementShown placement ->
+      appliedShown a == Just True
+        && case placement of
+          Fullscreen _ -> case fullscreen (managed Map.! w) of
+            FullscreenOn _ -> True
+            _ -> False
+          _ -> isJust (settledRequest a)
     _ -> False
   focus = sceneFocus scene >>= \w -> if eligible w then Just w else Nothing
   seatSteps = map seatStep (riverRuntimeSeatBindings snapshot)
@@ -287,7 +293,7 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
       | handle == riverBindingsSeat seat
       , revision == riverSeatFocusRevision seat
       , riverSeatLayerFocus seat == RiverLayerFocusNone || override -> case sceneFocus scene of
-          Just w | Just a <- Map.lookup w rendered, appliedShown a == Just True, proposal a == NoProposal -> previous /= Just (Just w)
+          Just w | Just a <- Map.lookup w rendered, appliedShown a == Just True -> previous /= Just (Just w)
           _ -> False
     _ -> False
   superseded =

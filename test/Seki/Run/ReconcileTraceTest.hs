@@ -14,9 +14,9 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Word (Word32)
-import Seki.Internal.Core.Action (exitSession, float, restart, sink, windows, withFocused)
+import Seki.Internal.Core.Action (exitSession, float, restart, sendMessage, sink, windows, withFocused)
 import Seki.Internal.Core.Geometry (OutputRect (..), Point (..), mkRect, mkSize, rectX, rectY)
-import Seki.Internal.Core.Layout (CLR (..), Choose (..), LayoutClass (..), Mirror (..), SizePolicy (..), tolerant)
+import Seki.Internal.Core.Layout (CLR (..), Choose (..), LayoutClass (..), Mirror (..), Resize (..), SizePolicy (..), tolerant)
 import Seki.Internal.Core.ManageHook (ManageHook, appId, doFloat, doShift, idHook, isDialog, (-->), (=?))
 import Seki.Internal.Core.PointerOp (OpKind (..))
 import Seki.Internal.Core.Restore (OutputKey (..), RestoreState (..), SavedWorkspace (..), WindowKey (..))
@@ -57,6 +57,7 @@ tests =
     , testCase "focus raises a shown family and new windows retain nonexclusive layer focus" testFamilies
     , testCase "M1-D06 superseded: Full keeps a floating dialog centered above its refocused parent" testChildUnderFull
     , testCase "Full shows only a smaller focused commit and focus cycling hides it" testFullSelection
+    , testCase "resizing an already-shown focused window keeps focus without clear_focus or focusRecovery" testResizeKeepsFocus
     , testCase "floating a tile clears its tiled edges, lets the client pick its size, and keeps it centered" testTileFloats
     , testCase "M2-D04: a Crop tile's clip box is untouched while fullscreen and fits its new tile after exit" testCropAcrossFullscreen
     , testCase "M2-D03: exiting fullscreen with a proposal pending proposes the tile again and settles to it" testFullscreenExit
@@ -144,10 +145,13 @@ testTrace layout tiles steps = withRuntimePair $ \target peer -> do
               _ -> pure []
             assertEqual "one proposal only when no earlier proposal is pending" expected (requests window 3 manage)
             pure (if propose then size else pendingSize model)
+          let focusEligible = shown (last models) == Just True && isJust (settledSize (last models)) && isJust (last desired)
           unless (null (requests seat 1 manage)) $ do
-            assertBool "focus requires an already shown settled selection" (shown (last models) == Just True && isNothing (last pending) && isJust (last desired))
+            assertBool "focus requires an already shown settled selection" focusEligible
             focusPayload <- encodedPayload (putObject (last traced))
             requests seat 1 manage @?= [focusPayload]
+          when focusEligible $
+            assertEqual "an already shown focused selection never emits clear_focus" [] (requests seat 3 manage)
           let settles = map (\p -> acknowledge && isJust p) pending
               commits = [if s then (\(w, h) -> (max 1 (w + dw), max 1 (h + dh))) <$> p else Nothing | (s, p) <- zip settles pending]
               settled = [if s then p else settledSize model | (s, p, model) <- zip3 settles pending models]
@@ -403,6 +407,83 @@ testFullSelection = withRuntimePair $ \target peer -> do
   result @?= Right RiverEnded
  where
   focusKey = RiverKeyBinding 0x62 (River.RiverSeatV1ModifiersFlags 0) Nothing
+
+testResizeKeepsFocus :: Assertion
+testResizeKeepsFocus = withRuntimePair $ \target peer -> do
+  w1 <- requireObjectId 0xff0000c5
+  w2 <- requireObjectId 0xff0000c6
+  output <- requireObjectId 0xff0000c7
+  seat <- requireObjectId 0xff0000c8
+  done <- runMock $ flip onException (closeTransport peer) $ do
+    reader <- newFrameReader
+    (manager, xkb, layerShell) <- handshake reader peer
+    sendFrames peer [event manager 6 (putNewId w1), event manager 6 (putNewId w2), event manager 7 (putNewId output), event manager 8 (putNewId seat)]
+    mapM_ (\w -> receiveNewIdRequest reader peer w (Opcode 2)) [w1, w2]
+    ls <- receiveLayerShellOutputRequest reader peer layerShell output
+    _ <- receiveLayerShellSeatRequest reader peer layerShell seat
+    shrinkBinding <- receiveKeyBindingRequest reader peer xkb seat shrinkKey
+    expandBinding <- receiveKeyBindingRequest reader peer xkb seat expandKey
+    let manage = sendFrames peer [event manager 2 (pure ())] >> readUntil reader peer manager 2
+        render = sendFrames peer [event manager 3 (pure ())] >> readUntil reader peer manager 4
+    sendFrames peer [event output 2 (putInt 0 >> putInt 0), event output 3 (putInt 200 >> putInt 100), event ls 0 (putInt 0 >> putInt 0 >> putInt 200 >> putInt 100)]
+    _ <- manage
+    sendFrames peer [event w1 2 (putInt 96 >> putInt 96), event w2 2 (putInt 96 >> putInt 96)]
+    _ <- render
+    focused <- manage
+    w2Payload <- encodedPayload (putObject w2)
+    requests seat 1 focused @?= [w2Payload]
+    _ <- render
+    -- Expand (Mod-l): proposals go out for both tiles, focus stays on w2 without clear_focus.
+    sendFrames peer [event expandBinding 0 (pure ())]
+    expanded <- manage
+    assertBool "Expand proposes a wider master tile for w2" (not (null (requests w2 3 expanded)))
+    assertEqual "Expand does not emit clear_focus" [] (requests seat 3 expanded)
+    assertEqual "Expand does not re-send focus_window" [] (requests seat 1 expanded)
+    _ <- render
+    sendFrames peer [event w1 2 (putInt 76 >> putInt 96), event w2 2 (putInt 116 >> putInt 96)]
+    _ <- render
+    -- Shrink (Mod-h): no manage_dirty was emitted after Expand settled, and Shrink keeps focus too.
+    sendFrames peer [event shrinkBinding 0 (pure ())]
+    shrunk <- manage
+    assertEqual "settling Expand does not request manage_dirty for focus recovery" [] (requests manager 3 shrunk)
+    assertBool "Shrink proposes a narrower master tile for w2" (not (null (requests w2 3 shrunk)))
+    assertEqual "Shrink does not emit clear_focus" [] (requests seat 3 shrunk)
+    _ <- render
+    sendFrames peer [event w1 2 (putInt 96 >> putInt 96), event w2 2 (putInt 96 >> putInt 96)]
+    _ <- render
+    -- Usable-area change (e.g. Waybar exclusive-zone change) resizes tiles without clear_focus.
+    sendFrames peer [event ls 0 (putInt 0 >> putInt 20 >> putInt 200 >> putInt 80)]
+    areaChanged <- manage
+    assertEqual "settling Shrink does not request manage_dirty for focus recovery" [] (requests manager 3 areaChanged)
+    assertBool "usable-area change proposes new dimensions for w2" (not (null (requests w2 3 areaChanged)))
+    assertEqual "usable-area change does not emit clear_focus" [] (requests seat 3 areaChanged)
+    _ <- render
+    sendFrames peer [event w1 2 (putInt 96 >> putInt 76), event w2 2 (putInt 96 >> putInt 76)]
+    _ <- render
+    -- Closing w2 reflows already-shown w1 and focuses w1 immediately without clear_focus or focusRecovery.
+    sendFrames peer [event w2 0 (pure ())]
+    closed <- manage
+    assertEqual "settling usable-area resize does not request manage_dirty for focus recovery" [] (requests manager 3 closed)
+    w1Payload <- encodedPayload (putObject w1)
+    assertBool "closing w2 proposes full width for w1" (not (null (requests w1 3 closed)))
+    assertEqual "closing w2 focuses already-shown w1 immediately" [w1Payload] (requests seat 1 closed)
+    assertEqual "closing w2 does not emit clear_focus" [] (requests seat 3 closed)
+    _ <- render
+    sendFrames peer [event w1 2 (putInt 196 >> putInt 76)]
+    _ <- render
+    idle <- manage
+    assertEqual "settling sibling-close reflow does not request manage_dirty for focus recovery" [] (requests manager 3 idle)
+    assertEqual "idle manage after reflow sends no clear_focus" [] (requests seat 3 idle)
+    _ <- render
+    closeTransport peer
+  policy <- expectRight =<< newPolicy (PolicyConfig [] [] (Tall 1 (1 / 10) (1 / 2)) [1 :: Int] [(shrinkKey, sendMessage Shrink), (expandKey, sendMessage Expand)] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ()))
+  session <- expectRight =<< openRiverSessionAt target defaultObjectLimit (policyRuntimeHandlers policy)
+  result <- runRiverSession session
+  expectMockSuccess done
+  result @?= Right RiverEnded
+ where
+  shrinkKey = RiverKeyBinding 0x68 (River.RiverSeatV1ModifiersFlags 0) Nothing
+  expandKey = RiverKeyBinding 0x6c (River.RiverSeatV1ModifiersFlags 0) Nothing
 
 testTileFloats :: Assertion
 testTileFloats = withRuntimePair $ \target peer -> do
@@ -876,6 +957,7 @@ testPointerResize = pointerTrace (pointerConfig (Tall 1 (1 / 10) (1 / 2)) doFloa
     ptSend t [event seat 6 (putInt (-20) >> putInt 0)]
     dragged <- ptManage t
     assertEqual "inform_resize_start precedes the proposal" (map Opcode [12, 3]) [rawFrameOpcode f | f <- dragged, rawFrameSender f == window, rawFrameOpcode f `elem` map Opcode [12, 3, 13]]
+    assertEqual "resizing a focused float does not emit clear_focus" [] (requests seat 3 dragged)
     proposed <- encodedPayload (putInt 100 >> putInt 40)
     requests window 3 dragged @?= [proposed]
     pendingRender <- ptRender t
@@ -886,6 +968,8 @@ testPointerResize = pointerTrace (pointerConfig (Tall 1 (1 / 10) (1 / 2)) doFloa
     assertEqual "a smaller commit keeps the right edge at 140" [anchored] (requests (ptNode t) 1 committed)
     ptSend t [event seat 7 (pure ())]
     released <- ptManage t
+    assertEqual "settling a float resize does not request manage_dirty for focus recovery" [] (requests (ptManager t) 3 released)
+    assertEqual "resizing release does not emit clear_focus" [] (requests seat 3 released)
     assertEqual "the release informs the end and ends the op" [Opcode 13] [rawFrameOpcode f | f <- released, rawFrameSender f == window, rawFrameOpcode f `elem` map Opcode [12, 13]]
     requests seat 5 released @?= [mempty]
     _ <- ptRender t
