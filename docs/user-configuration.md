@@ -211,14 +211,18 @@ To start from it, run these steps from a seki checkout:
    passes its policy check.
 8. Start `seki` from river's init script, `~/.config/river/init`, in a loop,
    as the [README](../README.md) describes. A display manager starts river
-   without your shell's environment, so the script sets `PATH` itself. This is
-   the maintainer's script. The input method variables are for fcitx5, and the
-   log file keeps seki's output across restarts:
+   without your shell's environment, so the script sets `PATH` itself and
+   exports river's display variables to D-Bus and `systemd --user` so portal
+   backends such as `xdg-desktop-portal-gtk` (used by file dialogs) can open
+   the display. This is the maintainer's script. The input method variables are
+   for fcitx5, and the log file keeps seki's output across restarts:
 
    ```sh
    #!/bin/sh
    export PATH="$HOME/.local/share/seki-delivery/bin:$PATH"
    export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx
+   export XDG_CURRENT_DESKTOP=river
+   dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
    log="${XDG_STATE_HOME:-$HOME/.local/state}/seki/session.log"
    mkdir -p "${log%/*}"
    while true; do seki >> "$log" 2>&1; sleep 1; done &
