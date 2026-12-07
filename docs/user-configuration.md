@@ -33,14 +33,31 @@ the ten newest build logs there, and the ten newest logs of failed `list-bin`
 and launcher `--resources` lookups. Unused checked copies are retained; remove
 them only when no session or profile references them.
 
-Run `seki` for initial startup. Only a successfully built and checked generation
-can replace the stable `profile` symlink in the state directory. The launcher
-execs that link, preserving its path as runtime argv0 for M2 restart. Cabal cannot
-overwrite the copied generation. An immediate exec failure restores the previous
-profile. Initial configuration, compiler, or state failures print a diagnostic
-and attempt `seki-default`. `--check` fails without starting fallback. A recorded
-`seki --restore FILE` invocation executes the existing profile with exactly
-`--restore FILE` and does not generate, compile, or check anything.
+Run `seki` to start a session. The launcher does not build. When the stable
+`profile` symlink in the state directory exists, the launcher execs that link
+at once, preserving its path as runtime argv0 for M2 restart. If a
+`resources-<candidate>` record exists next to the selected candidate and
+`SEKI_CONFIG_LAUNCHER` is set, the launcher passes those recorded
+`SEKI_CONFIG_*` variables while keeping `SEKI_CONFIG_LAUNCHER`, so an existing
+profile built from an older delivery still reports a delivery-mismatch warning
+in `sekictl snapshot` until you recompile.
+
+When no `profile` exists yet (or executing it fails), the launcher prints a
+diagnostic and execs `seki-default --startup-build`. `seki-default` manages
+windows immediately and runs one background build of the user configuration
+after its first manage sequence, then hands over to the validated candidate via
+the M2 restore handshake and updates `profile`. A failed startup build leaves
+`seki-default` managing windows and reports its error and log path in
+`sekictl snapshot`.
+
+Run `seki --build` to synchronously generate missing project files, build and
+validate the configuration, and update the `profile` symlink without opening
+Wayland or starting a session. Use `seki --build` (or remove `profile`) to
+pre-build after an upgrade or to recover from a configuration that crashes at
+startup. `--check` builds and validates without changing `profile` and fails
+without starting fallback. A recorded `seki --restore FILE` invocation executes
+the existing profile with exactly `--restore FILE` and does not generate,
+compile, or check anything.
 
 Run `seki --recompile`, `sekictl recompile`, or the configured restart action
 (default Mod-q) to rebuild a running installed session. The CLI sends a request
@@ -106,11 +123,11 @@ The `Installed configuration smoke` CI job builds `.#config-delivery` and runs
 `ci/check-product.py` against it without a development shell. The script uses the
 installed `seki` from a fresh home and state directory. It builds the shipped
 skeleton offline, repeats the unchanged build, checks a valid and an invalid
-configuration, checks the compiler, state, and restore failure paths, and starts
-both the default runtime fallback and the built configuration against a sentinel
-Wayland socket. It also checks that the wrapper exports the path it was
-started through, and that `seki --resources` through that path names the
-archive of the delivery.
+configuration, checks the compiler, state, and restore failure paths, verifies
+`seki --build` promotion, and starts both the default runtime fallback (with
+`--startup-build`) and the built profile against a sentinel Wayland socket. It
+also checks that the wrapper exports the path it was started through, and that
+`seki --resources` through that path names the archive of the delivery.
 
 CI does not run `ci/check-delivery-upgrade.py`, because it needs river and two
 `config-delivery` outputs that ship different archives. To check an upgrade in

@@ -80,7 +80,12 @@ def check(work, first, second):
     with (work / "river.log").open("w") as log:
         river = subprocess.Popen(["river", "-no-xwayland", "-c", str(init)], env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
-        started = wait("the first session", build_status)
+        def first_handover():
+            build = build_status()
+            assert not build or build["state"] != "failed", build
+            return build if (build and build["state"] == "idle" and Path(build["active_image"]).name.startswith("candidate")) else None
+
+        started = wait("the first session", first_handover)
         assert report("session started from the first delivery") == (["first"], "first")
         os.symlink(second, work / "delivery.next")
         os.replace(work / "delivery.next", link)

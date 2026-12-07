@@ -10,6 +10,7 @@ module Seki.Run.BuildSession (
   newUnavailableBuildSession,
   transitionBuild,
   requestBuild,
+  refuseTarget,
   closeBuildSession,
   buildStatus,
   recordRecoveryFailure,
@@ -45,6 +46,8 @@ data BuildEvent
   = BuildRequested
   | BuildLogged FilePath
   | BuildFinished (Either (String, Maybe FilePath) ValidatedTarget)
+  | -- | The restart check refused the ready target.
+    TargetRefused String
   deriving (Eq, Show)
 
 transitionBuild :: BuildState -> BuildEvent -> BuildState
@@ -54,6 +57,7 @@ transitionBuild state event = case (state, event) of
   (BuildRunning generation True _, BuildFinished _) -> start (generation + 1)
   (BuildRunning generation False _, BuildFinished (Left (message, logPath))) -> BuildFailed generation message logPath
   (BuildRunning generation False _, BuildFinished (Right target)) -> BuildReady generation target
+  (BuildReady generation target, TargetRefused refusal) -> BuildFailed generation ("restart refused: " <> refusal) (Just (validatedLog target))
   (BuildIdle, BuildRequested) -> start 1
   (BuildFailed generation _ _, BuildRequested) -> start (generation + 1)
   (BuildReady generation _, BuildRequested) -> start (generation + 1)
@@ -116,6 +120,10 @@ runNextBuild context state warning wake = do
 
 requestBuild :: BuildSession -> IO ()
 requestBuild (BuildSession state _ _ _) = atomically (modifyTVar' state (`transitionBuild` BuildRequested))
+
+-- | The restart check refused the ready target. It becomes a failure, so the check does not repeat.
+refuseTarget :: BuildSession -> String -> IO ()
+refuseTarget (BuildSession state _ _ _) refusal = atomically (modifyTVar' state (`transitionBuild` TargetRefused refusal))
 
 closeBuildSession :: BuildSession -> IO ()
 closeBuildSession (BuildSession _ _ thread done) = mask_ (killThread thread >> readMVar done)

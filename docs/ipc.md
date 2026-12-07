@@ -226,7 +226,11 @@ delivery ships other build resources than the session runs. A session that
 the installed wrapper started asks the launcher for those resources when the
 session starts and before each build, and `warning` reports the latest answer.
 States include idle, building, failed and validated. A validated image
-has passed its own `--check`; this does not acknowledge activation. A fresh
+has passed its own `--check`; this does not acknowledge activation. A validated
+target that the restart check refuses becomes `failed` with `restart refused:`
+and the reason. When `seki-default` is launched with `--startup-build` because
+no profile exists yet, it triggers generation 1 automatically after its first
+manage sequence and reports through the same `build` status fields. A fresh
 managed session and its new IPC session identity establish successful runtime
 initialization. Trusted user code and hooks are not sandboxed, and there is no
 supervisor promise for arbitrary user initialization crashes.

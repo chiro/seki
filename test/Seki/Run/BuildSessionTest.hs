@@ -5,7 +5,7 @@ module Seki.Run.BuildSessionTest (tests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically, tryTakeTMVar)
-import Control.Exception (IOException, bracket, bracket_, finally, throwIO, try)
+import Control.Exception (IOException, bracket, finally, throwIO, try)
 import Control.Monad (void)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -23,12 +23,12 @@ import Seki.Run.BuildSession
 import Seki.Run.ConfigBuild
 import Seki.Run.External
 import Seki.Run.Inventory (emptyRiverInventory)
-import Seki.Run.Policy (ExternalInput (..), PolicyConfig (..), closePolicy, configureBuild, newPolicy, policyIngress, policyRuntimeHandlers, policyValidatedTarget)
+import Seki.Run.Policy (ExternalInput (..), PolicyConfig (..), closePolicy, configureBuild, configureStartupBuild, newPolicy, policyBuildStatus, policyIngress, policyRuntimeHandlers, policyValidatedTarget)
 import Seki.Run.Restart
 import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
 import System.Directory
-import System.Environment (setEnv, unsetEnv)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode, setFileTimes)
@@ -48,6 +48,65 @@ tests =
             queued = foldl (\state _ -> transitionBuild state BuildRequested) running [1 .. 1000 :: Int]
         queued @?= BuildRunning 1 True Nothing
         transitionBuild queued (BuildFinished (Left ("obsolete", Nothing))) @?= BuildRunning 2 False Nothing
+    , testCase "refusing a ready target marks the build failed and stops repeating the check" $
+        fixture "exit 0" $ \context _ -> do
+          checks <- newIORef (0 :: Int)
+          policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (\_ -> modifyIORef' checks (+ 1) >> pure (Left NoStateDirectory)) (\_ -> pure ())) >>= either (assertFailure . show) pure
+          configureBuild policy context
+          let handlers = policyRuntimeHandlers policy
+              snapshot = RiverRuntimeSnapshot emptyRiverInventory (InputUnavailable []) []
+          ( do
+              submitExternal (policyIngress policy) (ExternalInput restart Nothing) >>= (@?= Accepted)
+              void (prepareRiverManagePlan handlers snapshot)
+              await (isJust <$> policyValidatedTarget policy)
+              void (prepareRiverManagePlan handlers snapshot)
+              void (prepareRiverManagePlan handlers snapshot)
+              readIORef checks >>= assertEqual "restart check ran once" 1
+              policyValidatedTarget policy >>= (@?= Nothing)
+              status <- policyBuildStatus policy >>= maybe (assertFailure "missing build status") pure
+              field "state" status @?= Just (String "failed")
+              case field "error" status of
+                Just (String message) -> assertBool ("refusal recorded: " <> show message) ("restart refused:" `Text.isPrefixOf` message)
+                other -> assertFailure ("expected refusal error, got " <> show other)
+            )
+            `finally` closePolicy policy
+    , testCase "startup build starts on the first manage sequence, runs once, and coalesces with recompile" $
+        fixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
+          writeFile (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo run >> '" <> directory </> "builds'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
+          policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())) >>= either (assertFailure . show) pure
+          configureBuild policy context
+          configureStartupBuild policy
+          let handlers = policyRuntimeHandlers policy
+              snapshot = RiverRuntimeSnapshot emptyRiverInventory (InputUnavailable []) []
+          ( do
+              threadDelay 50000
+              doesFileExist (directory </> "builds") >>= assertBool "startup build waits for first manage" . not
+              void (prepareRiverManagePlan handlers snapshot)
+              await (doesFileExist (directory </> "builds"))
+              -- A second manage sequence does not queue another startup build.
+              void (prepareRiverManagePlan handlers snapshot)
+              status <- policyBuildStatus policy >>= maybe (assertFailure "missing build status") pure
+              field "state" status @?= Just (String "building")
+              field "queued" status @?= Just Null
+              -- An explicit restart during the startup build coalesces into generation 2.
+              submitExternal (policyIngress policy) (ExternalInput restart Nothing) >>= (@?= Accepted)
+              void (prepareRiverManagePlan handlers snapshot)
+              writeFile (directory </> "release") ""
+              await (isJust <$> policyValidatedTarget policy)
+              final <- policyBuildStatus policy >>= maybe (assertFailure "missing build status") pure
+              (field "state" final, field "generation" final) @?= (Just (String "validated"), Just (Number 2))
+              length . lines <$> readFile (directory </> "builds") >>= (@?= 2)
+            )
+            `finally` closePolicy policy
+    , testCase "build records the delivery resources next to the candidate, including non-ASCII paths" $
+        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+          let unicodeDir = directory </> "\12354"
+              installed = resources{archive = unicodeDir </> "seki-0.1.0.0.tar.gz"}
+          createDirectory unicodeDir
+          target <- build installed config state
+          readCandidateResources (validatedPath target) >>= (@?= Just installed)
+          names <- listDirectory state
+          assertBool "resources sidecar does not match candidate* prefix" (not (any (\name -> "candidate" `isPrefixOf` name && "resources" `isPrefixOf` name) names))
     , testCase "policy build completion wakes the owner through a full command queue" $
         fixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
           writeFile (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) touch '" <> directory </> "started'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
@@ -389,7 +448,7 @@ tests =
                   }
           _ <- withVariables (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables started) (execValidatedRestart launch target (directory </> "saved"))
           env <- readIORef handed
-          sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name]
+          sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name, name /= "SEKI_CONFIG_DEFAULT"]
             @?= sort (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables installed)
     , testCase "a checked replacement does not depend on the old executable still existing" $
         fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
@@ -474,7 +533,11 @@ pointAt :: FilePath -> FilePath -> IO ()
 pointAt link target = createSymbolicLink target (link <> ".next") >> renameFile (link <> ".next") link
 
 withVariables :: [(String, String)] -> IO a -> IO a
-withVariables variables = bracket_ (mapM_ (uncurry setEnv) variables) (mapM_ (unsetEnv . fst) variables)
+withVariables variables action =
+  bracket
+    (mapM (\(k, _) -> (k,) <$> lookupEnv k) variables)
+    (mapM_ (\(k, v) -> maybe (unsetEnv k) (setEnv k) v))
+    (const (mapM_ (uncurry setEnv) variables >> action))
 
 awaitReady :: BuildSession -> IO ValidatedTarget
 awaitReady session = do

@@ -29,6 +29,7 @@ module Seki.Run.Policy (
   policyIngress,
   configureBuild,
   configureBuildFailure,
+  configureStartupBuild,
   recordPolicyRecoveryFailure,
   policyBuildStatus,
   policyValidatedTarget,
@@ -48,7 +49,7 @@ where
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM (TMVar, atomically, tryPutTMVar)
 import Control.Exception (IOException, try)
-import Control.Monad (void)
+import Control.Monad (unless, void, when)
 import Data.Aeson (Value, encode)
 import Data.Bits (complement, (.&.))
 import Data.Bool (bool)
@@ -154,6 +155,10 @@ configureBuild policy context = newBuildSession (signalExternal (policyIngress p
 configureBuildFailure :: Policy i l -> String -> IO ()
 configureBuildFailure policy message = newUnavailableBuildSession (signalExternal (policyIngress policy)) message >>= writeIORef (policyBuild policy) . Just
 
+-- | Trigger one build automatically on the first manage sequence.
+configureStartupBuild :: Policy i l -> IO ()
+configureStartupBuild policy = writeIORef (policyStartupBuild policy) True
+
 recordPolicyRecoveryFailure :: Policy i l -> String -> IO ()
 recordPolicyRecoveryFailure policy message = readIORef (policyBuild policy) >>= mapM_ (\session -> recordRecoveryFailure session message)
 
@@ -171,6 +176,7 @@ data Policy i l = Policy
   , policyState :: IORef (PolicyState i l)
   , policyIngress :: ExternalIngress (ExternalInput i l)
   , policyBuild :: IORef (Maybe BuildSession)
+  , policyStartupBuild :: IORef Bool
   , policyObserver :: IORef (Integer -> CoreState i l -> RiverRuntimeSnapshot -> IO ())
   }
 
@@ -195,7 +201,7 @@ data PolicyState i l = PolicyState
 newPolicy :: (Eq i) => PolicyConfig i l -> IO (Either (PolicyError i) (Policy i l))
 newPolicy config = traverse cells (initialPolicyState config)
  where
-  cells st = Policy config <$> newIORef st <*> newExternalIngress <*> newIORef Nothing <*> newIORef (\_ _ _ -> pure ())
+  cells st = Policy config <$> newIORef st <*> newExternalIngress <*> newIORef Nothing <*> newIORef False <*> newIORef (\_ _ _ -> pure ())
 
 initialPolicyState :: (Eq i) => PolicyConfig i l -> Either (PolicyError i) (PolicyState i l)
 initialPolicyState config
@@ -317,8 +323,11 @@ prepareManagePlan policy snapshot = do
   outcome <- case stepFollowUp step of
     NoFollowUp -> pure KeepManaging
     EndRiverSession -> pure EndSession
-    CheckRecordedTarget -> checkRestart RecordedTarget
-    CheckReadyTarget -> policyValidatedTarget policy >>= maybe (pure KeepManaging) (checkRestart . CheckedTarget)
+    CheckRecordedTarget -> checkRestart (const (pure ())) RecordedTarget
+    CheckReadyTarget -> policyValidatedTarget policy >>= maybe (pure KeepManaging) (checkRestart (\refusal -> mapM_ (`refuseTarget` refusal) build) . CheckedTarget)
+  when (outcome == KeepManaging) $ do
+    owed <- atomicModifyIORef' (policyStartupBuild policy) (False,)
+    when owed $ unless (RequestBuild `elem` stepEffects step) (mapM_ requestBuild build)
   pure (outcome <$ stepPlan step)
  where
   config = policyConfig policy
@@ -326,9 +335,9 @@ prepareManagePlan policy snapshot = do
     LogLine line -> policyLog config line
     RequestBuild -> mapM_ requestBuild build
     LaunchCommand command -> policyLaunch config command
-  checkRestart target =
+  checkRestart refused target =
     policyCheckRestart config target >>= \case
-      Left refusal -> KeepManaging <$ policyLog config ("restart refused: " <> describeRefusal refusal)
+      Left refusal -> KeepManaging <$ (policyLog config ("restart refused: " <> describeRefusal refusal) >> refused (describeRefusal refusal))
       Right () -> bool KeepManaging StopManaging <$> seal target
   seal = \case
     CheckedTarget _ -> sealExternal (policyIngress policy)
@@ -340,7 +349,7 @@ data ManageStep = ManageStep
   , stepPlan :: ManageM ()
   }
 
-data ManageEffect = LogLine String | RequestBuild | LaunchCommand String
+data ManageEffect = LogLine String | RequestBuild | LaunchCommand String deriving (Eq)
 
 -- | What the policy does once a manage plan is ready.
 data ManageFollowUp

@@ -296,6 +296,7 @@ executable seki-default
   import: warnings
   hs-source-dirs: tools/seki-default/app
   main-is: Main.hs
+  ghc-options: -threaded
   build-depends: base >=4.20 && <4.21, seki
 
 executable seki

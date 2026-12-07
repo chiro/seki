@@ -387,12 +387,17 @@ The generated executable uses the threaded RTS without a default `-N` setting.
 The installed launcher, shipped default runtime, and compiled user image are
 separate executables.
 
-At startup, the launcher builds the project, copies Cabal's resolved executable
-to a unique candidate, and runs that exact copy with `--check`. Only success
-selects the candidate through the stable user-state `profile` symlink. Initial
-build or validation failure attempts the shipped default runtime. `--restore`
-execs the selected profile directly, without rebuilding or invoking the launcher
-again.
+At startup, the launcher does not build. When the stable user-state `profile`
+symlink exists, it execs that profile directly (passing the candidate's
+recorded `SEKI_CONFIG_*` delivery variables when `SEKI_CONFIG_LAUNCHER` is set,
+so the session warns if a newer delivery is installed). When no `profile`
+exists yet (or executing it fails), the launcher execs the shipped default
+runtime with `--startup-build`, which manages windows immediately, runs one
+asynchronous build after its first manage sequence, and hands over to the
+validated candidate. Every build copies Cabal's resolved executable to a unique
+candidate and runs that exact copy with `--check`. Only success selects the
+candidate through the `profile` symlink. `--restore` execs the selected profile
+directly, without rebuilding or invoking the launcher again.
 
 In an installed session, the configured restart action and `seki --recompile`
 request an asynchronous build. The CLI addresses the existing IPC owner in its
@@ -431,10 +436,11 @@ command does not relaunch on subsequent images. Windows closed during the gap
 are discarded, and newly created windows use normal placement rules.
 
 `seki --check` builds artifacts and validates the exact candidate without opening
-Wayland or running startup/manage hooks. `seki --recompile` sends the build
-request to the running owner. `seki --restore FILE` starts the selected image
-with saved state. Switching to another WM implementation uses the existing M2
-stop/exec mechanism.
+Wayland or running startup/manage hooks. `seki --build` additionally promotes
+the validated candidate to `profile` without starting a session.
+`seki --recompile` sends the build request to the running owner.
+`seki --restore FILE` starts the selected image with saved state. Switching to
+another WM implementation uses the existing M2 stop/exec mechanism.
 
 ### 5.3 Bar Integration and External IPC
 
