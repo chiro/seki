@@ -50,9 +50,9 @@ This policy also applies when a previously hidden window becomes selected.
 ## Focus follows shown windows
 
 Manage reconciliation focuses any selection already shown by a render sequence,
-including while a resize proposal is pending. It clears focus only while the
-desired selection is not yet shown (or is exiting fullscreen before its
-windowed size settles). Rendering a newly shown selection draws its focused
+including while a resize proposal is pending. It clears focus while the desired
+selection is not shown, including a window exiting fullscreen before its
+windowed size settles. Rendering a newly shown selection draws its focused
 border and requests another manage sequence. The runtime sends `manage_dirty`
 after successful `render_finish`.
 

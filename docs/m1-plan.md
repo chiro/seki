@@ -429,8 +429,10 @@ dimensions are pending, the manage sequence sends `clear_focus`. When that
 window becomes shown in a render sequence, the reconciler requests
 `manage_dirty`, and the next manage sequence sends `focus_window`. Focus is
 never sent together with a proposal, so keyboard input never reaches a hidden
-window. The same path restores a window whose degenerate tile regains a
-positive size, after a ratio change or a usable-area change.
+window. (Updated in #96: an already-shown window now keeps or receives focus
+alongside an in-flight resize proposal while still withholding focus for
+unshown windows.) The same path restores a window whose degenerate tile regains
+a positive size, after a ratio change or a usable-area change.
 
 Layer surfaces take keyboard focus outside the StackSet (M1-D01). River ends
 every manage sequence by focusing an exclusive layer surface and ignores WM
