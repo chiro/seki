@@ -334,10 +334,10 @@ stubBuildResources home name steps = do
   let resources = homeDirectory home </> name
       templates = resources </> "templates"
   createDirectoryIfMissing True templates
-  forM_ ["Main.hs", "seki-user.cabal", "cabal.project"] $ \file -> writeFile (templates </> file) ("-- " <> file <> " for @ARCHIVE@ built by @COMPILER@\n")
-  forM_ ["archive", "ghc", "cabal"] $ \file -> writeFile (resources </> file) ""
+  forM_ ["Main.hs", "seki-user.cabal", "cabal.project"] $ \file -> writeFile (templates </> file) ("-- " <> file <> " built by @COMPILER@\n")
+  forM_ ["ghc", "cabal"] $ \file -> writeFile (resources </> file) ""
   writeExecutable (resources </> "env") ("#!/bin/sh\nprintf '%s\\n' \"$3\" >> '" <> steps <> "'\ncase \"$3\" in\n  build) exit 0 ;;\n  list-bin) printf '%s\\n' '" <> homeExecutable home <> "' ;;\n  *) exit 64 ;;\nesac\n")
-  pure [("SEKI_CONFIG_" <> variable, resources </> file) | (variable, file) <- [("ARCHIVE", "archive"), ("GHC", "ghc"), ("CABAL", "cabal"), ("ENV", "env"), ("TEMPLATES", "templates")]]
+  pure [("SEKI_CONFIG_" <> variable, resources </> file) | (variable, file) <- [("GHC", "ghc"), ("CABAL", "cabal"), ("ENV", "env"), ("TEMPLATES", "templates")]]
 
 buildHandover :: IO ()
 buildHandover = withDailyHome (dailyOptions 2) $ \home -> do
@@ -402,7 +402,7 @@ deliveryUpgrade = withDailyHome (dailyOptions 1) $ \home -> do
       built name = doesFileExist (steps name) >>= \exists -> if exists then lines <$> readFile (steps name) else pure []
   first <- stubBuildResources home "first-delivery" (steps "first")
   second <- stubBuildResources home "second-delivery" (steps "second")
-  installedArchive <- maybe (failIntegration "the second delivery names no archive") pure (lookup "SEKI_CONFIG_ARCHIVE" second)
+  installedCompiler <- maybe (failIntegration "the second delivery names no compiler") pure (lookup "SEKI_CONFIG_GHC" second)
   firstLauncher <- answering "first" first
   secondLauncher <- answering "second" second
   install firstLauncher
@@ -416,9 +416,9 @@ deliveryUpgrade = withDailyHome (dailyOptions 1) $ \home -> do
     built "second" >>= assertEqual "the build ran the tools that the launcher names now" ["build", "list-bin"]
     built "first" >>= assertEqual "the tools that the session started with did not run" []
     project <- readFile (directory </> ".config" </> "seki" </> "cabal.project")
-    assertEqual ("cabal.project names the installed archive: " <> project) True (installedArchive `isInfixOf` project)
+    assertEqual ("cabal.project names the installed compiler: " <> project) True (installedCompiler `isInfixOf` project)
     environment <- processEnvironment (sessionPid session)
-    assertEqual "the new image's environment names the resources it was built from" (Just installedArchive) (lookup "SEKI_CONFIG_ARCHIVE" environment)
+    assertEqual "the new image's environment names the resources it was built from" (Just installedCompiler) (lookup "SEKI_CONFIG_GHC" environment)
     removeFile launcher
     handover "a recompile without a launcher starts a new session"
     built "second" >>= assertEqual "the build kept the resources that the session runs" ["build", "list-bin", "build", "list-bin"]

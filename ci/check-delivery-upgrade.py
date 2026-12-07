@@ -2,11 +2,11 @@
 
 Usage: python3 ci/check-delivery-upgrade.py FIRST_DELIVERY SECOND_DELIVERY
 
-The two config-delivery outputs must ship different seki archives. The script
-starts a headless river whose init command runs `seki` through a link to the
-first delivery, with a fresh home, configuration and state. It then points the
-link at the second delivery and runs `seki --recompile`. It passes when the new
-profile loads the seki library that Cabal built from the second archive.
+The two config-delivery outputs must ship different prebuilt seki compilers. The
+script starts a headless river whose init command runs `seki` through a link to
+the first delivery, with a fresh home, configuration and state. It then points
+the link at the second delivery and runs `seki --recompile`. It passes when the
+new profile loads the prebuilt seki library from the second delivery.
 
 CI does not run this script, because it needs two delivery builds and river.
 """
@@ -20,10 +20,24 @@ import tempfile
 import time
 
 
+def delivery_info(delivery):
+    answer = dict(
+        line.split("=", 1)
+        for line in subprocess.check_output([str(delivery / "bin/seki"), "--resources"], text=True, timeout=30).splitlines()
+    )
+    compiler = Path(answer["SEKI_CONFIG_GHC"]).resolve(strict=True)
+    ghc_pkg = compiler.parent / "ghc-pkg"
+    lib_dir = Path(subprocess.check_output([str(ghc_pkg), "field", "seki", "library-dirs", "--simple-output"], text=True, timeout=30).strip().split()[0]).resolve(strict=True)
+    return compiler, lib_dir
+
+
 def check(work, first, second):
-    archives = {"first": (first / "share/seki/source.tar.gz").resolve(strict=True),
-                "second": (second / "share/seki/source.tar.gz").resolve(strict=True)}
-    assert archives["first"] != archives["second"], "the deliveries ship the same archive"
+    first_compiler, first_lib = delivery_info(first)
+    second_compiler, second_lib = delivery_info(second)
+    compilers = {"first": first_compiler, "second": second_compiler}
+    lib_dirs = {"first": first_lib, "second": second_lib}
+    assert compilers["first"] != compilers["second"], "the deliveries ship the same compiler"
+    assert lib_dirs["first"] != lib_dirs["second"], "the deliveries ship the same seki library"
     for name in ["home", "config", "state"]:
         (work / name).mkdir()
     (work / "runtime").mkdir(mode=0o700)
@@ -52,30 +66,27 @@ def check(work, first, second):
             time.sleep(1)
         raise AssertionError(f"timeout waiting for {what}:\n{(work / 'session.log').read_text()}")
 
-    def label(archive):
-        return next((name for name, path in archives.items() if str(path) == str(archive)), f"neither ({archive})")
+    def label(mapping, value):
+        return next((name for name, path in mapping.items() if str(path) == str(value)), f"neither ({value})")
 
     def report(phase):
         pid = int((work / "seki.pid").read_text())
         image = os.readlink(f"/proc/{pid}/exe")
-        exported = next(entry.split("=", 1)[1] for entry in Path(f"/proc/{pid}/environ").read_text().split("\0") if entry.startswith("SEKI_CONFIG_ARCHIVE="))
+        exported = next(entry.split("=", 1)[1] for entry in Path(f"/proc/{pid}/environ").read_text().split("\0") if entry.startswith("SEKI_CONFIG_GHC="))
         log = max((work / "state/seki").glob("build*.log"), key=lambda path: path.stat().st_mtime_ns)
-        plan = json.loads((work / "config/seki/dist-newstyle/cache/plan.json").read_text())
-        units = {p["id"]: p["pkg-src"]["path"] for p in plan["install-plan"] if p["pkg-name"] == "seki"}
-        loaded = [line.split()[2] for line in subprocess.run(["ldd", image], capture_output=True, text=True, check=True).stdout.splitlines() if "libHSseki-" in line]
-        linked = sorted({label(archive) for unit, archive in units.items() if any(f"/{unit}/" in path for path in loaded)})
-        quoted = [part for line in project.read_text().splitlines() if line.startswith("packages:") for part in line.split('"')[1::2]]
+        loaded = [Path(line.split()[2]).resolve() for line in subprocess.run(["ldd", image], capture_output=True, text=True, check=True).stdout.splitlines() if "libHSseki-" in line]
+        linked = sorted({label(lib_dirs, path.parent) for path in loaded})
+        compiler_lines = [line.split(":", 1)[1].strip() for line in project.read_text().splitlines() if line.startswith("with-compiler:")]
         print(f"UPGRADE {phase}")
         print(f"  link           {os.readlink(link)}")
         print(f"  session        pid {pid} runs {image}")
-        print(f"  environment    SEKI_CONFIG_ARCHIVE={exported} ({label(exported)})")
+        print(f"  environment    SEKI_CONFIG_GHC={exported} ({label(compilers, exported)})")
         print(f"  build log      {log}: {log.read_text(errors='replace').splitlines()[0]}")
-        print(f"  cabal.project  {quoted} ({', '.join(label(path) for path in quoted)})")
-        print(f"  plan.json      {sorted(set(units.values()))} ({', '.join(sorted({label(path) for path in units.values()}))})")
+        print(f"  cabal.project  {compiler_lines} ({', '.join(label(compilers, path) for path in compiler_lines)})")
         for path in loaded:
             print(f"  ldd            {path}")
-        print(f"  profile links  {', '.join(linked) or 'no planned seki unit'}", flush=True)
-        return linked, label(exported)
+        print(f"  profile links  {', '.join(linked) or 'no seki library'}", flush=True)
+        return linked, label(compilers, exported)
 
     with (work / "river.log").open("w") as log:
         river = subprocess.Popen(["river", "-no-xwayland", "-c", str(init)], env=env, stdout=log, stderr=subprocess.STDOUT)

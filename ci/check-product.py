@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 
-def prove(command, root, env, archive, provisioned=False):
+def prove(command, root, env, provisioned=False):
     root = Path(root).resolve()
     root.mkdir()
     env = dict(env)
@@ -60,9 +60,9 @@ def prove(command, root, env, archive, provisioned=False):
         sources = {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()}
         plan = json.loads((project / "dist-newstyle/cache/plan.json").read_text())
         packages = [p for p in plan["install-plan"] if p["pkg-name"] == "seki"]
-        assert packages and all(p["pkg-src"] == {"type": "local-tar", "path": str(archive)} for p in packages)
+        assert packages and all(p["type"] == "pre-existing" for p in packages), packages
         if provisioned:
-            assert all(p["type"] == "pre-existing" for p in plan["install-plan"] if p["pkg-name"] not in ["seki", "seki-user"])
+            assert all(p["type"] == "pre-existing" for p in plan["install-plan"] if p["pkg-name"] != "seki-user")
         flags = ["exe:seki-user", "--offline", "--enable-optimization=2", "-j1"]
         # list-bin uses the same provisioned environment as the product.
         bin_command = [env["SEKI_CONFIG_ENV"], env["SEKI_CONFIG_CABAL"]] if "SEKI_CONFIG_ENV" in env else [str(command.parent / "seki-config-env"), "cabal"]
@@ -101,16 +101,16 @@ def prove(command, root, env, archive, provisioned=False):
         run(["--check"], 1)
         assert profile.readlink() == old
         project_file.write_bytes(project_bytes)
-        # A project an older delivery generated follows the installed archive and compiler.
+        # A project an older delivery generated follows the installed compiler and strips legacy archive paths.
         # The default-runtime case below needs the invalid Main.hs back afterwards.
         invalid_main = main.read_bytes()
         main.write_text('module Main (main) where\nimport Seki\nmain :: IO ()\nmain = seki def\n')
-        stale = project_bytes.replace(os.fsencode(str(archive)), b"/nix/store/0-old-seki-config-source/seki-0.0.1.tar.gz")
+        stale = project_bytes.replace(b"packages: .", b'packages: . "/nix/store/0-old-seki-config-source/seki-0.0.1.tar.gz"')
         stale = re.sub(rb"(?m)^with-compiler: .*/ghc$", b"with-compiler: /nix/store/0-old-ghc/bin/ghc", stale)
         assert stale.count(b"/nix/store/0-old-") == 2, stale
         project_file.write_bytes(stale)
         result = run(["--check"])
-        assert "at the installed seki archive and compiler" in result.stderr
+        assert "at the installed seki compiler" in result.stderr
         assert project_file.read_bytes() == project_bytes
         main.write_bytes(invalid_main)
         # Restore bypasses broken source and tools; exactly two runtime arguments.
@@ -131,7 +131,8 @@ def prove(command, root, env, archive, provisioned=False):
         if provisioned:
             assert recorded.read_text() == str(installed / "bin/seki"), recorded.read_text()
         answer = dict(line.split("=", 1) for line in run(["--resources"], through=installed / "bin/seki").stdout.splitlines())
-        assert answer["SEKI_CONFIG_ARCHIVE"] == str(archive)
+        assert Path(answer["SEKI_CONFIG_GHC"]).is_file(), answer
+        assert b"with-compiler: " + os.fsencode(answer["SEKI_CONFIG_GHC"]) in project_bytes
         # An unwritable/invalid state location fails check and build before runtime.
         blocked = root / "blocked"
         blocked.write_text("file")
@@ -184,7 +185,7 @@ def prove(command, root, env, archive, provisioned=False):
         assert selected.read_bytes() == binary.read_bytes()
         assert not selected.stat().st_mode & 0o222
         record = state / f"resources-{selected.name}"
-        assert f"SEKI_CONFIG_ARCHIVE={archive}" in record.read_text().splitlines()
+        assert f"SEKI_CONFIG_GHC={answer['SEKI_CONFIG_GHC']}" in record.read_text().splitlines()
         with subprocess.Popen([str(command)], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 sentinel.settimeout(10)
@@ -196,8 +197,8 @@ def prove(command, root, env, archive, provisioned=False):
                 process.kill()
                 process.communicate(timeout=10)
         # An existing profile built from another delivery receives its recorded SEKI_CONFIG_* while keeping SEKI_CONFIG_LAUNCHER.
-        older_archive = "/nix/store/0-older-delivery/seki-0.0.9.tar.gz"
-        record.write_text(record.read_text().replace(str(archive), older_archive))
+        older_compiler = "/nix/store/0-older-delivery/bin/ghc"
+        record.write_text(record.read_text().replace(answer["SEKI_CONFIG_GHC"], older_compiler))
         with subprocess.Popen([str(installed / "bin/seki")], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 sentinel.settimeout(10)
@@ -205,7 +206,7 @@ def prove(command, root, env, archive, provisioned=False):
                 proc_env = dict(entry.split("=", 1) for entry in Path(f"/proc/{process.pid}/environ").read_text().split("\0") if "=" in entry)
                 if provisioned:
                     assert proc_env["SEKI_CONFIG_LAUNCHER"] == str(installed / "bin/seki"), proc_env
-                    assert proc_env["SEKI_CONFIG_ARCHIVE"] == older_archive, proc_env
+                    assert proc_env["SEKI_CONFIG_GHC"] == older_compiler, proc_env
                 connection.close()
             finally:
                 process.kill()
@@ -240,4 +241,4 @@ if __name__ == "__main__":
         home = Path(temporary) / "home"
         home.mkdir()
         env = dict(os.environ, HOME=str(home), CABAL_DIR=str(home / ".cabal"), GHC_ENVIRONMENT="-")
-        prove(delivery / "bin/seki", Path(temporary) / "product", env, (delivery / "share/seki/source.tar.gz").resolve(strict=True), True)
+        prove(delivery / "bin/seki", Path(temporary) / "product", env, True)
