@@ -49,10 +49,12 @@ This policy also applies when a previously hidden window becomes selected.
 
 ## Focus follows shown windows
 
-Manage reconciliation focuses only a selection already shown by a render
-sequence. It clears focus until a new selection can be shown. Rendering the
-settled selection draws its focused border and requests another manage
-sequence. The runtime sends `manage_dirty` after successful `render_finish`.
+Manage reconciliation focuses any selection already shown by a render sequence,
+including while a resize proposal is pending. It clears focus only while the
+desired selection is not yet shown (or is exiting fullscreen before its
+windowed size settles). Rendering a newly shown selection draws its focused
+border and requests another manage sequence. The runtime sends `manage_dirty`
+after successful `render_finish`.
 
 Exclusive layer focus suppresses all window focus requests. Non-exclusive
 layer focus suppresses routine requests, while an interaction or an explicit
