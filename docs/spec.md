@@ -374,8 +374,9 @@ that carried the action, answers `finished` with `destroy`, writes the state
 from 3.7 under `$XDG_RUNTIME_DIR/seki/`, and execs that path with
 `--restore <file>`. If the exec fails, the same process reconnects on the
 socket path and restores. `seki --restore <file>` reads the file, deletes it,
-and applies it at the first manage sequence. The automated build below
-belongs to M3.
+and applies it at the first manage sequence. It reads only a regular file of
+at most 4 MiB, and deletes only a file that starts with the `seki-restore`
+header. The automated build below belongs to M3.
 
 M3's installed `seki` command uses `$XDG_CONFIG_HOME/seki/`, or
 `~/.config/seki/` when that variable is unset. It generates missing `Main.hs`,

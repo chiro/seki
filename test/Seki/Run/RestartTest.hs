@@ -5,21 +5,24 @@ module Seki.Run.RestartTest (tests) where
 import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
 import Data.Bits ((.&.))
+import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as Char8
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Set qualified as Set
 import Data.Text qualified as Text
-import Seki.Internal.Core.Restore (RestoreError (..), RestoreState (..), SavedFloat (..), SavedWorkspace (..), WindowKey (..))
+import Data.Text.Encoding (encodeUtf8)
+import Seki.Internal.Core.Restore (RestoreError (..), RestoreState (..), SavedFloat (..), SavedWorkspace (..), WindowKey (..), encodeRestoreState)
 import Seki.Internal.Core.StackSet (Stack (..))
 import Seki.Run.Restart
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
-import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory)
 import System.Environment (setEnv, unsetEnv)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Directory.ByteString qualified as ByteStringDirectory
-import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, setFileMode)
+import System.Posix.Files (createNamedPipe, createSymbolicLink, fileMode, getFileStatus, setFileMode)
 import System.Process (createProcess, getPid, proc)
+import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
@@ -68,6 +71,32 @@ tests =
         "the state file"
         [ testCase "is written privately, read back, and deleted by the reader" testStateFileRoundTrip
         , testCase "of an unknown version is deleted and refused by version" testUnknownVersionFile
+        , testCase "without the state header is refused and left in place" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            let path = dir </> "Main.hs"
+            writeFile path "main = seki def\n"
+            loadRestoreFile path >>= \case
+              Left e -> e @?= RestoreNotStateFile
+              Right _ -> assertFailure "expected a refusal"
+            readFile path >>= (@?= "main = seki def\n")
+        , testCase "that is not a regular file is refused without reading it" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            let path = dir </> "fifo"
+            createNamedPipe path 0o600
+            timeout 2000000 (loadRestoreFile path) >>= \case
+              Just (Left e) -> e @?= RestoreNotRegularFile
+              other -> assertFailure ("expected a prompt refusal, got " <> show other)
+            doesPathExist path >>= assertBool "the pipe stays"
+        , testCase "over the size limit is refused and deleted" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            let path = dir </> "restore.state"
+            ByteString.writeFile path (Char8.pack "seki-restore 2\n" <> ByteString.replicate restoreFileLimit 32)
+            loadRestoreFile path >>= \case
+              Left e -> e @?= RestoreFileTooLarge
+              Right _ -> assertFailure "expected a refusal"
+            doesFileExist path >>= assertBool "the reader deletes the file" . not
+        , testCase "edited by hand reads its UTF-8 text as characters" $ withSystemTempDirectory "seki-restart" $ \dir -> do
+            let path = dir </> "restore.state"
+                edited = Text.replace (Text.pack "\\12354") (Text.pack "\12354") (Text.pack (encodeRestoreState sample))
+            ByteString.writeFile path (encodeUtf8 edited)
+            loadRestoreFile path >>= (@?= Right sample)
         , testCase "that cannot be read is refused" $ withSystemTempDirectory "seki-restart" $ \dir ->
             loadRestoreFile (dir </> "absent") >>= \case
               Left (RestoreFileUnreadable _) -> pure ()
