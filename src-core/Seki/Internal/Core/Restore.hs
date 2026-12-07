@@ -17,6 +17,7 @@ module Seki.Internal.Core.Restore (
   SavedScratchpad (..),
   RestoreError (..),
   restoreVersion,
+  restoreMagic,
   encodeRestoreState,
   decodeRestoreState,
   LiveInventory (..),
@@ -70,8 +71,12 @@ decodeRestoreState text = case break (== '\n') text of
           _ -> Left (RestoreUnknownVersion version)
   _ -> Left RestoreUnreadable
 
+-- | How every state file starts, whatever its version.
+restoreMagic :: String
+restoreMagic = "seki-restore "
+
 header :: String
-header = "seki-restore " ++ show restoreVersion
+header = restoreMagic ++ show restoreVersion
 
 {- | The keys the live session knows when restore applies or the state is
 saved: windows that have an identifier and outputs that have a @wl_output@

@@ -176,7 +176,8 @@ during the handover go through `manageHook`, and windows closed during it are
 forgotten. A restored dialog stays floating but no longer stacks with its
 parent, because river does not resend parent links after the handover. If the
 exec fails, the same process reconnects and restores. A `--restore` file that
-cannot be read or decoded is logged, and seki starts fresh. A layout must
+cannot be read or decoded is logged, and seki starts fresh. A file that does
+not start with the `seki-restore` header stays in place. A layout must
 derive `Read` as well as `Show`, since each workspace's layout is saved with
 `show`; a layout that no longer reads after a configuration change falls back
 to `layoutHook` for that workspace alone.

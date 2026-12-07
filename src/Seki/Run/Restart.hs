@@ -20,6 +20,7 @@ module Seki.Run.Restart (
   checkRestartTarget,
   writeRestoreFile,
   RestoreLoadError (..),
+  restoreFileLimit,
   describeLoadError,
   loadRestoreFile,
   execRestart,
@@ -31,15 +32,18 @@ import Control.Exception (IOException, bracket, mask, onException, try)
 import Control.Monad (unless)
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as Char8
+import Data.Text qualified as Text
+import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
+import Data.Text.Encoding.Error (lenientDecode)
 import Data.Void (Void, absurd)
 import GHC.Clock (getMonotonicTimeNSec)
-import Seki.Internal.Core.Restore (RestoreError (..), RestoreState, decodeRestoreState, encodeRestoreState)
+import Seki.Internal.Core.Restore (RestoreError (..), RestoreState, decodeRestoreState, encodeRestoreState, restoreMagic)
 import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, resourceVariables, validatedPath, validatedProfile, validatedResources)
 import Seki.Wire.Transport (ConnectionDiscoveryError, ConnectionTarget, discoverConnectionTarget, resolveConnectionTarget)
 import System.Directory (createDirectoryIfMissing, findExecutable, getCurrentDirectory, removeFile, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath (isAbsolute, normalise, (</>))
-import System.IO (hFlush, stderr, stdout)
+import System.IO (IOMode (ReadMode), hFlush, stderr, stdout, withBinaryFile)
 import System.IO.Error (isDoesNotExistError)
 import System.Posix.Files (fileAccess, getFileStatus, isRegularFile, readSymbolicLink, setFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
@@ -171,7 +175,7 @@ writeRestoreFile dir saved = try $ do
   let path = dir </> ("restore-" <> show pid <> "-" <> show now <> ".state")
       temporary = path <> ".tmp"
   bracket (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o600, trunc = True, exclusive = True}) closeFd $ \fd ->
-    writeAll fd (Char8.pack (encodeRestoreState saved))
+    writeAll fd (encodeUtf8 (Text.pack (encodeRestoreState saved)))
   renameFile temporary path
   pure path
  where
@@ -179,26 +183,53 @@ writeRestoreFile dir saved = try $ do
     written <- fdWrite fd bytes
     writeAll fd (ByteString.drop (fromIntegral written) bytes)
 
-data RestoreLoadError = RestoreFileUnreadable IOException | RestoreDecodeError RestoreError
+data RestoreLoadError
+  = RestoreFileUnreadable IOException
+  | -- | Left in place unread, so a pipe or a device never blocks the start.
+    RestoreNotRegularFile
+  | -- | No @seki-restore@ header, so it is not seki's to delete. It is left in place.
+    RestoreNotStateFile
+  | RestoreFileTooLarge
+  | RestoreDecodeError RestoreError
   deriving (Eq, Show)
+
+-- | The most bytes a state file may hold.
+restoreFileLimit :: Int
+restoreFileLimit = 4 * 1024 * 1024
 
 describeLoadError :: RestoreLoadError -> String
 describeLoadError = \case
   RestoreFileUnreadable e -> "cannot read the state file (" <> show e <> "), starting fresh"
+  RestoreNotRegularFile -> "the state file is not a regular file, starting fresh"
+  RestoreNotStateFile -> "the file is not a seki state file and stays in place, starting fresh"
+  RestoreFileTooLarge -> "the state file is larger than " <> show restoreFileLimit <> " bytes, starting fresh"
   RestoreDecodeError (RestoreUnknownVersion v) -> "unknown state version " <> v <> ", starting fresh"
   RestoreDecodeError RestoreUnreadable -> "the state file does not read, starting fresh"
 
-{- | Read, delete, and decode a state file. It is deleted whatever it holds,
-since a seki that river's init loop starts after a crash never passes
-@--restore@ and would otherwise leave it behind.
+{- | Read, delete, and decode a state file. A file that starts with the
+state header is deleted whatever else it holds, since a seki that river's
+init loop starts after a crash never passes @--restore@ and would otherwise
+leave it behind. Any other file is left alone.
 -}
 loadRestoreFile :: FilePath -> IO (Either RestoreLoadError (RestoreState String))
 loadRestoreFile path =
-  try (ByteString.readFile path) >>= \case
+  try readBounded >>= \case
     Left e -> pure (Left (RestoreFileUnreadable e))
-    Right bytes -> do
-      _ <- try @IOException (removeFile path)
-      pure (either (Left . RestoreDecodeError) Right (decodeRestoreState (Char8.unpack bytes)))
+    Right Nothing -> pure (Left RestoreNotRegularFile)
+    Right (Just bytes)
+      | not (Char8.pack restoreMagic `ByteString.isPrefixOf` bytes) -> pure (Left RestoreNotStateFile)
+      | otherwise -> do
+          _ <- try @IOException (removeFile path)
+          pure $
+            if ByteString.length bytes > restoreFileLimit
+              then Left RestoreFileTooLarge
+              else either (Left . RestoreDecodeError) Right (decodeRestoreState (Text.unpack (decodeUtf8With lenientDecode bytes)))
+ where
+  readBounded = do
+    status <- getFileStatus path
+    if isRegularFile status
+      then Just <$> withBinaryFile path ReadMode (`ByteString.hGet` (restoreFileLimit + 1))
+      else pure Nothing
 
 {- | Exec the target with @--restore FILE@ and the environment minus
 @WAYLAND_SOCKET@, whose descriptor is closed by now. It returns only when
