@@ -174,7 +174,7 @@ buildFailingCheck directory = do
   mapM_ (\name -> writeFile (directory </> name) "") ["Main.hs", "seki-user.cabal", "cabal.project"]
   let wrapper = directory </> "wrapper"
       candidate = directory </> "built"
-      resources = Resources{archive = "/unused", compiler = "/unused", cabal = "cabal", environment = wrapper, templates = directory}
+      resources = Resources{compiler = "/unused", cabal = "cabal", environment = wrapper, templates = directory}
       config = directory
       state = directory
   writeFile candidate ("#!/bin/sh\necho '" <> checkFailure <> "' >&2\nexit 1\n")

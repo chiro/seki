@@ -58,13 +58,13 @@ import System.Posix.IO (OpenMode (WriteOnly), closeFd, creat, defaultFileFlags, 
 import System.Posix.Signals (sigKILL, signalProcessGroup)
 import System.Process
 
-data Resources = Resources {archive :: FilePath, compiler :: FilePath, cabal :: FilePath, environment :: FilePath, templates :: FilePath} deriving (Eq, Show)
+data Resources = Resources {compiler :: FilePath, cabal :: FilePath, environment :: FilePath, templates :: FilePath} deriving (Eq, Show)
 data ValidatedTarget = ValidatedTarget {validatedPath :: FilePath, validatedLog :: FilePath, validatedProfile :: FilePath, validatedResources :: Resources} deriving (Eq, Show)
 data BuildContext = BuildContext {sessionResources :: Resources, startedThrough :: Maybe (Either String FilePath), configDirectory :: FilePath, buildStateDirectory :: FilePath}
 
 installedContext :: IO (Maybe BuildContext)
 installedContext =
-  lookupEnv "SEKI_CONFIG_ARCHIVE" >>= \case
+  lookupEnv "SEKI_CONFIG_GHC" >>= \case
     Nothing -> pure Nothing
     Just _ -> do
       resources <- environmentResources
@@ -77,13 +77,13 @@ data Resolution = Resolution {resolvedResources :: Resources, resolvedWarning ::
 
 resolve :: BuildContext -> IO Resolution
 resolve (BuildContext running Nothing _ _) = pure (Resolution running Nothing)
-resolve (BuildContext running (Just (Left refusal)) _ _) = pure (Resolution running (Just (refusal <> "; builds use " <> archive running <> ", which this session runs")))
+resolve (BuildContext running (Just (Left refusal)) _ _) = pure (Resolution running (Just (refusal <> "; builds use " <> compiler running <> ", which this session runs")))
 resolve (BuildContext running (Just (Right launcher)) _ state) =
   try (privateDirectory state >> installedResources 30 state launcher) >>= \answer -> pure $ case answer of
     Right installed
       | installed == running -> Resolution installed Nothing
-      | otherwise -> Resolution installed (Just ("this session does not run the installed delivery (installed archive " <> archive installed <> ", session archive " <> archive running <> "); a recompile builds against the installed delivery"))
-    Left (e :: IOException) -> Resolution running (Just ("cannot read the installed delivery through " <> launcher <> " (" <> show e <> "); builds use " <> archive running <> ", which this session runs"))
+      | otherwise -> Resolution installed (Just ("this session does not run the installed delivery (installed compiler " <> compiler installed <> ", session compiler " <> compiler running <> "); a recompile builds against the installed delivery"))
+    Left (e :: IOException) -> Resolution running (Just ("cannot read the installed delivery through " <> launcher <> " (" <> show e <> "); builds use " <> compiler running <> ", which this session runs"))
 
 installedResources :: Integer -> FilePath -> FilePath -> IO Resources
 installedResources seconds state launcher = do
@@ -99,12 +99,12 @@ installedResources seconds state launcher = do
   pure resources
 
 resourcesFrom :: (String -> Maybe String) -> Either String Resources
-resourcesFrom variable = Resources <$> path "ARCHIVE" <*> path "GHC" <*> path "CABAL" <*> path "ENV" <*> path "TEMPLATES"
+resourcesFrom variable = Resources <$> path "GHC" <*> path "CABAL" <*> path "ENV" <*> path "TEMPLATES"
  where
   path name = resourcePath name (variable ("SEKI_CONFIG_" <> name))
 
 resourceVariables :: Resources -> [(String, FilePath)]
-resourceVariables resources = [("SEKI_CONFIG_" <> name, path resources) | (name, path) <- [("ARCHIVE", archive), ("GHC", compiler), ("CABAL", cabal), ("ENV", environment), ("TEMPLATES", templates)]]
+resourceVariables resources = [("SEKI_CONFIG_" <> name, path resources) | (name, path) <- [("GHC", compiler), ("CABAL", cabal), ("ENV", environment), ("TEMPLATES", templates)]]
 
 renderResources :: Resources -> String
 renderResources = unlines . map (\(name, path) -> name <> "=" <> path) . resourceVariables
@@ -160,15 +160,15 @@ generate resources directory = do
       Right fd -> do
         bracket (fdToHandle fd `onException` closeFd fd) hClose $ \handle -> do
           content <- Text.unpack <$> TextIO.readFile (templates resources </> name)
-          let rendered = replace "@ARCHIVE@" (show (archive resources)) $ replace "@COMPILER@" (compiler resources) content
+          let rendered = replace "@COMPILER@" (compiler resources) content
           hPutStr handle rendered
         hPutStrLn stderr ("seki: created " <> path)
 
-{- | Point an existing project's seki archive and compiler at the installed
-resources. The project outlives the delivery that generated it, and an
-upgraded delivery installs both at new paths. A quoted @seki-VERSION.tar.gz@
-path and a @with-compiler@ path with the installed compiler's file name are
-another delivery's. Every other byte stays.
+{- | Point an existing project's compiler at the installed delivery, and strip
+any legacy quoted @seki-VERSION.tar.gz@ archive path left by an earlier
+delivery. The project outlives the delivery that generated it, and an upgraded
+delivery installs the prebuilt seki compiler at a new path. Every other byte
+stays.
 -}
 followInstalled :: Resources -> FilePath -> IO ()
 followInstalled resources path = do
@@ -180,18 +180,25 @@ followInstalled resources path = do
       let updated = B8.intercalate (B8.singleton '\n') (map line (B8.split '\n' content))
       when (updated /= content) $ do
         canonicalizePath path >>= (`writeAtomic` updated)
-        hPutStrLn stderr ("seki: pointed " <> path <> " at the installed seki archive and compiler")
+        hPutStrLn stderr ("seki: pointed " <> path <> " at the installed seki compiler")
  where
   encoded = encodeUtf8 . Text.pack
   installedCompiler = encoded (compiler resources)
   line text = case B8.strip <$> B8.stripPrefix (B8.pack "with-compiler:") text of
     Just value | value /= installedCompiler && takeFileName (B8.unpack value) == takeFileName (compiler resources) -> B8.pack "with-compiler: " <> installedCompiler
-    _ -> quoted text
-  -- Odd fields of a split on quotes are quoted strings.
-  quoted text = B8.intercalate (B8.singleton '"') (zipWith field [0 :: Int ..] (B8.split '"' text))
-  field index value
-    | odd index && isArchive (takeFileName (B8.unpack value)) = encoded (archive resources)
-    | otherwise = value
+    _ -> stripArchives (B8.split '"' text)
+  -- Odd elements of a split on quotes are quoted strings.
+  stripArchives = \case
+    before : value : after : rest
+      | isArchive (takeFileName (B8.unpack value)) ->
+          let (before', after') = case B8.uncons after of
+                Just (' ', tailAfter) -> (before, tailAfter)
+                _ -> case B8.unsnoc before of
+                  Just (initBefore, ' ') -> (initBefore, after)
+                  _ -> (before, after)
+           in stripArchives ((before' <> after') : rest)
+      | otherwise -> before <> B8.singleton '"' <> value <> B8.singleton '"' <> stripArchives (after : rest)
+    parts -> B8.intercalate (B8.singleton '"') parts
   isArchive name = case stripSuffix ".tar.gz" =<< List.stripPrefix "seki-" name of
     Just version -> not (null version) && all (\c -> isDigit c || c == '.') version
     Nothing -> False
@@ -213,7 +220,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
   pruneLogs state
   reportLog logPath
   hPutStrLn stderr ("seki: build log: " <> logPath)
-  mapM_ (BS.hPut logHandle . encodeUtf8 . Text.pack . (<> "\n") . ("seki: " <>)) (("building against " <> archive resources) : maybeToList warning)
+  mapM_ (BS.hPut logHandle . encodeUtf8 . Text.pack . (<> "\n") . ("seki: " <>)) (("building against " <> compiler resources) : maybeToList warning)
   cabalConfig <-
     lookupEnv "SEKI_CONFIG_CABAL_CONFIG" >>= \case
       Just path | isAbsolute path -> pure path

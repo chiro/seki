@@ -117,7 +117,7 @@ fallbackSession brokenLog = withSystemTempDirectory "seki-sessions" $ \dir -> do
               modifyIORef' logged (line :)
               when (brokenLog && "restart: exec of " `isPrefixOf` line) (throwIO (userError "diagnostic logging unavailable"))
           }
-  result <- withVariables [("XDG_RUNTIME_DIR", dir)] [("SEKI_CONFIG_ARCHIVE", Nothing)] (runSessions launch configFor Nothing)
+  result <- withVariables [("XDG_RUNTIME_DIR", dir)] [("SEKI_CONFIG_GHC", Nothing)] (runSessions launch configFor Nothing)
   expectMockSuccess firstDone
   expectMockSuccess secondDone
   result @?= Right ()
@@ -148,7 +148,7 @@ testUnavailableRetry = withSystemTempDirectory "seki-retry-ipc" $ \dir -> do
   let launch = Launch (Right first) (Right second) (Right "/opt/seki") (Left NoStateDirectory) (\_ _ _ -> throwIO (userError "unused"))
   owner <- newPolicy (sessionConfig logged (Just ())) >>= either (assertFailure . show) pure
   result <-
-    withVariables [("XDG_RUNTIME_DIR", dir)] [("SEKI_CONFIG_ARCHIVE", Nothing)] $
+    withVariables [("XDG_RUNTIME_DIR", dir)] [("SEKI_CONFIG_GHC", Nothing)] $
       withIPCAt (dir </> "seki" </> "ipc.sock") owner $
         runSessions launch (const (sessionConfig logged (Just ())){policyStartupHook = pure ()}) Nothing
   expectMockSuccess firstDone
@@ -174,7 +174,7 @@ testUnknownVersion = withSystemTempDirectory "seki-sessions" $ \dir -> withSyste
     window <- requireObjectId 0xff000040
     requests window 3 frames @?= []
     closeTransport peer
-  result <- withVariables [("WAYLAND_SOCKET", fd), ("XDG_RUNTIME_DIR", runtime)] [("SEKI_CONFIG_ARCHIVE", Nothing)] (runConfig ["--restore", file] def{workspaces = ["1", "2"], manageHook = doShift "2"})
+  result <- withVariables [("WAYLAND_SOCKET", fd), ("XDG_RUNTIME_DIR", runtime)] [("SEKI_CONFIG_GHC", Nothing)] (runConfig ["--restore", file] def{workspaces = ["1", "2"], manageHook = doShift "2"})
   expectMockSuccess done
   either (assertFailure . show) pure result
   listDirectory dir >>= (@?= [])
@@ -236,7 +236,7 @@ testStartupBuildHandover = withSystemTempDirectory "seki-startup-build" $ \dir -
     globals <- handshake reader secondPeer
     _ <- enumerate reader secondPeer globals 0xff000020 "w1"
     closeTransport secondPeer
-  let resources = Resources "/store/seki-0.1.0.0.tar.gz" "/store/ghc" "/store/cabal" wrapper templatesDir
+  let resources = Resources "/store/ghc" "/store/cabal" wrapper templatesDir
       launch =
         Launch
           { launchFirstTarget = Right first

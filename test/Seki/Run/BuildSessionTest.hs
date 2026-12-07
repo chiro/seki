@@ -101,7 +101,7 @@ tests =
     , testCase "build records the delivery resources next to the candidate, including non-ASCII paths" $
         fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
           let unicodeDir = directory </> "\12354"
-              installed = resources{archive = unicodeDir </> "seki-0.1.0.0.tar.gz"}
+              installed = resources{compiler = unicodeDir </> "ghc"}
           createDirectory unicodeDir
           target <- build installed config state
           readCandidateResources (validatedPath target) >>= (@?= Just installed)
@@ -155,23 +155,23 @@ tests =
           writeFile (config </> "Main.hs") "user content"
           generate resources{templates = "/missing/templates"} config
           readFile (config </> "Main.hs") >>= (@?= "user content")
-    , testCase "an existing cabal.project follows the installed archive and compiler" $
+    , testCase "an existing cabal.project follows the installed compiler and strips legacy seki archive paths" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
           let project = config </> "cabal.project"
-              installed = resources{archive = "/store/new-seki-config-source/seki-0.2.0.0.tar.gz", compiler = "/store/new-ghc/bin/ghc"}
+              installed = resources{compiler = "/store/new-ghc/bin/ghc"}
           writeFile project "packages: . \"/store/old-seki-config-source/seki-0.1.0.0.tar.gz\" \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/old-ghc/bin/ghc\noptimization: 1\n"
           generate installed config
-          readFile project >>= (@?= "packages: . \"/store/new-seki-config-source/seki-0.2.0.0.tar.gz\" \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/new-ghc/bin/ghc\noptimization: 1\n")
+          readFile project >>= (@?= "packages: . \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/new-ghc/bin/ghc\noptimization: 1\n")
     , testCase "following the installed resources replaces cabal.project in one step and keeps its mode" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
           let project = config </> "cabal.project"
-              old = "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\n"
+              old = "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\nwith-compiler: /store/old-ghc/bin/ghc\n"
           writeFile project old
           setFileMode project 0o644
           bracket (openFd project ReadOnly defaultFileFlags) closeFd $ \reader -> do
-            generate resources{archive = "/store/new/seki-0.2.0.0.tar.gz"} config
+            generate resources{compiler = "/store/new-ghc/bin/ghc"} config
             fdRead reader 4096 >>= (@?= ByteString.Char8.pack old)
-          readFile project >>= (@?= "packages: . \"/store/new/seki-0.2.0.0.tar.gz\"\n")
+          readFile project >>= (@?= "packages: .\nwith-compiler: /store/new-ghc/bin/ghc\n")
           mode <- fileMode <$> getFileStatus project
           mode .&. 0o777 @?= 0o644
     , testCase "a cabal.project symlink stays a link, and its target follows the installed resources" $
@@ -179,16 +179,16 @@ tests =
           let project = config </> "cabal.project"
               target = directory </> "dotfiles" </> "cabal.project"
           createDirectory (directory </> "dotfiles")
-          writeFile target "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\n"
+          writeFile target "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\nwith-compiler: /store/old-ghc/bin/ghc\n"
           createSymbolicLink target project
-          generate resources{archive = "/store/new/seki-0.2.0.0.tar.gz"} config
+          generate resources{compiler = "/store/new-ghc/bin/ghc"} config
           readSymbolicLink project >>= (@?= target)
-          readFile target >>= (@?= "packages: . \"/store/new/seki-0.2.0.0.tar.gz\"\n")
+          readFile target >>= (@?= "packages: .\nwith-compiler: /store/new-ghc/bin/ghc\n")
     , testCase "a cabal.project that names the installed resources stays byte for byte" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
           let project = config </> "cabal.project"
-              installed = resources{archive = "/store/seki-config-source/seki-0.1.0.0.tar.gz", compiler = "/store/ghc/bin/ghc"}
-              current = "-- mine\npackages: . \"/store/seki-config-source/seki-0.1.0.0.tar.gz\"\nwith-compiler: /store/ghc/bin/ghc"
+              installed = resources{compiler = "/store/ghc/bin/ghc"}
+              current = "-- mine\npackages: .\nwith-compiler: /store/ghc/bin/ghc"
           writeFile project current
           generate installed config
           readFile project >>= (@?= current)
@@ -209,15 +209,15 @@ tests =
         parseResources (renderResources delivery{templates = "share/templates"}) @?= Left "SEKI_CONFIG_TEMPLATES must name an absolute installed resource"
     , testCase "each build asks the launcher again and follows the delivery installed now" $
         fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
-          let first = started{archive = "/store/first/seki-0.1.0.0.tar.gz", compiler = "/store/first-ghc/bin/ghc"}
-              second = started{archive = "/store/second/seki-0.2.0.0.tar.gz", compiler = "/store/second-ghc/bin/ghc"}
+          let first = started{compiler = "/store/first-ghc/bin/ghc"}
+              second = started{compiler = "/store/second-ghc/bin/ghc"}
               project = config </> "cabal.project"
               launcher = directory </> "launcher"
-              projectFor resources = "packages: . " <> show (archive resources) <> "\nwith-compiler: " <> compiler resources <> "\n"
+              projectFor resources = "packages: .\nwith-compiler: " <> compiler resources <> "\n"
           writeScript (directory </> "first-launcher") (answering first)
           writeScript (directory </> "second-launcher") (answering second)
           pointAt launcher (directory </> "first-launcher")
-          writeFile project (projectFor started{archive = "/store/started/seki-0.1.0.0.tar.gz", compiler = "/store/started-ghc/bin/ghc"})
+          writeFile project (projectFor started{compiler = "/store/started-ghc/bin/ghc"})
           session <- newBuildSession (pure ()) (BuildContext started (Just (Right launcher)) config state)
           ( do
               requestBuild session
@@ -228,23 +228,23 @@ tests =
               awaitStatus session "validated" 2
               readFile project >>= (@?= projectFor second)
               target <- awaitReady session
-              readFile (validatedLog target) >>= assertBool "the build log names the archive" . isPrefixOf "seki: building against /store/second/seki-0.2.0.0.tar.gz\n"
+              readFile (validatedLog target) >>= assertBool "the build log names the compiler" . isPrefixOf "seki: building against /store/second-ghc/bin/ghc\n"
             )
             `finally` closeBuildSession session
     , testCase "a launcher that cannot answer leaves the build on the resources the session runs, and the build log says so" $
         fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
-          let running = started{archive = "/store/running/seki-0.1.0.0.tar.gz"}
+          let running = started{compiler = "/store/running-ghc/bin/ghc"}
               project = config </> "cabal.project"
               launcher = directory </> "launcher"
           writeScript launcher "#!/bin/sh\necho 'usage: seki [--check | --recompile | --restore FILE]' >&2\nexit 1\n"
-          writeFile project "packages: . \"/store/older/seki-0.1.0.0.tar.gz\"\n"
+          writeFile project "packages: .\nwith-compiler: /store/older-ghc/bin/ghc\n"
           session <- newBuildSession (pure ()) (BuildContext running (Just (Right launcher)) config state)
           ( do
               requestBuild session
               target <- awaitReady session
-              readFile project >>= (@?= "packages: . \"/store/running/seki-0.1.0.0.tar.gz\"\n")
+              readFile project >>= (@?= "packages: .\nwith-compiler: /store/running-ghc/bin/ghc\n")
               logged <- lines <$> readFile (validatedLog target)
-              take 1 logged @?= ["seki: building against /store/running/seki-0.1.0.0.tar.gz"]
+              take 1 logged @?= ["seki: building against /store/running-ghc/bin/ghc"]
               assertBool ("the log says why the build keeps the session's resources: " <> show (take 2 logged)) (any (isPrefixOf ("seki: cannot read the installed delivery through " <> launcher)) (take 2 logged))
             )
             `finally` closeBuildSession session
@@ -254,7 +254,7 @@ tests =
             context <- installedContext >>= maybe (assertFailure "no build context") pure
             Resolution resources warning <- resolve context
             resources @?= started
-            warning @?= Just ("SEKI_CONFIG_LAUNCHER must name an absolute installed resource; builds use " <> archive started <> ", which this session runs")
+            warning @?= Just ("SEKI_CONFIG_LAUNCHER must name an absolute installed resource; builds use " <> compiler started <> ", which this session runs")
     , testCase "a launcher that does not answer by its deadline is stopped and reaped" $
         fixture "exit 0" $ \(BuildContext _ _ _ state) directory -> do
           let launcher = directory </> "hanging-launcher"
@@ -269,12 +269,12 @@ tests =
           let launcher = directory </> "launcher"
           writeScript launcher "#!/bin/sh\nenv | grep '^SEKI_CONFIG_'\n"
           session <- newBuildSession (pure ()) (BuildContext started (Just (Right launcher)) config state)
-          withVariables (resourceVariables started{archive = "/store/echo/seki-0.1.0.0.tar.gz"}) $
+          withVariables (resourceVariables started{compiler = "/store/echo-ghc/bin/ghc"}) $
             ( do
                 requestBuild session
                 target <- awaitReady session
                 logged <- lines <$> readFile (validatedLog target)
-                take 1 logged @?= ["seki: building against /archive"]
+                take 1 logged @?= ["seki: building against /compiler"]
                 assertBool ("the log reports the launcher: " <> show (take 2 logged)) (any (isPrefixOf ("seki: cannot read the installed delivery through " <> launcher)) (take 2 logged))
             )
               `finally` closeBuildSession session
@@ -298,15 +298,15 @@ tests =
             `finally` closeBuildSession session
     , testCase "the status warns while the session does not run the installed delivery, and not once it does" $
         fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
-          let running = started{archive = "/store/running/seki-0.1.0.0.tar.gz"}
-              installed = started{archive = "/store/installed/seki-0.2.0.0.tar.gz"}
+          let running = started{compiler = "/store/running-ghc/bin/ghc"}
+              installed = started{compiler = "/store/installed-ghc/bin/ghc"}
               launcher = directory </> "launcher"
           writeScript (directory </> "installed-launcher") (answering installed)
           writeScript (directory </> "running-launcher") (answering running)
           pointAt launcher (directory </> "installed-launcher")
           session <- newBuildSession (pure ()) (BuildContext running (Just (Right launcher)) config state)
           ( do
-              await ((== Just (String "this session does not run the installed delivery (installed archive /store/installed/seki-0.2.0.0.tar.gz, session archive /store/running/seki-0.1.0.0.tar.gz); a recompile builds against the installed delivery")) . field "warning" <$> buildStatus session)
+              await ((== Just (String "this session does not run the installed delivery (installed compiler /store/installed-ghc/bin/ghc, session compiler /store/running-ghc/bin/ghc); a recompile builds against the installed delivery")) . field "warning" <$> buildStatus session)
               pointAt launcher (directory </> "running-launcher")
               requestBuild session
               void (awaitReady session)
@@ -433,7 +433,7 @@ tests =
         fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let installedEnvironment = directory </> "installed-environment"
               installedTemplates = directory </> "installed-templates"
-              installed = Resources "/store/installed/seki-0.2.0.0.tar.gz" "/store/installed/ghc" "/store/installed/cabal" installedEnvironment installedTemplates
+              installed = Resources "/store/installed/ghc" "/store/installed/cabal" installedEnvironment installedTemplates
           createSymbolicLink (environment started) installedEnvironment
           createSymbolicLink (templates started) installedTemplates
           target <- build installed config state
@@ -448,7 +448,7 @@ tests =
                   }
           _ <- withVariables (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables started) (execValidatedRestart launch target (directory </> "saved"))
           env <- readIORef handed
-          sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name, name /= "SEKI_CONFIG_DEFAULT"]
+          sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name, name `notElem` ["SEKI_CONFIG_DEFAULT", "SEKI_CONFIG_ARCHIVE"]]
             @?= sort (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables installed)
     , testCase "a checked replacement does not depend on the old executable still existing" $
         fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
@@ -508,7 +508,7 @@ tests =
     ]
 
 delivery :: Resources
-delivery = Resources "/store/source/seki-0.1.0.0.tar.gz" "/store/ghc/bin/ghc" "/store/cabal/bin/cabal" "/store/env/bin/seki-config-env" "/store/templates"
+delivery = Resources "/store/ghc/bin/ghc" "/store/cabal/bin/cabal" "/store/env/bin/seki-config-env" "/store/templates"
 
 fixture :: String -> (BuildContext -> FilePath -> IO ()) -> IO ()
 fixture check body = withSystemTempDirectory "seki-build-test" $ \directory -> do
@@ -521,7 +521,7 @@ fixture check body = withSystemTempDirectory "seki-build-test" $ \directory -> d
   setFileMode image 0o700
   writeFile wrapper ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo compiler-output; exit 0;;\nlist-bin) printf '%s\\n' '" <> image <> "'; exit 0;;\nesac\ndone\nexit 2\n")
   setFileMode wrapper 0o700
-  body (BuildContext (Resources "/archive" "/compiler" "/cabal" wrapper templatesPath) Nothing directory directory) directory
+  body (BuildContext (Resources "/compiler" "/cabal" wrapper templatesPath) Nothing directory directory) directory
 
 answering :: Resources -> String
 answering resources = "#!/bin/sh\n[ \"$1\" = --resources ] || exit 64\ncat <<'ANSWER'\n" <> renderResources resources <> "ANSWER\n"

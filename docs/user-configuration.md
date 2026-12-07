@@ -11,13 +11,11 @@ Run `seki --check` to create missing files in `$XDG_CONFIG_HOME/seki` (default
 `~/.config/seki`), build the project offline, resolve `exe:seki-user` with Cabal
 `list-bin`, copy it to a private generation, and invoke that exact copy with
 `--check`. Existing files, including partial files, are preserved. Correct
-partial files manually using the shipped `examples/config` templates. The
-generated project quotes the absolute archive path, binds the absolute compiler
-path, and uses installed dependencies. Each build points an existing
-`cabal.project` at the installed archive and compiler, so a rebuilt delivery
-reaches the configuration. It replaces a quoted path to a
-`seki-<version>.tar.gz` file and a `with-compiler` path with the installed
-compiler's file name, and keeps every other byte. It does not search for a source checkout or download Hackage
+partial files manually using the shipped `examples/config` templates. The generated project binds the absolute compiler path, which already ships
+the prebuilt `seki` library and its dependencies. Each build points an existing
+`cabal.project` at the installed compiler (and removes any legacy quoted
+`seki-<version>.tar.gz` archive path left by an earlier delivery), keeping
+every other byte. It does not search for a source checkout or download Hackage
 packages.
 
 Check exits zero only when candidate policy validation succeeds. It never selects
@@ -78,12 +76,12 @@ recovery from arbitrary crashes after exec.
 The installed wrapper exports `SEKI_CONFIG_LAUNCHER`, the path that `seki` was
 started through. That path is usually a link, and a rebuilt delivery replaces
 the target of the link. A session runs that path with `--resources` when the
-session starts and before each build. `seki --resources` prints the archive,
-the compiler, Cabal, the build environment, and the templates of its delivery,
-one `SEKI_CONFIG_<NAME>=<path>` line each. The build uses the answer, so a
-recompile after a delivery rebuild builds against the new seki library. The
-first line of each build log names the archive of that build. The query has a
-thirty-second deadline and a 64 KiB output threshold.
+session starts and before each build. `seki --resources` prints the compiler, Cabal, the build environment, and the
+templates of its delivery, one `SEKI_CONFIG_<NAME>=<path>` line each. The build
+uses the answer, so a recompile after a delivery rebuild links against the new
+prebuilt seki library. The first line of each build log names the compiler of
+that build. The query has a thirty-second deadline and a 64 KiB output
+threshold.
 
 When the launcher does not answer, the build uses the resources that the
 session runs. The `warning` in the IPC build status, seki's output, and the
@@ -105,13 +103,13 @@ the new seki library. If the new library cannot read the version of that
 state, it logs the reason and starts without the state. The windows stay open,
 and seki manages them as new windows.
 
-Direct development runtimes without `SEKI_CONFIG_ARCHIVE` retain M2's recorded
+Direct development runtimes without `SEKI_CONFIG_GHC` retain M2's recorded
 target restart behavior. Their IPC owner refuses recompile requests. Do not use
 a second launcher invocation to change a running session.
 
 For direct development runtime use `cabal run exe:seki-default`; public user
 programs continue to call `Seki.seki config`. The direct launcher requires explicit
-absolute `SEKI_CONFIG_ARCHIVE`, `SEKI_CONFIG_GHC`, `SEKI_CONFIG_CABAL`,
+absolute `SEKI_CONFIG_GHC`, `SEKI_CONFIG_CABAL`,
 `SEKI_CONFIG_ENV`, `SEKI_CONFIG_TEMPLATES`, and `SEKI_CONFIG_DEFAULT` resources.
 The installed Nix wrapper supplies these immutable paths. A direct run without
 `SEKI_CONFIG_LAUNCHER` builds with the resources in its environment. The launcher supplies a private Cabal config, cache and store under its state
@@ -127,15 +125,15 @@ configuration, checks the compiler, state, and restore failure paths, verifies
 `seki --build` promotion, and starts both the default runtime fallback (with
 `--startup-build`) and the built profile against a sentinel Wayland socket. It
 also checks that the wrapper exports the path it was started through, and that
-`seki --resources` through that path names the archive of the delivery.
+`seki --resources` through that path names the compiler of the delivery.
 
 CI does not run `ci/check-delivery-upgrade.py`, because it needs river and two
-`config-delivery` outputs that ship different archives. To check an upgrade in
-a real session, build the two outputs and run
+`config-delivery` outputs that ship different prebuilt seki libraries. To check
+an upgrade in a real session, build the two outputs and run
 `python3 ci/check-delivery-upgrade.py FIRST SECOND`. The script starts a
 session from the first output behind a link, points the link at the second
 output, and runs `seki --recompile`. It passes when the new profile loads the
-seki library that Cabal built from the second archive.
+prebuilt seki library from the second delivery.
 
 ## Start from the daily-use configuration
 
@@ -215,7 +213,7 @@ run `seki --recompile`, or press Mod-q.
 
 After you rebuild `config-delivery`, press Mod-q or run `seki --recompile`.
 The session builds the configuration against the new delivery and restarts
-into it. To see the archive that the next build uses, run `seki --resources`.
+into it. To see the compiler that the next build uses, run `seki --resources`.
 If the session started from a delivery that does not export
 `SEKI_CONFIG_LAUNCHER`, start seki again once, for example by logging out and
 back in.
