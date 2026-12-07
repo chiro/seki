@@ -103,6 +103,26 @@ the new seki library. If the new library cannot read the version of that
 state, it logs the reason and starts without the state. The windows stay open,
 and seki manages them as new windows.
 
+### Versioning and upgrades
+
+`seki.cabal` follows the Haskell Package Versioning Policy (`A.B.C.D`): bump
+`A.B` for breaking public `Seki.*` API changes, `C` for backwards-compatible
+additions, and `D` for bugfixes or internal changes. Only bump the version for
+releases — you do not need a version bump to trigger a rebuild between commits,
+because each rebuilt Nix delivery gives `SEKI_CONFIG_GHC` a new store path,
+`cabal.project` follows it, and Cabal reconfigures and relinks `seki-user`
+against the new prebuilt `seki` library even when the package version is
+unchanged.
+
+The generated `seki-user.cabal` intentionally uses unbounded
+`build-depends: base, seki`. Because `seki-user` is a private local executable
+built offline against a single pinned delivery compiler (which ships exactly one
+`base` and one `seki`), leaving those dependencies unbounded prevents routine
+`seki` releases and GHC upgrades from failing Cabal's version solver; if a
+breaking `seki` release affects your configuration, GHC reports it directly on
+`Main.hs`. Existing `seki-user.cabal` files that still pin `seki ==0.1.0.0` or
+a `base` range can be updated to `build-depends: base, seki`.
+
 Direct development runtimes without `SEKI_CONFIG_GHC` retain M2's recorded
 target restart behavior. Their IPC owner refuses recompile requests. Do not use
 a second launcher invocation to change a running session.
