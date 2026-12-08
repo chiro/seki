@@ -2,6 +2,9 @@
 
 module Seki.Run.ConfigBuild (
   Resources (..),
+  BuildOutput (..),
+  stderrBuildOutput,
+  silentBuildOutput,
   environmentResources,
   resourceVariables,
   renderResources,
@@ -11,8 +14,10 @@ module Seki.Run.ConfigBuild (
   stateDirectory,
   privateDirectory,
   generate,
+  generateWith,
   build,
-  buildWithLog,
+  buildWith,
+  buildWithLogTo,
   ValidatedTarget,
   validatedPath,
   validatedLog,
@@ -24,6 +29,7 @@ module Seki.Run.ConfigBuild (
   Resolution (..),
   resolve,
   installedResources,
+  installedResourcesMs,
   pathText,
   pathBytes,
   startupBuildArguments,
@@ -60,8 +66,15 @@ import System.Posix.Signals (sigKILL, signalProcessGroup)
 import System.Process
 
 data Resources = Resources {compiler :: FilePath, cabal :: FilePath, environment :: FilePath, templates :: FilePath} deriving (Eq, Show)
+data BuildOutput = BuildOutput {buildLogLine :: String -> IO (), buildLogBytes :: BS.ByteString -> IO ()}
 data ValidatedTarget = ValidatedTarget {validatedPath :: FilePath, validatedLog :: FilePath, validatedProfile :: FilePath, validatedResources :: Resources} deriving (Eq, Show)
 data BuildContext = BuildContext {sessionResources :: Resources, startedThrough :: Maybe (Either String FilePath), configDirectory :: FilePath, buildStateDirectory :: FilePath}
+
+stderrBuildOutput :: BuildOutput
+stderrBuildOutput = BuildOutput (hPutStrLn stderr) (BS.hPut stderr)
+
+silentBuildOutput :: BuildOutput
+silentBuildOutput = BuildOutput (const (pure ())) (const (pure ()))
 
 installedContext :: IO (Maybe BuildContext)
 installedContext =
@@ -87,11 +100,14 @@ resolve (BuildContext running (Just (Right launcher)) _ state) =
     Left (e :: IOException) -> Resolution running (Just ("cannot read the installed delivery through " <> launcher <> " (" <> show e <> "); builds use " <> compiler running <> ", which this session runs"))
 
 installedResources :: Integer -> FilePath -> FilePath -> IO Resources
-installedResources seconds state launcher = do
+installedResources seconds = installedResourcesMs (seconds * 1000)
+
+installedResourcesMs :: Integer -> FilePath -> FilePath -> IO Resources
+installedResourcesMs milliseconds state launcher = do
   (path, handle) <- openBinaryTempFile state "resources.log"
   answer <- flip finally (hClose handle) $ do
     withoutSessionResources <- filter (not . List.isPrefixOf "SEKI_CONFIG_" . fst) <$> getEnvironment
-    runLogged path handle (Just (seconds, 65536)) (proc launcher ["--resources"]){env = Just withoutSessionResources}
+    runLogged path handle (Just (milliseconds * 1000000, 65536)) (proc launcher ["--resources"]){env = Just withoutSessionResources}
     hFlush handle
     hSeek handle AbsoluteSeek 0
     BS.hGet handle 65536 >>= pathText
@@ -146,10 +162,13 @@ privateDirectory path = do
   setFileMode path 0o700
 
 generate :: Resources -> FilePath -> IO ()
-generate resources directory = do
+generate = generateWith stderrBuildOutput
+
+generateWith :: BuildOutput -> Resources -> FilePath -> IO ()
+generateWith output resources directory = do
   createDirectoryIfMissing True directory
   mapM_ missing ["Main.hs", "seki-user.cabal", "cabal.project"]
-  followInstalled resources (directory </> "cabal.project")
+  followInstalled output resources (directory </> "cabal.project")
  where
   missing name = do
     let path = directory </> name
@@ -163,7 +182,7 @@ generate resources directory = do
           content <- Text.unpack <$> TextIO.readFile (templates resources </> name)
           let rendered = replace "@COMPILER@" (compiler resources) content
           hPutStr handle rendered
-        hPutStrLn stderr ("seki: created " <> path)
+        buildLogLine output ("seki: created " <> path)
 
 {- | Point an existing project's compiler at the installed delivery, and strip
 any legacy quoted @seki-VERSION.tar.gz@ archive path left by an earlier
@@ -171,8 +190,8 @@ delivery. The project outlives the delivery that generated it, and an upgraded
 delivery installs the prebuilt seki compiler at a new path. Every other byte
 stays.
 -}
-followInstalled :: Resources -> FilePath -> IO ()
-followInstalled resources path = do
+followInstalled :: BuildOutput -> Resources -> FilePath -> IO ()
+followInstalled output resources path = do
   outcome <- try (BS.readFile path)
   case outcome of
     Left e | isDoesNotExistError e -> pure ()
@@ -181,7 +200,7 @@ followInstalled resources path = do
       let updated = B8.intercalate (B8.singleton '\n') (map line (B8.split '\n' content))
       when (updated /= content) $ do
         canonicalizePath path >>= (`writeAtomic` updated)
-        hPutStrLn stderr ("seki: pointed " <> path <> " at the installed seki compiler")
+        buildLogLine output ("seki: pointed " <> path <> " at the installed seki compiler")
  where
   encoded = encodeUtf8 . Text.pack
   installedCompiler = encoded (compiler resources)
@@ -213,14 +232,17 @@ replace needle value = go
   go (c : rest) = c : go rest
 
 build :: Resources -> FilePath -> FilePath -> IO ValidatedTarget
-build resources config state = buildWithLog (Resolution resources Nothing) config state (const (pure ()))
+build = buildWith stderrBuildOutput
 
-buildWithLog :: Resolution -> FilePath -> FilePath -> (FilePath -> IO ()) -> IO ValidatedTarget
-buildWithLog (Resolution resources warning) config state reportLog = bracket (openBinaryTempFile state "build.log") (hClose . snd) $ \(logPath, logHandle) -> do
+buildWith :: BuildOutput -> Resources -> FilePath -> FilePath -> IO ValidatedTarget
+buildWith output resources config state = buildWithLogTo output (Resolution resources Nothing) config state (const (pure ()))
+
+buildWithLogTo :: BuildOutput -> Resolution -> FilePath -> FilePath -> (FilePath -> IO ()) -> IO ValidatedTarget
+buildWithLogTo output (Resolution resources warning) config state reportLog = bracket (openBinaryTempFile state "build.log") (hClose . snd) $ \(logPath, logHandle) -> do
   setFileMode logPath 0o600
   pruneLogs state
   reportLog logPath
-  hPutStrLn stderr ("seki: build log: " <> logPath)
+  buildLogLine output ("seki: build log: " <> logPath)
   mapM_ (BS.hPut logHandle . encodeUtf8 . Text.pack . (<> "\n") . ("seki: " <>)) (("building against " <> compiler resources) : maybeToList warning)
   cabalConfig <-
     lookupEnv "SEKI_CONFIG_CABAL_CONFIG" >>= \case
@@ -237,7 +259,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
       runLogged logPath logHandle Nothing (command ("build" : flags))
       (binLog, binHandle) <- openBinaryTempFile state "list-bin.log"
       resolved <- bracket (pure binHandle) hClose $ \handle -> do
-        runLogged binLog handle (Just (30, 65536)) ((command ("list-bin" : flags)){std_err = UseHandle logHandle})
+        runLogged binLog handle (Just (30 * 1000000000, 65536)) ((command ("list-bin" : flags)){std_err = UseHandle logHandle})
         hFlush handle
         hSeek handle AbsoluteSeek 0
         BS.hGet handle 65536 >>= pathText . B8.strip
@@ -248,7 +270,7 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
       ( do
           copyFile resolved candidate
           setFileMode candidate 0o500
-          runLogged logPath logHandle (Just (10, 1048576)) (proc candidate ["--check"])
+          runLogged logPath logHandle (Just (10 * 1000000000, 1048576)) (proc candidate ["--check"])
           hFlush logHandle
           pathBytes (renderResources resources) >>= writeAtomic (candidateResourcesPath candidate)
         )
@@ -259,10 +281,10 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
     )
     `catch` \(e :: IOException) -> do
       hFlush logHandle
-      hPutStrLn stderr (show e)
+      buildLogLine output (show e)
       size <- hFileSize logHandle
       hSeek logHandle AbsoluteSeek (max 0 (size - 8192))
-      BS.hGet logHandle 8192 >>= BS.hPut stderr
+      BS.hGet logHandle 8192 >>= buildLogBytes output
       ioError (userError (show e <> "; full log: " <> logPath))
 
 {- | Keep the ten newest logs of each kind in the state directory. A failed
@@ -340,7 +362,7 @@ runLogged path handle bound command = do
           code <- getProcessExitCode process
           size <- hFileSize handle
           now <- getMonotonicTimeNSec
-          when (maybe False (\(seconds, bytes) -> toInteger (now - start) > seconds * 1000000000 || size - initialSize > bytes) bound) $
+          when (maybe False (\(limitNS, bytes) -> toInteger (now - start) > limitNS || size - initialSize > bytes) bound) $
             ioError (userError ("subprocess time/output limit exceeded: " <> path))
           case code of
             Nothing -> threadDelay 10000 >> poll

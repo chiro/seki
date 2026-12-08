@@ -79,6 +79,7 @@ import Seki.Run.Runtime (
   runRiverSession,
  )
 import Seki.Run.Xkb (RiverKeyBinding (..))
+import Seki.TestSupport (ProcessLock, withProcessShared)
 import Seki.Wire.Arguments (putInt, putNewId, putNullableString, putObject)
 import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, objectId)
 import Seki.Wire.Transport (ConnectionTarget, Transport, closeTransport)
@@ -90,8 +91,8 @@ import System.Posix.Process (getProcessID)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "runtime policy"
     [ testCase "external commands and completions run only during bounded manage drains" testExternalManage
@@ -107,8 +108,8 @@ tests =
     , testCase "sets no layer-shell default while headless" testSetDefaultHeadless
     , testCase "counts screens from left to right by river's output positions" testScreenOrder
     , testCase "runs the startup hook once, after the first output attaches" testStartupHookOnce
-    , testCase "launches a command without waiting for it" testLaunchDetached
-    , testCase "a launched command is not left as seki's child" testLaunchNotChild
+    , testCase "launches a command without waiting for it" (withProcessShared lock testLaunchDetached)
+    , testCase "a launched command is not left as seki's child" (withProcessShared lock testLaunchNotChild)
     , testCase "parses resize edges to one edge or a corner and drops none or opposite edges" $
         map (parseResizeEdges . River.RiverWindowV1EdgesFlags) [1, 2, 4, 8, 5, 6, 9, 10, 0, 3, 12, 16]
           @?= map Just [Vertical TopEdge, Vertical BottomEdge, Horizontal LeftEdge, Horizontal RightEdge, Corner LeftEdge TopEdge, Corner LeftEdge BottomEdge, Corner RightEdge TopEdge, Corner RightEdge BottomEdge] ++ replicate 4 Nothing
@@ -465,17 +466,34 @@ testLaunchNotChild :: Assertion
 testLaunchNotChild =
   withSystemTempDirectory "seki-launch" $ \dir -> do
     let parent = dir <> "/parent"
-    launchDetached ("sleep 0.3; cut -d ' ' -f 4 /proc/$$/stat > " <> parent <> ".tmp && mv " <> parent <> ".tmp " <> parent)
-    waitFor "the command to record its parent" parent
     self <- getProcessID
+    launchDetached
+      ( "for _ in $(seq 1 50); do "
+          <> "p=$(awk -F') ' '{print $2}' /proc/$$/stat | awk '{print $2}'); "
+          <> "gp=$(awk -F') ' '{print $2}' \"/proc/$p/stat\" 2>/dev/null | awk '{print $2}'); "
+          <> "[ \"$p\" != "
+          <> show self
+          <> " ] && [ \"$gp\" != "
+          <> show self
+          <> " ] && break; "
+          <> "sleep 0.01; "
+          <> "done; "
+          <> "awk -F') ' '{print $2}' /proc/$$/stat | awk '{print $2}' > "
+          <> parent
+          <> ".tmp && mv "
+          <> parent
+          <> ".tmp "
+          <> parent
+      )
+    waitFor "the command to record its parent" parent
     recorded <- readFile parent
     assertBool ("the command's parent " <> recorded <> " is not seki " <> show self) (read recorded /= toInteger self)
 
 waitFor :: String -> FilePath -> Assertion
-waitFor label path = go (500 :: Int)
+waitFor label path = go (2500 :: Int)
  where
   go 0 = assertFailure ("timed out waiting for " <> label)
-  go n = fileExist path >>= \exists -> if exists then pure () else threadDelay 10000 >> go (n - 1)
+  go n = fileExist path >>= \exists -> if exists then pure () else threadDelay 2000 >> go (n - 1)
 
 {- | Run a policy over tags 1 to 3 against the mock, recording each manage
 plan preparation and every launched command.

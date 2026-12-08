@@ -14,11 +14,12 @@ import Network.Socket.ByteString (recv, sendAll)
 import Seki.Internal.Config (def)
 import Seki.Run.Config (policyConfigOf)
 import Seki.Run.External qualified as External
-import Seki.Run.IPC (withIPC, withIPCAt)
+import Seki.Run.IPC (withIPC, withIPCAt, withIPCAtWithTimeout)
 import Seki.Run.Inventory (emptyRiverInventory)
 import Seki.Run.ManageWake
 import Seki.Run.Policy (ExternalInput (..), Policy, newPolicy, policyIngress, policyRuntimeHandlers)
 import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
+import Seki.TestSupport (ProcessLock, withProcessExclusive)
 import System.Directory (doesPathExist, getSymbolicLinkTarget, removeFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath (takeDirectory, (</>))
@@ -30,8 +31,8 @@ import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "IPC endpoint ownership"
     [ testCase "refuse foreign regular files and symlinks" $ temporary $ \path -> do
@@ -63,7 +64,7 @@ tests =
           refuses path
           setFileMode dir 0o500
           refuses path `finally` setFileMode dir 0o700
-    , testCase "session cancellation closes connected client sockets" $ temporary $ \path -> do
+    , testCase "session cancellation closes connected client sockets" $ withProcessExclusive lock $ temporary $ \path -> do
         policy <- fresh
         ready <- newEmptyMVar
         hold <- newEmptyMVar
@@ -89,7 +90,7 @@ tests =
                 clients
           )
           `finally` stop
-    , testCase "optional endpoint failure runs the body once and logs" $ temporary $ \path -> do
+    , testCase "optional endpoint failure runs the body once and logs" $ withProcessExclusive lock $ temporary $ \path -> do
         writeFile path "foreign"
         policy <- fresh
         logs <- newIORef []
@@ -103,7 +104,7 @@ tests =
         readIORef calls >>= assertEqual "WM body still runs" 3
         readIORef logs >>= assertBool "setup failure is diagnosed" . any (\message -> take 15 message == "IPC unavailable")
         readFile path >>= assertEqual "foreign endpoint untouched" "foreign"
-    , testCase "optional IPC never retries an exception from the WM body" $ temporary $ \path -> do
+    , testCase "optional IPC never retries an exception from the WM body" $ withProcessExclusive lock $ temporary $ \path -> do
         policy <- fresh
         calls <- newIORef (0 :: Int)
         result <-
@@ -114,11 +115,11 @@ tests =
     , testCase "a timed-out receipt leaves later commands available" $ temporary $ \path -> do
         policy <- fresh
         (clearWake, awaitWake) <- wakeOf policy
-        withIPCAt path policy $ bracket (openClient path) close $ \client -> do
+        withIPCAtWithTimeout 50000 path policy $ bracket (openClient path) close $ \client -> do
           clearWake
           sendAll client "{\"version\":1,\"id\":\"held\",\"op\":\"layout\",\"action\":\"next\"}\n"
           awaitWake >>= assertEqual "first command admitted" (Just ())
-          reply <- lineWithin 8000000 client
+          reply <- lineWithin 2000000 client
           assertBool "no false failure claim for potentially applied command" ("application is unknown" `BS.isInfixOf` reply)
           let manage = prepareRiverManagePlan (policyRuntimeHandlers policy) (RiverRuntimeSnapshot emptyRiverInventory (InputUnavailable []) [])
           _ <- manage
@@ -199,7 +200,7 @@ tests =
             _ <- manage
             next <- line client
             assertBool "subscription still receives a snapshot" ("snapshot" `BS.isInfixOf` next)
-    , testCase "child processes cannot retain the server guard" $ temporary $ \path -> do
+    , testCase "child processes cannot retain the server guard" $ withProcessExclusive lock $ temporary $ \path -> do
         policy <- fresh
         bracket
           ( withIPCAt path policy $ do

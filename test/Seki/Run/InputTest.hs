@@ -3,8 +3,7 @@
 
 module Seki.Run.InputTest (tests) where
 
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryTakeMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, takeMVar, tryTakeMVar, withMVar)
 import Control.Exception (IOException, bracket, try)
 import Data.ByteString qualified as BS
 import Data.List (isPrefixOf)
@@ -27,11 +26,14 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (createNamedPipe, fileSize, getFdStatus)
 import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Timeout (timeout)
-import Test.Tasty (TestTree, testGroup)
+import Test.Tasty (TestTree, testGroup, withResource)
 import Test.Tasty.HUnit
 
 tests :: TestTree
-tests =
+tests = withResource (newMVar ()) (const (pure ())) testsWithLock
+
+testsWithLock :: IO (MVar ()) -> TestTree
+testsWithLock keymapLock =
   testGroup
     "runtime input"
     [ testCase "local keymap failure is terminal for an unchanged target" $ do
@@ -85,59 +87,64 @@ tests =
         assertEqual "generic still planned" [GenericRepeat gen 37 410] requests
         assertEqual "no invented defaults" (Just Map.empty) (inputDefaults <$> Map.lookup gen (inputDevices planned))
     , testCase "keymap helper snapshots immutable bounded contents and closes idempotently" $
-        bracket (openTempFile "/tmp" "seki-keymap-test") (\(path, _) -> removeFile path) $ \(path, handle) -> do
-          hPutStr handle "xkb_keymap {};"
-          hClose handle
-          loadKeymapOnce path >>= \case
-            Just fd -> do
-              writeFile path "changed"
-              bytes <- withOwnedFd fd (\raw -> fdRead raw 100)
-              assertEqual "source mutation cannot change sealed snapshot" (Right "xkb_keymap {};\0") bytes
-              rejected <- withOwnedFd fd (\raw -> try @IOException (fdWrite raw "mutation"))
-              assertBool "snapshot sealed against writes" (case rejected of Right (Left _) -> True; _ -> False)
-              assertBool "close once" =<< closeOwnedFd fd
-              assertBool "second close no ownership" . not =<< closeOwnedFd fd
-            Nothing -> assertFailure "valid keymap rejected"
+        withKeymapLock $
+          bracket (openTempFile "/tmp" "seki-keymap-test") (\(path, _) -> removeFile path) $ \(path, handle) -> do
+            hPutStr handle "xkb_keymap {};"
+            hClose handle
+            loadKeymapOnce path >>= \case
+              Just fd -> do
+                writeFile path "changed"
+                bytes <- withOwnedFd fd (\raw -> fdRead raw 100)
+                assertEqual "source mutation cannot change sealed snapshot" (Right "xkb_keymap {};\0") bytes
+                rejected <- withOwnedFd fd (\raw -> try @IOException (fdWrite raw "mutation"))
+                assertBool "snapshot sealed against writes" (case rejected of Right (Left _) -> True; _ -> False)
+                assertBool "close once" =<< closeOwnedFd fd
+                assertBool "second close no ownership" . not =<< closeOwnedFd fd
+              Nothing -> assertFailure "valid keymap rejected"
     , testCase "keymap loader rejects missing, directory, empty, malformed UTF8 and embedded NUL" $
-        bracket (openTempFile "/tmp" "seki-keymap-invalid") (\(path, _) -> removeFile path) $ \(path, handle) -> do
-          hClose handle
-          let check file = loadKeymapOnce file >>= assertRejected file
-          check (path <> ".missing")
-          check "/tmp"
-          mapM_ (\bytes -> BS.writeFile path bytes >> check path) [BS.empty, BS.pack [0xc0, 0x80], BS.pack [0xed, 0xa0, 0x80], BS.pack [0, 65], BS.replicate (4 * 1024 * 1024 + 1) 65]
+        withKeymapLock $
+          bracket (openTempFile "/tmp" "seki-keymap-invalid") (\(path, _) -> removeFile path) $ \(path, handle) -> do
+            hClose handle
+            let check file = loadKeymapOnce file >>= assertRejected file
+            check (path <> ".missing")
+            check "/tmp"
+            mapM_ (\bytes -> BS.writeFile path bytes >> check path) [BS.empty, BS.pack [0xc0, 0x80], BS.pack [0xed, 0xa0, 0x80], BS.pack [0, 65], BS.replicate (4 * 1024 * 1024 + 1) 65]
     , testCase "keymap loads wake the owner and close results that arrive after close" $
-        withSystemTempDirectory "seki-keymap" $ \directory -> do
-          let path = directory </> "keymap.xkb"
-          BS.writeFile path "xkb_keymap {};"
-          loads <- newKeymapLoads
-          woke <- newEmptyMVar
-          startKeymapLoad loads (putMVar woke ()) (1 :: Int) path
-          timeout 3000000 (takeMVar woke) >>= assertEqual "owner woken once the result is ready" (Just ())
-          drainKeymaps loads >>= \case
-            [(1, Just fd)] -> closeOwnedFd fd >>= assertBool "drained result owned by the caller"
-            other -> assertFailure ("unexpected results " <> show (map fst other))
-          closeKeymapLoads loads
-          before <- keymapSnapshots
-          startKeymapLoad loads (putMVar woke ()) 2 path
-          threadDelay 200000
-          keymapSnapshots >>= assertEqual "late result closed" before
-          tryTakeMVar woke >>= assertEqual "closed loads do not wake" Nothing
-          map fst <$> drainKeymaps loads >>= assertEqual "closed loads deliver nothing" []
+        withKeymapLock $
+          withSystemTempDirectory "seki-keymap" $ \directory -> do
+            let path = directory </> "keymap.xkb"
+            BS.writeFile path "xkb_keymap {};"
+            loads <- newKeymapLoads
+            woke <- newEmptyMVar
+            startKeymapLoad loads (putMVar woke ()) (1 :: Int) path
+            timeout 3000000 (takeMVar woke) >>= assertEqual "owner woken once the result is ready" (Just ())
+            drainKeymaps loads >>= \case
+              [(1, Just fd)] -> closeOwnedFd fd >>= assertBool "drained result owned by the caller"
+              other -> assertFailure ("unexpected results " <> show (map fst other))
+            closeKeymapLoads loads
+            before <- keymapSnapshots
+            done <- forkKeymapLoad loads (putMVar woke ()) 2 path
+            timeout 3000000 (takeMVar done) >>= assertEqual "late load finished" (Just ())
+            keymapSnapshots >>= assertEqual "late result closed" before
+            tryTakeMVar woke >>= assertEqual "closed loads do not wake" Nothing
+            map fst <$> drainKeymaps loads >>= assertEqual "closed loads deliver nothing" []
     , testCase "keymap loader keeps a final NUL and accepts exactly 4 MiB" $
-        withSystemTempDirectory "seki-keymap" $ \directory -> do
-          let path = directory </> "keymap.xkb"
-              limit = BS.replicate (4 * 1024 * 1024) 65
-          BS.writeFile path "xkb_keymap {};\0"
-          loadKeymapOnce path >>= snapshotOf >>= assertEqual "one terminating NUL" (Just "xkb_keymap {};\0")
-          BS.writeFile path limit
-          loadKeymapOnce path >>= snapshotOf >>= assertEqual "limit-sized file and its NUL" (Just (limit <> "\0"))
+        withKeymapLock $
+          withSystemTempDirectory "seki-keymap" $ \directory -> do
+            let path = directory </> "keymap.xkb"
+                limit = BS.replicate (4 * 1024 * 1024) 65
+            BS.writeFile path "xkb_keymap {};\0"
+            loadKeymapOnce path >>= snapshotOf >>= assertEqual "one terminating NUL" (Just "xkb_keymap {};\0")
+            BS.writeFile path limit
+            loadKeymapOnce path >>= snapshotOf >>= assertEqual "limit-sized file and its NUL" (Just (limit <> "\0"))
     , testCase "keymap loader rejects a FIFO, a code point above U+10FFFF and a truncated sequence" $
-        withSystemTempDirectory "seki-keymap" $ \directory -> do
-          let path = directory </> "keymap.xkb"
-              fifo = directory </> "keymap.fifo"
-          createNamedPipe fifo 0o600
-          loadKeymapOnce fifo >>= assertRejected "FIFO"
-          mapM_ (\bytes -> BS.writeFile path bytes >> loadKeymapOnce path >>= assertRejected (show bytes)) [BS.pack [0xf4, 0x90, 0x80, 0x80], BS.pack [65, 0xe3, 0x81]]
+        withKeymapLock $
+          withSystemTempDirectory "seki-keymap" $ \directory -> do
+            let path = directory </> "keymap.xkb"
+                fifo = directory </> "keymap.fifo"
+            createNamedPipe fifo 0o600
+            loadKeymapOnce fifo >>= assertRejected "FIFO"
+            mapM_ (\bytes -> BS.writeFile path bytes >> loadKeymapOnce path >>= assertRejected (show bytes)) [BS.pack [0xf4, 0x90, 0x80, 0x80], BS.pack [65, 0xe3, 0x81]]
     , testCase "libinput native float/double payloads reject malformed lengths and values" $ do
         assertEqual "six native floats" (Right [1, 0, 0, 0, 1, 0]) (decodeFloats (encodeFloats [1, 0, 0, 0, 1, 0]))
         assertEqual "one native double" (Right 0.25) (decodeDouble (encodeDoubles [0.25]))
@@ -242,6 +249,7 @@ tests =
         assertEqual "explicit zero" (Right ()) (validateInputSetting (ScrollFactor 0))
     ]
  where
+  withKeymapLock action = keymapLock >>= (`withMVar` (\() -> action))
   object version = do
     (table, _) <- either (assertFailure . show) pure (newObjectTable defaultObjectLimit Wayland.wlDisplayInterface)
     (_, obj) <- either (assertFailure . show) pure (allocateClientObject Input.riverInputDeviceV1Interface version table)

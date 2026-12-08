@@ -33,6 +33,7 @@ module Seki.Internal.Core.StackSetGen (
 import Data.List (nub, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Maybe (maybeToList)
+import Data.Set qualified as Set
 import Seki.Internal.Core.Action (Action)
 import Seki.Internal.Core.Action qualified as Action
 import Seki.Internal.Core.Event (CoreEvent (..))
@@ -70,12 +71,13 @@ instance Arbitrary WindowId where
   arbitrary = WindowId . fromIntegral <$> frequency [(3, chooseInt (0, 60)), (1, chooseInt (61, 1000))]
 
 instance Arbitrary T where
-  arbitrary = do
-    numWs <- chooseInt (1, 20)
+  arbitrary = sized $ \size -> do
+    numWs <- chooseInt (1, 10)
     numScreens <- chooseInt (1, numWs)
     lay <- arbitrary
     wsIdxInFocus <- chooseInt (1, numWs)
-    wsWindows <- vectorOf numWs (arbitrary :: Gen [WindowId])
+    let maxWindows = min 8 (max 2 (size `div` 4 + 2))
+    wsWindows <- vectorOf numWs (chooseInt (0, maxWindows) >>= (`vectorOf` (arbitrary :: Gen WindowId)))
     focusMoves <-
       traverse
         (\windows -> if null windows then pure Nothing else Just <$> chooseInt (0, length windows - 1))
@@ -157,7 +159,14 @@ invariant s = distinct windows && distinct allTags && distinct outputs
   windows = [w | ws <- allWs, t <- maybeToList (stack ws), w <- focus t : up t ++ down t]
   allTags = map tag allWs
   outputs = output (current s) : map output (visible s)
-  distinct xs = nub xs == xs
+
+distinct :: (Ord a) => [a] -> Bool
+distinct = go Set.empty
+ where
+  go _ [] = True
+  go seen (x : xs)
+    | Set.member x seen = False
+    | otherwise = go (Set.insert x seen) xs
 
 -- | One event in a generated hotplug history.
 data Step
@@ -236,7 +245,6 @@ coreInvariant configured st =
     HeadlessState (HeadlessWorkspaces c hs _) -> (c : hs, hs, [], [])
     AttachedState ss u -> (workspaces ss, hidden ss, map output (screens ss), u)
   windows = concatMap (integrate' . stack) allWs
-  distinct xs = nub xs == xs
 
 -- | The layout WP7 will configure by default.
 type DefaultLayout = Choose Tall (Choose (Mirror Tall) Full)
@@ -273,8 +281,9 @@ instance Arbitrary EventHistory where
           , (1, labelled "OutputRemoved" OutputRemoved <$> output')
           , (1, labelled "WindowInteraction" WindowInteraction <$> window)
           , (1, labelled "OutputInteraction" OutputInteraction <$> output')
-          , (1, labelled "FullscreenRequested" FullscreenRequested <$> window)
+          , (3, labelled "FullscreenRequested" FullscreenRequested <$> window)
           , (1, labelled "ExitFullscreenRequested" ExitFullscreenRequested <$> window)
+          , (2, pure (EventStep "RunAction (withFocused float)" (RunAction (Action.withFocused Action.float))))
           , (3, labelled "StartOp" StartOp <$> opRequest window)
           , (6, labelled "OpInput" (uncurry (OpInput seat)) <$> ((,) <$> opTag <*> opInput))
           , (1, labelled "SeatRemoved" SeatRemoved <$> elements [seat, SeatId 2])

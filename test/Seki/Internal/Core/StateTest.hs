@@ -34,10 +34,11 @@ import Seki.Internal.Core.State (
   removeOutput,
   unmanageWindow,
  )
+import Seki.TestSupport (defaultQuickCheckTests)
 import Test.QuickCheck (Gen, Property, arbitrary, checkCoverage, conjoin, cover, elements, forAll, property, suchThatMap, (===))
-import Test.Tasty (TestTree, localOption, testGroup)
+import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
+import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
 tests =
@@ -176,7 +177,7 @@ tests =
         ]
     , testGroup
         "hotplug properties"
-        [ localOption (QuickCheckTests 1000) $
+        [ defaultQuickCheckTests 1000 $
             testProperty "every hotplug history keeps the core invariant" $ \h ->
               let st = hotplugState h
                in checkCoverage
@@ -184,7 +185,7 @@ tests =
                     . cover 10 (unassignedCount st > 0) "an unassigned output"
                     . cover 20 (length (knownOutputs st) - unassignedCount st >= 2) "two or more screens"
                     $ coreInvariant (hotplugTags h) st
-        , localOption (QuickCheckTests 1000) $
+        , defaultQuickCheckTests 1000 $
             testProperty "adding and removing keep every workspace and floating window" $ \h ->
               let st = hotplugState h
                in forAll anyOutput $ \o ->

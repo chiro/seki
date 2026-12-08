@@ -3,7 +3,7 @@
 module Seki.Run.RestartTest (tests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, throwIO, try)
+import Control.Exception (IOException, SomeException, bracket, throwIO, try)
 import Data.Bits ((.&.))
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as Char8
@@ -14,9 +14,10 @@ import Data.Text.Encoding (encodeUtf8)
 import Seki.Internal.Core.Restore (RestoreError (..), RestoreState (..), SavedFloat (..), SavedWorkspace (..), WindowKey (..), encodeRestoreState)
 import Seki.Internal.Core.StackSet (Stack (..))
 import Seki.Run.Restart
+import Seki.TestSupport (ProcessLock, withProcessExclusive)
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
 import System.Directory (createDirectory, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory)
-import System.Environment (setEnv, unsetEnv)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Directory.ByteString qualified as ByteStringDirectory
@@ -24,10 +25,10 @@ import System.Posix.Files (createNamedPipe, createSymbolicLink, fileMode, getFil
 import System.Process (createProcess, getPid, proc)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "restart supervisor"
     [ testGroup
@@ -116,8 +117,8 @@ tests =
               Left (RestoreFileUnreadable _) -> pure ()
               other -> assertFailure ("expected an unreadable file, got " <> show other)
         ]
-    , testCase "exec passes --restore and the environment without WAYLAND_SOCKET, and returns its failure" testExecRestart
-    , testCase "reaping collects an exited child" testReap
+    , testCase "exec passes --restore and the environment without WAYLAND_SOCKET, and returns its failure" (withProcessExclusive lock testExecRestart)
+    , testCase "reaping collects an exited child" (withProcessExclusive lock testReap)
     ]
  where
   noPath _ = pure Nothing
@@ -177,19 +178,26 @@ testUnknownVersionFile = withSystemTempDirectory "seki-restart" $ \dir -> do
   doesFileExist path >>= assertBool "the reader deletes the file" . not
 
 testExecRestart :: Assertion
-testExecRestart = withSystemTempDirectory "seki-restart" $ \dir -> do
-  calls <- newIORef Nothing
-  setEnv "WAYLAND_SOCKET" "7"
-  let launch = (launchAt dir "/opt/seki"){launchExec = \p a e -> writeIORef calls (Just (p, a, lookup "WAYLAND_SOCKET" e)) >> throwIO (userError "no such file")}
-  failure <- execRestart launch (dir </> "restore.state")
-  unsetEnv "WAYLAND_SOCKET"
-  show failure @?= show (userError "no such file")
-  readIORef calls >>= (@?= Just ("/opt/seki", ["--restore", dir </> "restore.state"], Nothing))
+testExecRestart = withSystemTempDirectory "seki-restart" $ \dir ->
+  bracket (lookupEnv "WAYLAND_SOCKET") (maybe (unsetEnv "WAYLAND_SOCKET") (setEnv "WAYLAND_SOCKET")) $ \_ -> do
+    calls <- newIORef Nothing
+    setEnv "WAYLAND_SOCKET" "7"
+    let launch = (launchAt dir "/opt/seki"){launchExec = \p a e -> writeIORef calls (Just (p, a, lookup "WAYLAND_SOCKET" e)) >> throwIO (userError "no such file")}
+    failure <- execRestart launch (dir </> "restore.state")
+    show failure @?= show (userError "no such file")
+    readIORef calls >>= (@?= Just ("/opt/seki", ["--restore", dir </> "restore.state"], Nothing))
 
 testReap :: Assertion
 testReap = do
   (_, _, _, handle) <- createProcess (proc "true" [])
   pid <- getPid handle >>= maybe (assertFailure "the child has no pid") pure
-  threadDelay 200000
+  let statPath = "/proc/" <> show pid <> "/stat"
+      isZombie = do
+        raw <- try @IOException (readFile statPath)
+        pure $ case raw of
+          Right contents -> take 1 (words (reverse (takeWhile (/= ')') (reverse contents)))) == ["Z"]
+          Left _ -> False
+      awaitZombie = isZombie >>= \ready -> if ready then pure () else threadDelay 1000 >> awaitZombie
+  timeout 2000000 awaitZombie >>= assertEqual "child reached zombie state" (Just ())
   reapInheritedChildren
-  doesFileExist ("/proc/" <> show pid <> "/stat") >>= assertBool "the exited child is reaped" . not
+  doesFileExist statPath >>= assertBool "the exited child is reaped" . not
