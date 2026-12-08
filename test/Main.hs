@@ -40,7 +40,7 @@ import Seki.Run.SessionsTest qualified as SessionsTest
 import Seki.Run.StartupTest qualified as StartupTest
 import Seki.Scanner.GenerateTest qualified as GeneratorTest
 import Seki.Scanner.ParseTest qualified as ScannerTest
-import Seki.TestSupport (newProcessLock)
+import Seki.TestSupport (newProcessLock, orderedTestGroup)
 import Seki.Wire.ArgumentsTest qualified as ArgumentsTest
 import Seki.Wire.CodecTest qualified as CodecTest
 import Seki.Wire.Connection.BufferTest qualified as BufferTest
@@ -52,63 +52,74 @@ import Seki.Wire.Connection.RequestTest qualified as RequestTest
 import Seki.Wire.ConnectionTest qualified as ConnectionTest
 import Seki.Wire.Transport.DriverTest qualified as DriverTest
 import Seki.Wire.TransportTest qualified as TransportTest
-import Test.Tasty (defaultMain, testGroup, withResource)
+import Test.Tasty (DependencyType (AllFinish), defaultMain, testGroup, withResource)
 
 main :: IO ()
 main =
   defaultMain $
     withResource newProcessLock (const (pure ())) $ \processLock ->
-      testGroup
+      orderedTestGroup
         "seki"
-        [ BuildSessionTest.tests processLock
-        , SessionsTest.tests processLock
-        , IPCBoundaryTest.tests processLock
-        , TransportTest.tests processLock
-        , ConfigTest.tests processLock
-        , PolicyTest.tests processLock
-        , RestartTest.tests processLock
-        , ScratchpadTest.tests
-        , InputTest.tests
-        , IPCTest.tests
-        , ExternalTest.tests
-        , LatencyPureTest.tests
-        , LatencyWorkloadTest.tests
-        , SnapshotTest.tests
-        , LatencyTest.tests
-        , ReconcileTest.tests
-        , ReconcileTraceTest.tests
-        , SceneTest.tests
-        , GeometryTest.tests
-        , StackSetTest.tests
-        , StateTest.tests
-        , LayoutTest.tests
-        , ManageHookTest.tests
-        , PointerOpTest.tests
-        , FullLayoutTest.tests
-        , TallTest.tests
-        , ActionTest.tests
-        , CoreEventTest.tests
-        , RestoreTest.tests
-        , CodecTest.tests
-        , ArgumentsTest.tests
-        , DriverTest.tests
-        , BufferTest.tests
-        , ObjectTableTest.tests
-        , RequestTest.tests
-        , EventTest.tests
-        , ConnectionTest.tests
-        , DispatchTest.tests
-        , RegistryTest.tests
-        , StartupTest.tests
-        , RiverTest.tests
-        , ManageWakeTest.tests
-        , RuntimeTest.tests
-        , SequenceTest.tests
-        , PhaseTest.tests
-        , RuntimeInputTest.tests
-        , InventoryTest.tests
-        , ScannerTest.tests
-        , GeneratorTest.tests
-        , LayerSurfaceFixtureTest.tests
-        , ProbeFixtureTest.tests
+        AllFinish
+        [ testGroup
+            "unit"
+            [ BuildSessionTest.tests processLock
+            , SessionsTest.tests processLock
+            , IPCBoundaryTest.tests processLock
+            , TransportTest.tests processLock
+            , ConfigTest.tests processLock
+            , PolicyTest.tests processLock
+            , RestartTest.tests processLock
+            , ScratchpadTest.tests
+            , InputTest.tests
+            , IPCTest.tests
+            , ExternalTest.tests
+            , LatencyPureTest.tests
+            , LatencyWorkloadTest.tests
+            , SnapshotTest.tests
+            , LatencyTest.tests
+            , ReconcileTest.tests
+            , ReconcileTraceTest.tests
+            , SceneTest.tests
+            , GeometryTest.tests
+            , StackSetTest.tests
+            , StateTest.tests
+            , LayoutTest.tests
+            , ManageHookTest.tests
+            , PointerOpTest.tests
+            , FullLayoutTest.tests
+            , TallTest.tests
+            , ActionTest.tests
+            , CoreEventTest.tests
+            , RestoreTest.tests
+            , CodecTest.tests
+            , ArgumentsTest.tests
+            , DriverTest.tests
+            , BufferTest.tests
+            , ObjectTableTest.tests
+            , RequestTest.tests
+            , EventTest.tests
+            , ConnectionTest.tests
+            , DispatchTest.tests
+            , RegistryTest.tests
+            , StartupTest.tests
+            , RiverTest.tests
+            , ManageWakeTest.tests
+            , RuntimeTest.tests
+            , SequenceTest.tests
+            , PhaseTest.tests
+            , RuntimeInputTest.tests
+            , InventoryTest.tests
+            , ScannerTest.tests
+            , GeneratorTest.tests
+            , LayerSurfaceFixtureTest.tests
+            , ProbeFixtureTest.tests
+            ]
+        , orderedTestGroup
+            "descriptor leak checks"
+            AllFinish
+            [ TransportTest.fdLeakTests
+            , RuntimeInputTest.fdLeakTests
+            , IPCBoundaryTest.fdLeakTests processLock
+            ]
         ]

@@ -19,6 +19,7 @@ data-files:
   examples/config/seki-user.cabal
   examples/config/cabal.project
 extra-source-files:
+  ci/check-cbits-sanitizers.sh
   ci/check-product.py
   ci/check-delivery-upgrade.py
   ci/check-format.sh
@@ -41,6 +42,7 @@ extra-source-files:
   tools/latency/run.py
   tools/latency/test_report.py
   cbits/seki_wayland_transport.h
+  test/cbits/test_cbits.c
   fourmolu.yaml
   weeder.toml
   protocol/SHA256SUMS
@@ -208,9 +210,8 @@ library seki-wire
     Seki.Wire.Connection.Registry
     Seki.Wire.Transport
     Seki.Wire.Transport.Driver
-    Seki.Wire.Types
-  other-modules:
     Seki.Wire.Transport.Syscall
+    Seki.Wire.Types
   build-depends:
     base >=4.20 && <4.21,
     aeson >=2.2 && <2.3,
