@@ -50,19 +50,24 @@ import Data.Ord (Down (..))
 import Data.Text qualified as Text
 import Data.Text.Encoding (encodeUtf8)
 import Data.Text.IO qualified as TextIO
+import Foreign.C.Error (Errno (..), eTXTBSY)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Foreign qualified as Foreign
 import GHC.IO.Encoding (getFileSystemEncoding)
+import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle (hDuplicate)
 import System.Directory hiding (isSymbolicLink)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropTrailingPathSeparator, isAbsolute, normalise, takeDirectory, takeFileName, (</>))
 import System.IO
-import System.IO.Error (isAlreadyExistsError, isDoesNotExistError)
+import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, isEOFError)
 import System.Posix.Files
-import System.Posix.IO (OpenMode (WriteOnly), closeFd, creat, defaultFileFlags, exclusive, fdToHandle, openFd)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, ReadWrite, WriteOnly), closeFd, defaultFileFlags, fdToHandle, openFd)
+import System.Posix.IO.ByteString (fdRead, fdWrite)
+import System.Posix.Process (getProcessID)
 import System.Posix.Signals (sigKILL, signalProcessGroup)
+import System.Posix.Types (Fd, FileMode)
 import System.Process
 
 data Resources = Resources {compiler :: FilePath, cabal :: FilePath, environment :: FilePath, templates :: FilePath} deriving (Eq, Show)
@@ -104,7 +109,7 @@ installedResources seconds = installedResourcesMs (seconds * 1000)
 
 installedResourcesMs :: Integer -> FilePath -> FilePath -> IO Resources
 installedResourcesMs milliseconds state launcher = do
-  (path, handle) <- openBinaryTempFile state "resources.log"
+  (path, handle) <- openTempHandleCloexec state "resources" ".log" 0o600
   answer <- flip finally (hClose handle) $ do
     withoutSessionResources <- filter (not . List.isPrefixOf "SEKI_CONFIG_" . fst) <$> getEnvironment
     runLogged path handle (Just (milliseconds * 1000000, 65536)) (proc launcher ["--resources"]){env = Just withoutSessionResources}
@@ -173,7 +178,7 @@ generateWith output resources directory = do
   missing name = do
     let path = directory </> name
     -- O_EXCL also preserves dangling links and concurrently created files.
-    outcome <- try (openFd path WriteOnly defaultFileFlags{exclusive = True, creat = Just 0o600})
+    outcome <- try (openFd path WriteOnly defaultFileFlags{exclusive = True, creat = Just 0o600, cloexec = True})
     case outcome of
       Left e | isAlreadyExistsError e -> pure ()
       Left e -> ioError e
@@ -238,7 +243,7 @@ buildWith :: BuildOutput -> Resources -> FilePath -> FilePath -> IO ValidatedTar
 buildWith output resources config state = buildWithLogTo output (Resolution resources Nothing) config state (const (pure ()))
 
 buildWithLogTo :: BuildOutput -> Resolution -> FilePath -> FilePath -> (FilePath -> IO ()) -> IO ValidatedTarget
-buildWithLogTo output (Resolution resources warning) config state reportLog = bracket (openBinaryTempFile state "build.log") (hClose . snd) $ \(logPath, logHandle) -> do
+buildWithLogTo output (Resolution resources warning) config state reportLog = bracket (openTempHandleCloexec state "build" ".log" 0o600) (hClose . snd) $ \(logPath, logHandle) -> do
   setFileMode logPath 0o600
   pruneLogs state
   reportLog logPath
@@ -257,7 +262,7 @@ buildWithLogTo output (Resolution resources warning) config state reportLog = br
       flags = ["exe:seki-user", "--offline", "--enable-optimization=2", "-j1"]
   ( do
       runLogged logPath logHandle Nothing (command ("build" : flags))
-      (binLog, binHandle) <- openBinaryTempFile state "list-bin.log"
+      (binLog, binHandle) <- openTempHandleCloexec state "list-bin" ".log" 0o600
       resolved <- bracket (pure binHandle) hClose $ \handle -> do
         runLogged binLog handle (Just (30 * 1000000000, 65536)) ((command ("list-bin" : flags)){std_err = UseHandle logHandle})
         hFlush handle
@@ -265,11 +270,8 @@ buildWithLogTo output (Resolution resources warning) config state reportLog = br
         BS.hGet handle 65536 >>= pathText . B8.strip
       unless (isAbsolute resolved && '\n' `notElem` resolved) (ioError (userError ("invalid Cabal list-bin result: " <> binLog)))
       removeFile binLog
-      (candidate, handle) <- openBinaryTempFile state "candidate"
-      hClose handle
+      candidate <- copyCandidateCloexec state resolved
       ( do
-          copyFile resolved candidate
-          setFileMode candidate 0o500
           runLogged logPath logHandle (Just (10 * 1000000000, 1048576)) (proc candidate ["--check"])
           hFlush logHandle
           pathBytes (renderResources resources) >>= writeAtomic (candidateResourcesPath candidate)
@@ -351,7 +353,7 @@ runLogged path handle bound command = do
           )
             `onException` hClose outCopy
         created@(_, _, _, process) <-
-          createProcess output{std_out = UseHandle outCopy, std_err = UseHandle errCopy}
+          createProcessRetryingBusy output{std_out = UseHandle outCopy, std_err = UseHandle errCopy}
             `onException` (hClose outCopy >> hClose errCopy)
         hClose outCopy
         hClose errCopy
@@ -380,6 +382,73 @@ runLogged path handle bound command = do
             Just _ -> pure ()
     reap 100
 
+{- | Retry transient @ETXTBSY@ when spawning a freshly written executable.
+Even when writable descriptors carry @O_CLOEXEC@, a concurrent thread's
+@fork@\/@vfork@ can temporarily hold a copy of the descriptor until the child
+reaches @execve@.
+-}
+createProcessRetryingBusy :: CreateProcess -> IO (Maybe Handle, Maybe Handle, Maybe Handle, ProcessHandle)
+createProcessRetryingBusy command = go (25 :: Int) 500
+ where
+  go remaining delay =
+    try @IOException (createProcess command) >>= \case
+      Right created -> pure created
+      Left e
+        | remaining > 0 && fmap Errno (ioe_errno e) == Just eTXTBSY ->
+            threadDelay delay >> go (remaining - 1) (min 10000 (delay * 2))
+        | otherwise -> ioError e
+
+{- | Create a private temporary file with @O_CLOEXEC@, so concurrent process
+spawns never keep its descriptor open past @execve@.
+-}
+openTempCloexec :: FilePath -> String -> String -> OpenMode -> FileMode -> IO (FilePath, Fd)
+openTempCloexec directory prefix suffix openMode mode = do
+  pid <- getProcessID
+  tick <- getMonotonicTimeNSec
+  let attempt :: Int -> IO (FilePath, Fd)
+      attempt n = do
+        let path = directory </> (prefix <> "-" <> show pid <> "-" <> show tick <> "-" <> show n <> suffix)
+        try (openFd path openMode defaultFileFlags{exclusive = True, creat = Just mode, cloexec = True}) >>= \case
+          Right fd -> pure (path, fd)
+          Left e | isAlreadyExistsError e -> attempt (n + 1)
+          Left e -> ioError e
+  attempt 0
+
+openTempHandleCloexec :: FilePath -> String -> String -> FileMode -> IO (FilePath, Handle)
+openTempHandleCloexec directory prefix suffix mode = do
+  (path, fd) <- openTempCloexec directory prefix suffix ReadWrite mode
+  handle <- fdToHandle fd `onException` closeFd fd
+  hSetBinaryMode handle True `onException` hClose handle
+  pure (path, handle)
+
+-- | Copy a built executable into a private @0500@ candidate using @O_CLOEXEC@ descriptors.
+copyCandidateCloexec :: FilePath -> FilePath -> IO FilePath
+copyCandidateCloexec state resolved = do
+  (candidate, destFd) <- openTempCloexec state "candidate" "" WriteOnly 0o600
+  ( do
+      ( bracket
+          (openFd resolved ReadOnly defaultFileFlags{cloexec = True})
+          closeFd
+          (`copyFd` destFd)
+        )
+        `finally` closeFd destFd
+      setFileMode candidate 0o500
+      pure candidate
+    )
+    `onException` void (try @IOException (removeFile candidate))
+
+copyFd :: Fd -> Fd -> IO ()
+copyFd srcFd destFd = loop
+ where
+  loop =
+    try @IOException (fdRead srcFd 65536) >>= \case
+      Left e | isEOFError e -> pure ()
+      Left e -> ioError e
+      Right chunk -> unless (BS.null chunk) (writeAll destFd chunk >> loop)
+  writeAll fd bytes = unless (BS.null bytes) $ do
+    written <- fdWrite fd bytes
+    writeAll fd (BS.drop (fromIntegral written) bytes)
+
 {- | Replace a file in one step, so a reader sees its old bytes or its new ones.
 The new file keeps the old one's permissions, or is private when there was
 none.
@@ -387,7 +456,7 @@ none.
 writeAtomic :: FilePath -> BS.ByteString -> IO ()
 writeAtomic path bytes = do
   mode <- either (const Nothing) (Just . intersectFileModes accessModes . fileMode) <$> try @IOException (getFileStatus path)
-  (temporary, handle) <- openBinaryTempFile (takeDirectory path) (takeFileName path <> "-next")
+  (temporary, handle) <- openTempHandleCloexec (takeDirectory path) (takeFileName path <> "-next") "" 0o600
   (BS.hPut handle bytes >> hClose handle >> mapM_ (setFileMode temporary) mode >> renameFile temporary path) `onException` (hClose handle >> removeFile temporary)
 
 -- | The 'FilePath' the operating system knows by these bytes.
@@ -415,8 +484,18 @@ readCandidateResources candidate =
 
 atomicLink :: FilePath -> FilePath -> IO ()
 atomicLink target profile = do
-  (temporary, handle) <- openTempFile (takeDirectory profile) "profile-link"
-  hClose handle
-  removeFile temporary
-  createSymbolicLink target temporary
+  temporary <- createTempSymbolicLink (takeDirectory profile) "profile-link" target
   renameFile temporary profile `onException` removeFile temporary
+
+createTempSymbolicLink :: FilePath -> String -> FilePath -> IO FilePath
+createTempSymbolicLink directory prefix target = do
+  pid <- getProcessID
+  tick <- getMonotonicTimeNSec
+  let attempt :: Int -> IO FilePath
+      attempt n = do
+        let path = directory </> (prefix <> "-" <> show pid <> "-" <> show tick <> "-" <> show n)
+        try (createSymbolicLink target path) >>= \case
+          Right () -> pure path
+          Left e | isAlreadyExistsError e -> attempt (n + 1)
+          Left e -> ioError e
+  attempt 0

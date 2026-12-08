@@ -3,16 +3,17 @@
 
 module Seki.Run.BuildSessionTest (tests) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM (atomically, tryTakeTMVar)
-import Control.Exception (IOException, bracket, finally, throwIO, try)
-import Control.Monad (void)
+import Control.Exception (IOException, bracket, finally, onException, throwIO, try)
+import Control.Monad (unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits ((.&.))
+import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as ByteString.Char8
 import Data.IORef
-import Data.List (isPrefixOf, sort)
+import Data.List (isInfixOf, isPrefixOf, sort)
 import Data.Maybe (isJust)
 import Data.Text qualified as Text
 import Seki.Internal.Core.Action (restart)
@@ -23,7 +24,7 @@ import Seki.Run.BuildSession
 import Seki.Run.ConfigBuild
 import Seki.Run.External
 import Seki.Run.Inventory (emptyRiverInventory)
-import Seki.Run.Policy (ExternalInput (..), PolicyConfig (..), closePolicy, configureBuild, configureStartupBuild, newPolicy, policyBuildStatus, policyIngress, policyRuntimeHandlers, policyValidatedTarget)
+import Seki.Run.Policy (ExternalInput (..), Policy, PolicyConfig (..), closePolicy, configureBuild, configureStartupBuild, newPolicy, policyBuildStatus, policyIngress, policyRuntimeHandlers, policyValidatedTarget)
 import Seki.Run.Restart
 import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
 import Seki.TestSupport (ProcessLock, withProcessExclusive, withProcessShared)
@@ -33,8 +34,8 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath (takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode, setFileTimes)
-import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, dup, dupTo, openFd)
-import System.Posix.IO.ByteString (fdRead)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, dup, dupTo, openFd)
+import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Posix.Types (Fd (..))
 import System.Timeout (timeout)
 import Test.Tasty
@@ -59,7 +60,7 @@ tests lock =
           ( do
               submitExternal (policyIngress policy) (ExternalInput restart Nothing) >>= (@?= Accepted)
               void (prepareRiverManagePlan handlers snapshot)
-              await (isJust <$> policyValidatedTarget policy)
+              awaitPolicyReady policy
               void (prepareRiverManagePlan handlers snapshot)
               void (prepareRiverManagePlan handlers snapshot)
               readIORef checks >>= assertEqual "restart check ran once" 1
@@ -73,7 +74,7 @@ tests lock =
             `finally` closePolicy policy
     , testCase "startup build starts on the first manage sequence, runs once, and coalesces with recompile" $
         lockedFixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
-          writeFile (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo run >> '" <> directory </> "builds'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
+          writeScript (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo run >> '" <> directory </> "builds'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
           policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())) >>= either (assertFailure . show) pure
           configureBuild policy context
           configureStartupBuild policy
@@ -93,7 +94,7 @@ tests lock =
               submitExternal (policyIngress policy) (ExternalInput restart Nothing) >>= (@?= Accepted)
               void (prepareRiverManagePlan handlers snapshot)
               writeFile (directory </> "release") ""
-              await (isJust <$> policyValidatedTarget policy)
+              awaitPolicyReady policy
               final <- policyBuildStatus policy >>= maybe (assertFailure "missing build status") pure
               (field "state" final, field "generation" final) @?= (Just (String "validated"), Just (Number 2))
               length . lines <$> readFile (directory </> "builds") >>= (@?= 2)
@@ -110,7 +111,7 @@ tests lock =
           assertBool "resources sidecar does not match candidate* prefix" (not (any (\name -> "candidate" `isPrefixOf` name && "resources" `isPrefixOf` name) names))
     , testCase "policy build completion wakes the owner through a full command queue" $
         lockedFixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
-          writeFile (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) touch '" <> directory </> "started'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
+          writeScript (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) touch '" <> directory </> "started'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
           policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())) >>= either (assertFailure . show) pure
           configureBuild policy context
           let handlers = policyRuntimeHandlers policy
@@ -126,7 +127,7 @@ tests lock =
               submitExternal ingress (ExternalInput (pure ()) Nothing) >>= (@?= Full)
               _ <- takeWake
               writeFile (directory </> "release") ""
-              await (isJust <$> policyValidatedTarget policy)
+              awaitPolicyReady policy
               await takeWake
             )
             `finally` closePolicy policy
@@ -142,10 +143,10 @@ tests lock =
                 void (prepareRiverManagePlan handlers snapshot)
           ( do
               manageAfter restart
-              await (isJust <$> policyValidatedTarget policy)
+              awaitPolicyReady policy
               manageAfter restart
               readIORef checks >>= assertEqual "no restart check while the requested build runs" 0
-              await (isJust <$> policyValidatedTarget policy)
+              awaitPolicyReady policy
               manageAfter (pure ())
               readIORef checks >>= assertEqual "the next manage checks the new target" 1
             )
@@ -262,9 +263,26 @@ tests lock =
               pidFile = directory </> "launcher.pid"
           writeScript launcher ("#!/bin/sh\necho $$ > '" <> pidFile <> ".tmp' && mv '" <> pidFile <> ".tmp' '" <> pidFile <> "'\nexec sleep 600\n")
           outcome <- timeout 10000000 (try (installedResourcesMs 150 state launcher) :: IO (Either IOException Resources))
-          assertBool ("the lookup ends with an error at its deadline: " <> show outcome) (maybe False (either (const True) (const False)) outcome)
+          case outcome of
+            Just (Left e) -> assertBool ("the lookup ends with a deadline error: " <> show e) ("subprocess time/output limit exceeded" `isInfixOf` show e)
+            other -> assertFailure ("expected a deadline error, got: " <> show other)
           pid <- takeWhile (/= '\n') <$> readFile pidFile
           doesPathExist ("/proc/" <> pid) >>= assertBool ("launcher " <> pid <> " is gone") . not
+    , testCase "launcher invocation retries transient text-file-busy errors" $
+        lockedFixture "exit 0" $ \(BuildContext started _ _ state) directory -> do
+          let launcher = directory </> "busy-launcher"
+          writeScript launcher (answering started)
+          writer <- openFd launcher WriteOnly defaultFileFlags{cloexec = True}
+          closed <- newIORef False
+          let closeOnce = do
+                already <- atomicModifyIORef' closed (True,)
+                unless already (closeFd writer)
+          ( do
+              void (forkIO (threadDelay 15000 >> closeOnce))
+              resources <- installedResourcesMs 3000 state launcher
+              resources @?= started
+            )
+            `finally` closeOnce
     , testCase "a launcher that only repeats the asking session's variables has not answered" $
         exclusiveFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let launcher = directory </> "launcher"
@@ -455,7 +473,7 @@ tests lock =
                   )
                     `finally` void (dupTo saved (Fd 2))
                 readyTarget session >>= (@?= Nothing)
-                writeFile (directory </> "image") "#!/bin/sh\nexit 0\n"
+                writeScript (directory </> "image") "#!/bin/sh\nexit 0\n"
                 bracket (openFd "/dev/null" WriteOnly defaultFileFlags) closeFd $ \devNull ->
                   ( do
                       void (dupTo devNull (Fd 2))
@@ -547,7 +565,7 @@ tests lock =
           readFile raw >>= (@?= "raw default stays intact")
     , testCase "close cancels and reaps held compiler process group" $
         lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
-          writeFile (environment resources) ("#!/bin/sh\necho started >> '" <> directory </> "started'\nwhile [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done\ntouch '" <> directory </> "escaped'\n")
+          writeScript (environment resources) ("#!/bin/sh\necho started >> '" <> directory </> "started'\nwhile [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done\ntouch '" <> directory </> "escaped'\n")
           wakes <- newIORef (0 :: Int)
           session <- newBuildSessionQuiet (modifyIORef' wakes (+ 1)) (BuildContext resources Nothing config state)
           ( do
@@ -583,17 +601,29 @@ fixture check body = withSystemTempDirectory "seki-build-test" $ \directory -> d
       templatesPath = directory </> "templates"
   createDirectory templatesPath
   mapM_ (\name -> writeFile (templatesPath </> name) "") ["Main.hs", "seki-user.cabal", "cabal.project"]
-  writeFile image ("#!/bin/sh\n" <> check <> "\n")
-  setFileMode image 0o700
-  writeFile wrapper ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo compiler-output; exit 0;;\nlist-bin) printf '%s\\n' '" <> image <> "'; exit 0;;\nesac\ndone\nexit 2\n")
-  setFileMode wrapper 0o700
+  writeScript image ("#!/bin/sh\n" <> check <> "\n")
+  writeScript wrapper ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo compiler-output; exit 0;;\nlist-bin) printf '%s\\n' '" <> image <> "'; exit 0;;\nesac\ndone\nexit 2\n")
   body (BuildContext (Resources "/compiler" "/cabal" wrapper templatesPath) Nothing directory directory) directory
 
 answering :: Resources -> String
 answering resources = "#!/bin/sh\n[ \"$1\" = --resources ] || exit 64\ncat <<'ANSWER'\n" <> renderResources resources <> "ANSWER\n"
 
 writeScript :: FilePath -> String -> IO ()
-writeScript path script = writeFile path script >> setFileMode path 0o700
+writeScript path script = do
+  let temporary = path <> ".tmp"
+  bytes <- pathBytes script
+  ( bracket
+      (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o700, trunc = True, cloexec = True})
+      closeFd
+      (`writeAll` bytes)
+      >> setFileMode temporary 0o700
+      >> renameFile temporary path
+    )
+    `onException` void (try @IOException (removeFile temporary))
+ where
+  writeAll fd bs = unless (BS.null bs) $ do
+    written <- fdWrite fd bs
+    writeAll fd (BS.drop (fromIntegral written) bs)
 
 pointAt :: FilePath -> FilePath -> IO ()
 pointAt link target = createSymbolicLink target (link <> ".next") >> renameFile (link <> ".next") link
@@ -607,12 +637,66 @@ withVariables variables action =
 
 awaitReady :: BuildSession -> IO ValidatedTarget
 awaitReady session = do
-  await (maybe False (const True) <$> readyTarget session)
-  readyTarget session >>= maybe (fail "missing validated target") pure
+  result <- timeout 10000000 loop
+  case result of
+    Just target -> pure target
+    Nothing -> do
+      status <- buildStatus session
+      assertFailure ("timed out waiting for validated target; build status: " <> show status)
+ where
+  loop =
+    readyTarget session >>= \case
+      Just target -> pure target
+      Nothing -> do
+        status <- buildStatus session
+        when (field "state" status == Just (String "failed")) $
+          assertFailure ("build failed while waiting for validated target: " <> describeBuildFailure status)
+        threadDelay 1000
+        loop
+
+awaitPolicyReady :: Policy i l -> IO ()
+awaitPolicyReady policy = do
+  result <- timeout 10000000 loop
+  case result of
+    Just () -> pure ()
+    Nothing -> do
+      status <- policyBuildStatus policy
+      assertFailure ("timed out waiting for policy validated target; build status: " <> show status)
+ where
+  loop =
+    policyValidatedTarget policy >>= \case
+      Just _ -> pure ()
+      Nothing -> do
+        status <- policyBuildStatus policy
+        case status of
+          Just s
+            | field "state" s == Just (String "failed") ->
+                assertFailure ("build failed while waiting for policy validated target: " <> describeBuildFailure s)
+          _ -> threadDelay 1000 >> loop
 
 awaitStatus :: BuildSession -> String -> Integer -> IO ()
-awaitStatus session state generation =
-  await ((\status -> field "state" status == Just (String (Text.pack state)) && field "generation" status == Just (Number (fromInteger generation))) <$> buildStatus session)
+awaitStatus session state generation = do
+  result <- timeout 10000000 loop
+  case result of
+    Just () -> pure ()
+    Nothing -> do
+      actual <- buildStatus session
+      assertFailure ("timed out waiting for build status (" <> state <> ", generation " <> show generation <> "); last status: " <> show actual)
+ where
+  loop = do
+    actual <- buildStatus session
+    if field "state" actual == Just (String (Text.pack state)) && field "generation" actual == Just (Number (fromInteger generation))
+      then pure ()
+      else do
+        when (state == "validated" && field "state" actual == Just (String "failed") && field "generation" actual == Just (Number (fromInteger generation))) $
+          assertFailure ("build generation " <> show generation <> " failed while waiting for validated status: " <> describeBuildFailure actual)
+        threadDelay 1000
+        loop
+
+describeBuildFailure :: Value -> String
+describeBuildFailure status = case field "error" status of
+  Just (String message) -> Text.unpack message
+  other -> show other <> " (status: " <> show status <> ")"
 
 field :: KeyMap.Key -> Value -> Maybe Value
 field name = \case
@@ -626,7 +710,7 @@ isString = \case
 
 await :: IO Bool -> IO ()
 await predicate = do
-  result <- timeout 3000000 loop
+  result <- timeout 10000000 loop
   result @?= Just ()
  where
   loop = predicate >>= \ready -> if ready then pure () else threadDelay 1000 >> loop
