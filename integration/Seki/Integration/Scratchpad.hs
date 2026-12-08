@@ -67,7 +67,7 @@ withPad name outputs action = do
   let command = "foot --app-id=seki-scratchpad /bin/sh -c 'printf \"SEKI NAMED SCRATCHPAD\\nLifecycle: open / hide / show / bring\\nIdentity stays with this terminal.\\nType here after show.\\n\"; exec cat'"
       config =
         (policyConfigOf def)
-          { policyScratchpads = [Scratchpad "term" (if name == "m3-scratchpad-reset" then "true" else (if name == "m3-scratchpad-pending" then "sleep 1; " else "") <> command) (appId =? "seki-scratchpad") padBox]
+          { policyScratchpads = [Scratchpad "term" (if name == "m3-scratchpad-reset" then "true" else (if name == "m3-scratchpad-pending" then "while [ ! -f \"$XDG_RUNTIME_DIR/pad-release\" ]; do sleep 0.02; done; " else "") <> command) (appId =? "seki-scratchpad") padBox]
           , policyLaunch = \cmd -> do
               modifyIORef' launches (+ 1)
               envValue <- readIORef environment
@@ -154,8 +154,12 @@ lifecycle fixture probe ordinary launches = do
 
 pending :: PadFixture -> Probe -> ProbeWindow -> IORef Int -> IO ()
 pending fixture probe _ launches = do
+  root <- maybe (failIntegration "missing private runtime") pure (lookup "XDG_RUNTIME_DIR" (mEnvironment fixture))
   void (apply fixture (toggleScratchpad "term"))
   forM_ [1 .. 100 :: Int] $ \_ -> void (apply fixture (toggleScratchpad "term"))
+  stateOf fixture >>= assertEqual "pad remains pending across 100 toggles" (Just (LaunchPending 1))
+  readIORef launches >>= assertEqual "pending burst launches once before release" 1
+  writeFile (root </> "pad-release") ""
   void (waitShown fixture)
   focus fixture probe Nothing
   readIORef launches >>= assertEqual "pending burst launches once" 1

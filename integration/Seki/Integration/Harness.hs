@@ -170,6 +170,7 @@ import System.Directory (
   findExecutable,
   getCurrentDirectory,
   removeFile,
+  renameFile,
  )
 import System.Environment (
   getArgs,
@@ -194,6 +195,8 @@ import System.IO (
  )
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (setFileMode)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
+import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Signals (
   Signal,
   sigKILL,
@@ -1689,6 +1692,7 @@ startManagedProcess label childEnvironment specification = do
         , std_out = CreatePipe
         , std_err = CreatePipe
         , create_group = True
+        , close_fds = True
         }
   case (stdoutPipe, stderrPipe) of
     (Just processStdout, Just processStderr) -> do
@@ -1898,7 +1902,21 @@ loggingStub :: FilePath -> String
 loggingStub launches = "#!/bin/sh\nline=${0##*/}\nfor argument in \"$@\"; do line=\"$line $argument\"; done\nprintf '%s\\n' \"$line\" >> '" <> launches <> "'\n"
 
 writeExecutable :: FilePath -> String -> IO ()
-writeExecutable path script = writeFile path script >> setFileMode path 0o755
+writeExecutable path script = do
+  let temporary = path <> ".tmp"
+      bytes = TextEncoding.encodeUtf8 (Text.pack script)
+  ( bracket
+      (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o755, trunc = True, cloexec = True})
+      closeFd
+      (`writeAll` bytes)
+      >> setFileMode temporary 0o755
+      >> renameFile temporary path
+    )
+    `onException` void (try @IOException (removeFile temporary))
+ where
+  writeAll fd bs = unless (ByteString.null bs) $ do
+    written <- fdWrite fd bs
+    writeAll fd (ByteString.drop (fromIntegral written) bs)
 
 writeFootConfig :: FilePath -> IO ()
 writeFootConfig path =
