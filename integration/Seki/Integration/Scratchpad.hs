@@ -113,7 +113,7 @@ waitShown fixture = do
   case slot of Just (ShownPad w _) -> pure w; _ -> failIntegration "missing owner"
 
 focus :: PadFixture -> Probe -> Maybe ProbeWindow -> IO ()
-focus _ probe wanted = void (waitUntil "actual keyboard owner after render" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== wanted) . keyboardOwner))
+focus _ probe wanted = void (waitUntilEvery "actual keyboard owner after render" assertionTimeoutMicroseconds 500 (keyboardSnapshot probe) ((== wanted) . keyboardOwner))
 
 open :: PadFixture -> Probe -> IO W.WindowId
 open fixture probe = void (apply fixture (toggleScratchpad "term")) >> waitShown fixture <* focus fixture probe Nothing

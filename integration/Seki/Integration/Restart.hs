@@ -104,18 +104,21 @@ focusedWorkspace environment = do
   reply <- try @SomeException (runProcessCapture environment cli ["snapshot"])
   pure (either (const Nothing) (either (const Nothing) Just . (replySnapshot >=> focusedTag)) reply)
 
--- | Capture until two captures 300 ms apart agree.
+-- | Capture until two captures 100 ms apart agree.
 settled :: FilePath -> Text -> IO Image
-settled socket output = go Nothing (40 :: Int)
- where
-  go previous tries = do
-    image <- captureOutput socket output
-    if Just image == previous
-      then pure image
-      else
-        if tries == 0
-          then failIntegration "the output never settled"
-          else threadDelay 300000 >> go (Just image) (tries - 1)
+settled socket output = do
+  started <- getMonotonicTimeNSec
+  let deadline = started + 10 * 1000 * 1000 * 1000
+      go previous = do
+        image <- captureOutput socket output
+        if Just image == previous
+          then pure image
+          else do
+            now <- getMonotonicTimeNSec
+            if now >= deadline
+              then failIntegration "the output never settled"
+              else threadDelay 100000 >> go (Just image)
+  go Nothing
 
 -- | Wait up to ten seconds for the output to show exactly this image.
 sameImage :: String -> FilePath -> Text -> Image -> IO ()

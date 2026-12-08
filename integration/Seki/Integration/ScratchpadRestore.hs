@@ -10,6 +10,7 @@ import Control.Monad (forM_, void, when)
 import Data.IORef
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as Text
+import GHC.Clock (getMonotonicTimeNSec)
 import Seki.Fixture.Probe
 import Seki.Integration.Fixture
 import Seki.Integration.Harness
@@ -180,22 +181,33 @@ padDimensions session name = do
   pure [riverWindowDimensions window | window <- riverInventoryWindows inventory, riverWindowAppId window == Just (Text.pack ("seki-pad-" <> name))]
 
 settlePadDimensions :: RiverSession -> String -> ([Maybe RiverSize] -> Bool) -> IO [Maybe RiverSize]
-settlePadDimensions session name matches = go (100 :: Int)
- where
-  go remaining = do
-    actual <- padDimensions session name
-    if matches actual || remaining <= 0 then pure actual else threadDelay 50000 >> go (remaining - 1)
+settlePadDimensions session name matches = do
+  started <- getMonotonicTimeNSec
+  let deadline = started + 5 * 1000 * 1000 * 1000
+      go = do
+        actual <- padDimensions session name
+        now <- getMonotonicTimeNSec
+        if matches actual || now >= deadline
+          then pure actual
+          else threadDelay pollIntervalMicroseconds >> go
+  go
 
 stablePadDimensions :: RiverSession -> String -> IO [Maybe RiverSize]
-stablePadDimensions session name = go (0 :: Int) [] (200 :: Int)
- where
-  go same previous remaining = do
-    actual <- padDimensions session name
-    let mapped = case actual of [Just (RiverSize width height)] -> width > 0 && height > 0; _ -> False
-        stable = if mapped && actual == previous then same + 1 else 0
-    if stable >= 10
-      then pure actual
-      else
-        if remaining <= 0
-          then failIntegration ("pad dimensions never stabilized: " <> show actual)
-          else threadDelay 50000 >> go stable actual (remaining - 1)
+stablePadDimensions session name = do
+  started <- getMonotonicTimeNSec
+  let deadline = started + 10 * 1000 * 1000 * 1000
+      stableWindowNs = 100 * 1000 * 1000
+      go stableSince previous = do
+        actual <- padDimensions session name
+        now <- getMonotonicTimeNSec
+        let mapped = case actual of [Just (RiverSize width height)] -> width > 0 && height > 0; _ -> False
+            since =
+              if mapped
+                then if actual == previous then maybe (Just now) Just stableSince else Just now
+                else Nothing
+        case since of
+          Just firstSeen | now - firstSeen >= stableWindowNs -> pure actual
+          _
+            | now >= deadline -> failIntegration ("pad dimensions never stabilized: " <> show actual)
+            | otherwise -> threadDelay pollIntervalMicroseconds >> go since actual
+  go Nothing []
