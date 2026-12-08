@@ -1,0 +1,29 @@
+# Dead-code and unused-export analysis configuration for weeder.
+roots = [
+  "^Main\\.main$",
+  "^Paths_.*",
+]
+
+root-modules = [
+  # Public API re-export modules in src-public/.
+  "^Seki$",
+  "^Seki\\.Input$",
+  "^Seki\\.Core\\.",
+  "^Seki\\.Layout\\.",
+
+  # Generated Wayland protocol bindings in src-generated/ and tools-generated/.
+  "^Seki\\.Protocol\\.",
+  "^Seki\\.Fixture\\.Protocol\\.",
+
+  # Compile-time public API smoke module in test-public/ConfigMain.hs.
+  "^ConfigMain$",
+
+  # Shared other-modules compiled into multiple non-library Cabal components,
+  # where each component uses a different subset of their helpers.
+  "^PortedConfig$",
+  "^Seki\\.Integration\\.Harness$",
+  "^Seki\\.Latency\\.Workload$",
+]
+
+type-class-roots = true
+unused-types = true

@@ -39,21 +39,25 @@ import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Worksp
 
 data Placement
   = Omitted
-  | -- | A tile's content box, inset from the layout's tile by the border, and
-    -- what to show when the client commits another size.
+  | {- | A tile's content box, inset from the layout's tile by the border, and
+    what to show when the client commits another size.
+    -}
     Placed SizePolicy Rect
   | -- | A float's stored content box moved onto its output and clamped inside it.
     Floating Rect
-  | -- | A float under a resize op, placed like 'Floating'. Its far edges stay
-    -- where the box puts them, whatever size the client commits.
+  | {- | A float under a resize op, placed like 'Floating'. Its far edges stay
+    where the box puts them, whatever size the client commits.
+    -}
     Resizing ResizeEdges Rect
-  | -- | A float with no stored box: center whatever size the client commits
-    -- in this box, the output less its border, keeping the top-left inside it.
+  | {- | A float with no stored box: center whatever size the client commits
+    in this box, the output less its border, keeping the top-left inside it.
+    -}
     Centered Rect
   | -- | A fullscreen window, which river places to cover this output.
     Fullscreen OutputId
-  | -- | A fullscreen window whose workspace is hidden: hidden like 'Omitted',
-    -- and still fullscreen, so its workspace returns to an output fullscreen.
+  | {- | A fullscreen window whose workspace is hidden: hidden like 'Omitted',
+    and still fullscreen, so its workspace returns to an output fullscreen.
+    -}
     HiddenFullscreen
   deriving (Eq, Show)
 
@@ -120,8 +124,8 @@ planScene style st areas parents = DesiredScene placements stable raiseOrder ord
   placed =
     concat
       [ [(w, Placed (sizePolicy (layout tiled)) r) | (w, tile) <- runLayout tiled (outputUsable area), Just r <- [inset tile]]
-        ++ [(w, resizing w p) | w <- integrate' (stack (workspace s)), Just g <- [Map.lookup w floats], Just p <- [floatPlacement (outputBounds area) g]]
-        ++ [(w, Fullscreen (output s)) | w <- integrate' (stack (workspace s)), w `Set.member` coreFullscreen st]
+          ++ [(w, resizing w p) | w <- integrate' (stack (workspace s)), Just g <- [Map.lookup w floats], Just p <- [floatPlacement (outputBounds area) g]]
+          ++ [(w, Fullscreen (output s)) | w <- integrate' (stack (workspace s)), w `Set.member` coreFullscreen st]
       | s <- assigned
       , Just area <- [Map.lookup (output s) areas]
       , let tiled = (workspace s){stack = stack (workspace s) >>= StackSet.filter (`Map.notMember` floats)}

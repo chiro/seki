@@ -74,8 +74,9 @@ data OpRequest = OpRequest
   , reqKind :: OpKind
   , reqOrigin :: OpOrigin
   , reqShownBox :: Maybe OutputRect
-  -- ^ The content box last rendered, relative to the window's output, or
-  -- 'Nothing' when the window is not shown, and then no op starts.
+  {- ^ The content box last rendered, relative to the window's output, or
+  'Nothing' when the window is not shown, and then no op starts.
+  -}
   , reqBounds :: SizeBounds
   }
   deriving (Eq, Show)

@@ -23,7 +23,6 @@ module Seki.Run.Runtime (
   ManageOutcome (..),
   RiverExit (..),
   RiverRuntimeError (..),
-  openRiverSession,
   openRiverSessionAt,
   runRiverSession,
   closeRiverSession,
@@ -106,7 +105,6 @@ import Seki.Run.Startup (
   WaylandSession,
   WaylandStartupError,
   closeWaylandSession,
-  openWaylandSession,
   openWaylandSessionAt,
   readWaylandGlobalCatalog,
   waylandConnection,
@@ -257,12 +255,6 @@ data RiverRuntimeError
   | RiverRuntimeEventLoopAlreadyOwned
   | RiverRuntimeWindowManagerUnavailable
   deriving (Eq, Show)
-
--- | Discover Wayland, synchronize globals, and bind required river globals.
-openRiverSession ::
-  RiverRuntimeHandlers ->
-  IO (Either RiverRuntimeError RiverSession)
-openRiverSession = openRiverSessionWith openWaylandSession
 
 -- | Open an explicit Wayland target and bind required river globals.
 openRiverSessionAt ::

@@ -25,10 +25,16 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
+      - name: Check Haskell formatting
+        run: nix develop --no-write-lock-file .#unit --command ci/check-format.sh
+
       # cabal-install 3.12 can start a test suite before sibling libraries it
       # does not depend on are registered, and then fails to find them.
       - name: Build all components
         run: nix develop --no-write-lock-file .#unit --command cabal build all
+
+      - name: Check for dead code and unused exports
+        run: nix develop --no-write-lock-file .#unit --command ci/check-weeder.sh
 
       - name: Regenerate protocol bindings and reject any difference
         run: nix develop --no-write-lock-file .#unit --command ci/check-generated.sh

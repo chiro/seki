@@ -14,5 +14,8 @@ package *
   shared: true
   library-vanilla: false
 
+package seki
+  ghc-options: -fwrite-ide-info
+
 tests: true
 benchmarks: true

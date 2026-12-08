@@ -77,8 +77,9 @@ data Launch = Launch
   { launchFirstTarget :: Either ConnectionDiscoveryError ConnectionTarget
   -- ^ The usual discovery, which honors @WAYLAND_SOCKET@.
   , launchReconnectTarget :: Either ConnectionDiscoveryError ConnectionTarget
-  -- ^ The socket path alone. An inherited socket is gone once its connection
-  -- closes, so a fallback session and the next process connect here.
+  {- ^ The socket path alone. An inherited socket is gone once its connection
+  closes, so a fallback session and the next process connect here.
+  -}
   , launchTarget :: Either RestartRefusal FilePath
   , launchStateDir :: Either RestartRefusal FilePath
   , launchExec :: FilePath -> [String] -> [(String, String)] -> IO Void

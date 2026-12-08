@@ -68,11 +68,11 @@ inputStatusValue (InputAvailable inventory) =
 resultsValue :: InputDevice -> [Value]
 resultsValue device =
   [ object
-    [ "setting" .= keyName key
-    , "requested" .= settingValue (settingDesired result)
-    , "revision" .= settingRevision result
-    , "status" .= outcomeName (settingOutcome result)
-    ]
+      [ "setting" .= keyName key
+      , "requested" .= settingValue (settingDesired result)
+      , "revision" .= settingRevision result
+      , "status" .= outcomeName (settingOutcome result)
+      ]
   | (key, result) <- Map.toList (inputResults device)
   ]
 
