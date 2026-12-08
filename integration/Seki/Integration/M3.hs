@@ -38,7 +38,6 @@ import Seki.Wire.Transport (ConnectionTarget (..))
 import System.Directory (createDirectory, doesFileExist, getCurrentDirectory, listDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
-import System.Posix.Files (setFileMode)
 import System.Process (proc)
 import System.Timeout (timeout)
 
@@ -403,8 +402,7 @@ recompileResponsive = withFixture (policyConfigOf def) "m3-recompile" 1 $ \fixtu
   createDirectory directory
   mapM_ (\name -> writeFile (directory </> name) "") ["Main.hs", "seki-user.cabal", "cabal.project"]
   writeFile profile "old target"
-  writeFile wrapper ("#!/bin/sh\necho started >> '" <> started <> "'\nwhile [ ! -f '" <> release <> "' ]; do sleep 0.02; done\necho deliberate-compile-error\nexit 1\n")
-  setFileMode wrapper 0o700
+  writeExecutable wrapper ("#!/bin/sh\necho started >> '" <> started <> "'\nwhile [ ! -f '" <> release <> "' ]; do sleep 0.02; done\necho deliberate-compile-error\nexit 1\n")
   configureBuild (mPolicy fixture) (BuildContext (Resources "/unused" "/unused" wrapper directory) Nothing directory directory)
   withIPCAt (ipcSocketIn root) (mPolicy fixture) $ do
     _ <- openWindow probe Red

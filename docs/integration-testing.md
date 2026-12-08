@@ -590,7 +590,7 @@ owner after each render. Every scenario counts the pad's launches.
 | Manifest entry | What it verifies | Additional programs |
 | --- | --- | --- |
 | `m3-scratchpad-lifecycle` | The pad opens and the ordinary window loses keyboard focus. A hide gives the ordinary window focus again, and the pad returns through `sekictl scratchpad term` as the same window without a second launch. Set `SEKI_SCRATCHPAD_RECORD` to a directory to save 60 frames of both outputs for review | `wlr-randr` |
-| `m3-scratchpad-pending` | The launch command sleeps for 1 second before it starts the terminal. The first toggle and 100 more toggles while the launch is pending start one launch | `wlr-randr` |
+| `m3-scratchpad-pending` | The launch command waits on a release file before it starts the terminal. The first toggle and 100 more toggles while the launch is pending start one launch | `wlr-randr` |
 | `m3-scratchpad-focus` | After a hide, the ordinary tile receives a real key press. The next toggle shows the pad, and the ordinary tile loses keyboard focus again | `wlr-randr` |
 | `m3-scratchpad-bring` | After the second output shrinks to 400 by 300, viewing workspace 2 and toggling brings the same window to workspace 2, clamped to fit the smaller output, without a new launch | `wlr-randr` |
 | `m3-scratchpad-layouts` | The pad stays floating through three layout changes | `wlr-randr` |
