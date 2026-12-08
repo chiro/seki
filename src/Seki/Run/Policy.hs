@@ -56,9 +56,12 @@ import Data.Bool (bool)
 import Data.ByteString.Lazy.Char8 qualified as Lazy
 import Data.Foldable (find)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (sort)
+import Data.List (sort, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Text qualified as Text
+import Data.Text.Encoding (decodeUtf8With)
+import Data.Text.Encoding.Error (lenientDecode)
 import Data.Word (Word32)
 import Seki.Internal.Core.Action (Action, Intent (..))
 import Seki.Internal.Core.Event (CoreEvent (..), drainCoreWithScratchpads)
@@ -75,7 +78,7 @@ import Seki.Internal.Input (InputRule (..), SettingError, validateInputSetting)
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.RiverXkbBindingsV1 qualified as Xkb
 import Seki.Run.BuildSession
-import Seki.Run.ConfigBuild (BuildContext, ValidatedTarget)
+import Seki.Run.ConfigBuild (BuildContext, BuildOutput (..), ValidatedTarget)
 import Seki.Run.External
 import Seki.Run.InputSnapshot (inputStatusValue)
 import Seki.Run.Inventory (RiverDimensionsHint (..), RiverInventory, RiverOutputState (..), RiverPoint (..), RiverRectangle (..), RiverWindowState (..), lookupRiverOutput, lookupRiverOutputByShellSurface, lookupRiverWindow, riverInventoryOutputs, riverInventoryWindows, riverOutputRectangle)
@@ -151,10 +154,15 @@ observePolicy :: Policy i l -> (Integer -> CoreState i l -> RiverRuntimeSnapshot
 observePolicy policy = writeIORef (policyObserver policy)
 
 configureBuild :: Policy i l -> BuildContext -> IO ()
-configureBuild policy context = newBuildSession (signalExternal (policyIngress policy)) context >>= writeIORef (policyBuild policy) . Just
+configureBuild policy context = newBuildSessionWith (policyBuildOutput policy) (signalExternal (policyIngress policy)) context >>= writeIORef (policyBuild policy) . Just
 
 configureBuildFailure :: Policy i l -> String -> IO ()
-configureBuildFailure policy message = newUnavailableBuildSession (signalExternal (policyIngress policy)) message >>= writeIORef (policyBuild policy) . Just
+configureBuildFailure policy message = newUnavailableBuildSessionWith (policyBuildOutput policy) (signalExternal (policyIngress policy)) message >>= writeIORef (policyBuild policy) . Just
+
+policyBuildOutput :: Policy i l -> BuildOutput
+policyBuildOutput policy = BuildOutput emit (mapM_ emit . lines . Text.unpack . decodeUtf8With lenientDecode)
+ where
+  emit line = policyLog (policyConfig policy) (fromMaybe line (stripPrefix "seki: " line))
 
 -- | Trigger one build automatically on the first manage sequence.
 configureStartupBuild :: Policy i l -> IO ()

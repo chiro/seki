@@ -1,7 +1,16 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-module Seki.Run.IPC (withIPC, withIPCAt, ipcPath, CommandResult (..), submitCommand) where
+module Seki.Run.IPC (
+  withIPC,
+  withIPCAt,
+  withIPCAtWithTimeout,
+  defaultReceiptTimeoutMicros,
+  ipcPath,
+  CommandResult (..),
+  submitCommand,
+  submitCommandWithTimeout,
+) where
 
 import Control.Concurrent (forkFinally, killThread)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newMVar)
@@ -96,8 +105,14 @@ withIPC logLine policy body = do
         then ioError setupError
         else logLine ("IPC unavailable: " <> show setupError <> "; continuing without IPC") >> body
 
+defaultReceiptTimeoutMicros :: Int
+defaultReceiptTimeoutMicros = 5000000
+
 withIPCAt :: (Layout.LayoutClass l) => FilePath -> Policy String l -> IO a -> IO a
-withIPCAt path policy body =
+withIPCAt = withIPCAtWithTimeout defaultReceiptTimeoutMicros
+
+withIPCAtWithTimeout :: (Layout.LayoutClass l) => Int -> FilePath -> Policy String l -> IO a -> IO a
+withIPCAtWithTimeout receiptTimeoutMicros path policy body =
   withEndpoint path $ \listener -> mask $ \restore -> do
     pid <- getProcessID
     tick <- getMonotonicTimeNSec
@@ -150,7 +165,7 @@ withIPCAt path policy body =
               case if op == Recompile && not canBuild then Left "recompile unavailable: no installed build context" else command op of
                 Left message -> sendValue (failure ident "invalid_command" message)
                 Right action -> do
-                  answer <- submitCommand (policyIngress policy) action
+                  answer <- submitCommandWithTimeout receiptTimeoutMicros (policyIngress policy) action
                   case answer of
                     CommandOverloaded -> sendValue (failure ident "overloaded" "command queue is full")
                     CommandClosed -> sendValue (failure ident "unavailable" "session ingress is closed")
@@ -210,12 +225,15 @@ data CommandResult = CommandOverloaded | CommandClosed | CommandTimedOut | Comma
   deriving (Eq, Show)
 
 submitCommand :: ExternalIngress (ExternalInput i l) -> Action.Action i l () -> IO CommandResult
-submitCommand ingress action = do
+submitCommand = submitCommandWithTimeout defaultReceiptTimeoutMicros
+
+submitCommandWithTimeout :: Int -> ExternalIngress (ExternalInput i l) -> Action.Action i l () -> IO CommandResult
+submitCommandWithTimeout receiptTimeoutMicros ingress action = do
   receipt <- newEmptyTMVarIO
   submitExternal ingress (ExternalInput action (Just receipt)) >>= \case
     Full -> pure CommandOverloaded
     IngressClosed -> pure CommandClosed
-    Accepted -> maybe CommandTimedOut CommandApplied <$> timeout 5000000 (atomically (takeTMVar receipt))
+    Accepted -> maybe CommandTimedOut CommandApplied <$> timeout receiptTimeoutMicros (atomically (takeTMVar receipt))
 
 reply :: Text.Text -> Value -> Value
 reply ident result = object ["version" .= (1 :: Int), "id" .= ident, "result" .= result]

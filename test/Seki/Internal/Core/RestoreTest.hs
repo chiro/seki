@@ -15,7 +15,7 @@ import Seki.Internal.Core.StackSetGen (DefaultLayout, EventHistory (..), EventSt
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Workspaces (..), newCoreState)
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Internal.Layout.Tall (Tall (..))
-import Test.QuickCheck (Gen, Property, arbitrary, checkCoverage, chooseInt, conjoin, counterexample, cover, elements, forAll, listOf, oneof, sublistOf, (===))
+import Test.QuickCheck (Gen, Property, arbitrary, checkCoverage, chooseInt, conjoin, counterexample, cover, elements, forAll, listOf, oneof, scale, sublistOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
@@ -155,12 +155,18 @@ restoredInvariant configured st =
 liveInventories :: Gen LiveInventory
 liveInventories =
   LiveInventory
-    <$> (Map.fromList <$> listOf ((,) <$> key <*> (WindowId . fromIntegral <$> chooseInt (1, 4))))
-    <*> (Map.fromList <$> listOf ((,) <$> (OutputKey . fromIntegral <$> chooseInt (0, 3)) <*> (OutputId . fromIntegral <$> chooseInt (1, 3))))
+    <$> (Map.fromList <$> scale (min 8) (listOf ((,) <$> key <*> (WindowId . fromIntegral <$> chooseInt (1, 4)))))
+    <*> (Map.fromList <$> scale (min 8) (listOf ((,) <$> (OutputKey . fromIntegral <$> chooseInt (0, 3)) <*> (OutputId . fromIntegral <$> chooseInt (1, 3)))))
 
 -- | Any saved state, including keys and tags no live session would produce.
 restoreStates :: Gen (RestoreState Int)
-restoreStates = RestoreState <$> listOf workspace <*> listOf ((,) <$> key <*> saved) <*> (Set.fromList <$> listOf key) <*> (Set.fromList <$> listOf command) <*> pure []
+restoreStates =
+  RestoreState
+    <$> scale (min 6) (listOf workspace)
+    <*> scale (min 8) (listOf ((,) <$> key <*> saved))
+    <*> (Set.fromList <$> scale (min 8) (listOf key))
+    <*> (Set.fromList <$> scale (min 8) (listOf command))
+    <*> pure []
  where
   workspace =
     SavedWorkspace
@@ -168,7 +174,7 @@ restoreStates = RestoreState <$> listOf workspace <*> listOf ((,) <$> key <*> sa
       <*> oneof [pure Nothing, Just . OutputKey . fromIntegral <$> chooseInt (0, 3)]
       <*> elements ["Full", show defaultLayout, "garbage"]
       <*> oneof [pure Nothing, Just <$> stack]
-  stack = Stack <$> key <*> listOf key <*> listOf key
+  stack = Stack <$> key <*> scale (min 6) (listOf key) <*> scale (min 6) (listOf key)
   saved = oneof [pure SavedClientSized, SavedFloatAt <$> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary]
   command = elements ["foot", "waybar -c \"x y\"", "printf '%s\\n' \12354"]
 

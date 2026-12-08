@@ -17,9 +17,10 @@ import Seki.Internal.Core.StackSet (FloatGeom (..), OutputId (..), Screen (..), 
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Workspaces (..), fromWorkspaces)
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Internal.Layout.Tall (Tall (..))
-import Test.Tasty (TestTree, localOption, testGroup)
+import Seki.TestSupport (defaultQuickCheckTests)
+import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tasty.QuickCheck (NonNegative (..), QuickCheckTests (..), chooseInt, conjoin, counterexample, forAll, property, sublistOf, testProperty, vectorOf, (===))
+import Test.Tasty.QuickCheck (NonNegative (..), chooseInt, conjoin, counterexample, forAll, property, sublistOf, testProperty, vectorOf, (===))
 
 rectangle :: Int -> Int -> Rect
 rectangle w h = either (error . show) id (mkSize (fromIntegral w) (fromIntegral h) >>= mkRect (Point (-100) 20))
@@ -220,7 +221,7 @@ floatTests =
             tiled = (floatState Full (Stack w1 [] []) [] []){corePointerOp = Just (op w1 (Resize (Corner RightEdge BottomEdge))){opMoved = False}}
         Map.lookup w2 (sceneWindows (planScene defaultSceneStyle moving (Map.singleton (OutputId 1) secondOutput) Map.empty)) @?= Just (Floating (rectAt 830 40 200 100))
         Map.lookup w1 (sceneWindows (planScene defaultSceneStyle tiled (Map.singleton (OutputId 1) secondOutput) Map.empty)) @?= Just (Placed Crop (rectAt 802 32 796 566))
-    , localOption (QuickCheckTests 1000) $
+    , defaultQuickCheckTests 1000 $
         testProperty "every float lies inside its output with its border, and no float reaches a layout" $
           forAll ((,,) <$> genRect <*> vectorOf 4 genRect <*> sublistOf [w1, w2, w3, w4]) $ \(bounds, stored, floated) ->
             forAll (chooseInt (0, 20)) $ \border ->

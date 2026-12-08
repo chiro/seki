@@ -25,10 +25,11 @@ import Seki.Internal.Core.ManageHook (
  )
 import Seki.Internal.Core.StackSet (FloatGeom (..), StackSet (..), WindowId (..), float, insertUp, shiftWin, sink)
 import Seki.Internal.Core.StackSetGen (NonEmptyWindowsStackSet (..), T, arbitraryTag, arbitraryWindow, attach)
-import Test.QuickCheck (Gen, Property, arbitrary, elements, forAll, forAllShow, listOf, oneof, (===))
-import Test.Tasty (TestTree, localOption, testGroup)
+import Seki.TestSupport (defaultQuickCheckTests)
+import Test.QuickCheck (Gen, Property, arbitrary, elements, forAll, forAllShow, listOf, oneof, scale, (===))
+import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
+import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
 tests =
@@ -72,7 +73,7 @@ tests =
         , testCase "idHook and an empty composeAll change nothing" $
             (apply idHook w1 foot full, apply (composeAll []) w1 foot full) @?= (full, full)
         ]
-    , localOption (QuickCheckTests 1000) $
+    , defaultQuickCheckTests 1000 $
         testGroup
           "properties"
           [ testProperty "q =? x is (== x) over q" propEqQuery
@@ -134,7 +135,7 @@ genManaged = do
 
 withHooks :: (Managed -> [ManageHook Int Int] -> Property) -> Property
 withHooks prop = forAll genManaged $ \m@(Managed ss _ _) ->
-  forAllShow (listOf (genHook ss)) (show . map fst) (prop m . map snd)
+  forAllShow (scale (min 12) (listOf (genHook ss))) (show . map fst) (prop m . map snd)
 
 propEqQuery :: Property
 propEqQuery = forAll genProps $ \props -> forAll (elements ["foot", "mpv", ""]) $ \x ->

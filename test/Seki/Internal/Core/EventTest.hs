@@ -29,10 +29,11 @@ import Seki.Internal.Core.StackSet (
 import Seki.Internal.Core.StackSet qualified as StackSet
 import Seki.Internal.Core.StackSetGen (EventHistory (..), EventStep (..), coreInvariant, historyStart, sortedWorkspaces)
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Workspaces (..), fromWorkspaces, newCoreState, syncPointerOp)
+import Seki.TestSupport (defaultQuickCheckTests)
 import Test.QuickCheck (Property, checkCoverage, conjoin, counterexample, cover, (===))
-import Test.Tasty (TestTree, localOption, testGroup)
+import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
+import Test.Tasty.QuickCheck (testProperty)
 
 tests :: TestTree
 tests =
@@ -40,7 +41,7 @@ tests =
     "Core events"
     [ reducerTests
     , pointerOpTests
-    , localOption (QuickCheckTests 1000) $
+    , defaultQuickCheckTests 1000 $
         testGroup
           "generated event sequences"
           [ testProperty "every prefix keeps the core invariant" propInvariant

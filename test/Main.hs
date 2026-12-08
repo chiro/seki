@@ -40,6 +40,7 @@ import Seki.Run.SessionsTest qualified as SessionsTest
 import Seki.Run.StartupTest qualified as StartupTest
 import Seki.Scanner.GenerateTest qualified as GeneratorTest
 import Seki.Scanner.ParseTest qualified as ScannerTest
+import Seki.TestSupport (newProcessLock)
 import Seki.Wire.ArgumentsTest qualified as ArgumentsTest
 import Seki.Wire.CodecTest qualified as CodecTest
 import Seki.Wire.Connection.BufferTest qualified as BufferTest
@@ -51,17 +52,23 @@ import Seki.Wire.Connection.RequestTest qualified as RequestTest
 import Seki.Wire.ConnectionTest qualified as ConnectionTest
 import Seki.Wire.Transport.DriverTest qualified as DriverTest
 import Seki.Wire.TransportTest qualified as TransportTest
-import Test.Tasty (defaultMain, testGroup)
+import Test.Tasty (defaultMain, testGroup, withResource)
 
 main :: IO ()
 main =
-  defaultMain
-    ( testGroup
+  defaultMain $
+    withResource newProcessLock (const (pure ())) $ \processLock ->
+      testGroup
         "seki"
-        [ BuildSessionTest.tests
+        [ BuildSessionTest.tests processLock
+        , SessionsTest.tests processLock
+        , IPCBoundaryTest.tests processLock
+        , TransportTest.tests processLock
+        , ConfigTest.tests processLock
+        , PolicyTest.tests processLock
+        , RestartTest.tests processLock
         , ScratchpadTest.tests
         , InputTest.tests
-        , IPCBoundaryTest.tests
         , IPCTest.tests
         , ExternalTest.tests
         , LatencyPureTest.tests
@@ -84,7 +91,6 @@ main =
         , RestoreTest.tests
         , CodecTest.tests
         , ArgumentsTest.tests
-        , TransportTest.tests
         , DriverTest.tests
         , BufferTest.tests
         , ObjectTableTest.tests
@@ -101,13 +107,8 @@ main =
         , PhaseTest.tests
         , RuntimeInputTest.tests
         , InventoryTest.tests
-        , ConfigTest.tests
-        , PolicyTest.tests
-        , RestartTest.tests
-        , SessionsTest.tests
         , ScannerTest.tests
         , GeneratorTest.tests
         , LayerSurfaceFixtureTest.tests
         , ProbeFixtureTest.tests
         ]
-    )

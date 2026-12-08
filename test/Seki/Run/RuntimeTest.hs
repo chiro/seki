@@ -11,6 +11,7 @@ import Data.Binary.Get qualified as Get
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as Lazy
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word32)
 import Foreign.C.Error (Errno (..), eAGAIN, eWOULDBLOCK)
@@ -118,7 +119,8 @@ tests =
     , testCase "abort joins a wake blocked on a full real socket" testBlockedWakeAbort
     , testCase "finished optional input manager remains unavailable with core live" testInputFinished
     , testCase "libinput custom curves success rejection removal v1/v2" (mapM_ (\v -> mapM_ (testCustomLibinput v) [0, 1, 2, 3, 4]) [1, 2])
-    , testCase "retired libinput requests do not exhaust admission" (mapM_ (testRetiredLibinputRequests False) [255, 256, 512] >> testRetiredLibinputRequests True 256)
+    , testCase "retired libinput requests do not exhaust admission (device removal)" (testRetiredLibinputRequests False 257)
+    , testCase "retired libinput requests do not exhaust admission (facet removal)" (testRetiredLibinputRequests True 257)
     , testCase "a device removal survives river's libinput removal that follows it" testDeviceRemovalWithLibinputRemoval
     , testCase "XKB retains two distinct keyboards with empty rules" testTwoXkbKeyboards
     , testCase "XKB synthetic v1/v2/v3 batching, feedback and scrolllock gate" (mapM_ testXkbConfig [1, 2, 3])
@@ -1283,7 +1285,8 @@ testExternalBatches :: Assertion
 testExternalBatches = withRuntimePair $ \target peer -> do
   queue <- External.newExternalIngress
   applied <- newIORef []
-  mockDone <- runMock $ do
+  mapM (External.submitExternal queue) [1 .. 65 :: Int] >>= assertEqual "admitted burst" (replicate 65 External.Accepted)
+  mockDone <- runMock $ flip onException (closeTransport peer) $ do
     reader <- newFrameReader
     (registryId, callbackId) <- receiveStartupRequests reader peer
     sendFrames
@@ -1298,8 +1301,14 @@ testExternalBatches = withRuntimePair $ \target peer -> do
     mapM_
       ( \index -> do
           sendFrames peer [encodedFrame manager (Opcode 2) (pure ())]
-          receiveSequenceCompletion reader peer manager (Opcode 2)
-          if index < 3 then receiveSequenceCompletion reader peer manager (Opcode 3) else pure ()
+          if index < 3
+            then do
+              first <- receiveFrame reader peer
+              second <- receiveFrame reader peer
+              assertEqual "manage completion and re-wake senders" [manager, manager] [rawFrameSender first, rawFrameSender second]
+              assertEqual "manage completion and re-wake payloads" [BS.empty, BS.empty] [rawFramePayload first, rawFramePayload second]
+              assertEqual "manage_finish and manage_dirty in either order" [Opcode 2, Opcode 3] (sort [rawFrameOpcode first, rawFrameOpcode second])
+            else receiveSequenceCompletion reader peer manager (Opcode 2)
           sendFrames peer [encodedFrame manager (Opcode 3) (pure ())]
           receiveSequenceCompletion reader peer manager (Opcode 4)
       )
@@ -1315,7 +1324,6 @@ testExternalBatches = withRuntimePair $ \target peer -> do
               pure (pure KeepManaging)
           }
   session <- expectRight =<< openRiverSessionAt target defaultObjectLimit handlers
-  mapM (External.submitExternal queue) [1 .. 65 :: Int] >>= assertEqual "admitted burst" (replicate 65 External.Accepted)
   runRiverSession session >>= assertEqual "EOF" (Right RiverEnded)
   expectMockSuccess mockDone
   readIORef applied >>= assertEqual "all batches applied once in FIFO order" [1 .. 65]

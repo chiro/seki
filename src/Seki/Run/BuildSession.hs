@@ -7,7 +7,8 @@ module Seki.Run.BuildSession (
   BuildState (..),
   BuildEvent (..),
   newBuildSession,
-  newUnavailableBuildSession,
+  newBuildSessionWith,
+  newUnavailableBuildSessionWith,
   transitionBuild,
   requestBuild,
   refuseTarget,
@@ -31,7 +32,7 @@ import Data.Text.Encoding (decodeUtf8With)
 import Data.Text.Encoding.Error (lenientDecode)
 import Seki.Run.ConfigBuild
 import System.Environment (getExecutablePath)
-import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hFileSize, hPutStrLn, hSeek, stderr, withBinaryFile)
+import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hFileSize, hSeek, withBinaryFile)
 
 newtype BuildGeneration = BuildGeneration Integer deriving (Eq, Show, Num, ToJSON)
 
@@ -68,36 +69,39 @@ transitionBuild state event = case (state, event) of
 data BuildSession = BuildSession (TVar BuildState) (TVar (Maybe String)) ThreadId (MVar ())
 
 newBuildSession :: IO () -> BuildContext -> IO BuildSession
-newBuildSession wake = newSession wake . Right
+newBuildSession = newBuildSessionWith stderrBuildOutput
 
-newUnavailableBuildSession :: IO () -> String -> IO BuildSession
-newUnavailableBuildSession wake = newSession wake . Left
+newBuildSessionWith :: BuildOutput -> IO () -> BuildContext -> IO BuildSession
+newBuildSessionWith output wake = newSession output wake . Right
+
+newUnavailableBuildSessionWith :: BuildOutput -> IO () -> String -> IO BuildSession
+newUnavailableBuildSessionWith output wake = newSession output wake . Left
 
 {- | One thread runs every build of the session in order, so a result always
 belongs to the build the state shows as running. It reports each change
 through @wake@ rather than the command queue, which may be full.
 -}
-newSession :: IO () -> Either String BuildContext -> IO BuildSession
-newSession wake context = do
+newSession :: BuildOutput -> IO () -> Either String BuildContext -> IO BuildSession
+newSession output wake context = do
   state <- newTVarIO BuildIdle
   warning <- newTVarIO Nothing
   done <- newEmptyMVar
-  let warnWhileIdle = mapM_ (resolveAndWarn warning wake) context
-  thread <- mask_ (forkIOWithUnmask (\unmask -> unmask (warnWhileIdle >> forever (runNextBuild context state warning wake)) `finally` putMVar done ()))
+  let warnWhileIdle = mapM_ (resolveAndWarn output warning wake) context
+  thread <- mask_ (forkIOWithUnmask (\unmask -> unmask (warnWhileIdle >> forever (runNextBuild output context state warning wake)) `finally` putMVar done ()))
   pure (BuildSession state warning thread done)
 
-resolveAndWarn :: TVar (Maybe String) -> IO () -> BuildContext -> IO Resolution
-resolveAndWarn warning wake context = do
+resolveAndWarn :: BuildOutput -> TVar (Maybe String) -> IO () -> BuildContext -> IO Resolution
+resolveAndWarn output warning wake context = do
   resolution <- resolve context
   let current = resolvedWarning resolution
   changed <- atomically (stateTVar warning (\previous -> (previous /= current, current)))
   when changed $ do
-    mapM_ (\message -> void (try @IOException (hPutStrLn stderr ("seki: " <> message)))) current
+    mapM_ (\message -> void (try @IOException (buildLogLine output ("seki: " <> message)))) current
     wake
   pure resolution
 
-runNextBuild :: Either String BuildContext -> TVar BuildState -> TVar (Maybe String) -> IO () -> IO ()
-runNextBuild context state warning wake = do
+runNextBuild :: BuildOutput -> Either String BuildContext -> TVar BuildState -> TVar (Maybe String) -> IO () -> IO ()
+runNextBuild output context state warning wake = do
   atomically (readTVar state >>= \case BuildRunning{} -> pure (); _ -> retry)
   logPath <- newIORef Nothing
   let step event = atomically (stateTVar state (\current -> let next = transitionBuild current event in (next, next)))
@@ -105,8 +109,8 @@ runNextBuild context state warning wake = do
   result <- try @IOException $ case context of
     Left message -> ioError (userError message)
     Right installed@(BuildContext _ _ config directory) -> do
-      resolution <- resolveAndWarn warning wake installed
-      privateDirectory directory >> generate (resolvedResources resolution) config >> buildWithLog resolution config directory report
+      resolution <- resolveAndWarn output warning wake installed
+      privateDirectory directory >> generateWith output (resolvedResources resolution) config >> buildWithLogTo output resolution config directory report
   path <- readIORef logPath
   outcome <- case result of
     Left err -> do
@@ -114,7 +118,7 @@ runNextBuild context state warning wake = do
       pure (Left (show err <> "\n" <> Text.unpack (decodeUtf8With lenientDecode tailBytes), path))
     Right target -> pure (Right target)
   step (BuildFinished outcome) >>= \case
-    BuildFailed _ message _ -> void (try @IOException (hPutStrLn stderr ("seki: configuration build failed: " <> take 8192 message)))
+    BuildFailed _ message _ -> void (try @IOException (buildLogLine output ("seki: configuration build failed: " <> take 8192 message)))
     _ -> pure ()
   wake
 

@@ -19,6 +19,7 @@ import Seki.Run.IPC (withIPCAt)
 import Seki.Run.MockRiver (FrameReader, encodedPayload, event, expectMockSuccess, handshake, newFrameReader, openRuntimePair, readUntil, receiveFrame, receiveLayerShellOutputRequest, receiveNewIdRequest, requests, requireObjectId, runMock, sendFrames)
 import Seki.Run.Policy (PolicyConfig (..), newPolicy)
 import Seki.Run.Restart (Launch (..), RestartRefusal (..))
+import Seki.TestSupport (ProcessLock, withProcessExclusive)
 import Seki.Wire.Arguments (putInt, putNewId, putString, putUint)
 import Seki.Wire.Transport (ConnectionTarget (..), ReceivedChunk (..), Transport, closeTransport, receiveChunk)
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..))
@@ -31,8 +32,8 @@ import System.Posix.Types (Fd (..))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "restart sessions"
     [ testCase "no arguments start fresh" $ parseSekiArgs [] @?= Right Run
@@ -40,11 +41,11 @@ tests =
     , testCase "--restore names the state file" $ parseSekiArgs ["--restore", "/run/seki/x.state"] @?= Right (Restore "/run/seki/x.state")
     , testCase "--check selects candidate validation" $ parseSekiArgs ["--check"] @?= Right Check
     , testCase "any other arguments are a usage error" $ mapM_ (either (const (pure ())) (assertFailure . show) . parseSekiArgs) [["--restore"], ["--restore", "--check"], ["--restore", "--startup-build"], ["--startup-build", "--check"], ["-v"], ["--restore", "a", "b"], ["--check", "--restore", "a"], ["--restore", "a", "--check"], ["--check", "--check"], ["--check", "extra"]]
-    , testCase "a failed exec reconnects on the socket path and restores in the same process" testFallback
-    , testCase "failed exec reconnects when diagnostic logging fails" (fallbackSession True)
-    , testCase "unavailable at startup retries on the socket path" testUnavailableRetry
-    , testCase "a state file of an unknown version starts fresh and is deleted" testUnknownVersion
-    , testCase "startup build hands over once and does not repeat on fallback reconnect" testStartupBuildHandover
+    , testCase "a failed exec reconnects on the socket path and restores in the same process" (withProcessExclusive lock testFallback)
+    , testCase "failed exec reconnects when diagnostic logging fails" (withProcessExclusive lock (fallbackSession True))
+    , testCase "unavailable at startup retries on the socket path" (withProcessExclusive lock testUnavailableRetry)
+    , testCase "a state file of an unknown version starts fresh and is deleted" (withProcessExclusive lock testUnknownVersion)
+    , testCase "startup build hands over once and does not repeat on fallback reconnect" (withProcessExclusive lock testStartupBuildHandover)
     ]
 
 -- | A window with this identifier on an output named 56, then manage_start; returns the requests of that manage sequence.

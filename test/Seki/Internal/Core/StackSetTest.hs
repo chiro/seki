@@ -33,10 +33,11 @@ import Data.Word (Word32)
 import Seki.Internal.Core.Geometry (OutputRect (..), Point (..), Rect, mirror, mkRect, mkSize, rectHeight, rectWidth, rectX, rectY)
 import Seki.Internal.Core.StackSet
 import Seki.Internal.Core.StackSetGen
+import Seki.TestSupport (defaultQuickCheckTests)
 import Test.QuickCheck (Fun, Gen, NonNegative (..), Property, applyFun, arbitrary, choose, chooseInt, conjoin, elements, forAll, property, suchThat, (===), (==>))
-import Test.Tasty (TestTree, localOption, testGroup)
+import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
-import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
+import Test.Tasty.QuickCheck (testProperty)
 import Prelude hiding (filter)
 
 tests :: TestTree
@@ -45,7 +46,7 @@ tests =
     "Core StackSet"
     [ testGroup
         "StackSet"
-        [ localOption (QuickCheckTests 1000) $
+        [ defaultQuickCheckTests 1000 $
             testGroup
               "invariants"
               [ testProperty "invariant" (invariant :: T -> Bool)
@@ -232,7 +233,7 @@ tests =
         , testProperty "mapLayoutId" $ \(x :: T) -> mapLayout id x === x
         , testProperty "mapLayoutInverse" $ \(x :: T) -> mapLayout pred (mapLayout succ x) === x
         ]
-    , localOption (QuickCheckTests 1000) $
+    , defaultQuickCheckTests 1000 $
         testGroup
           "Floating"
           [ testProperty "float_reversible" $ \nex@(NonEmptyWindowsStackSet x) ->

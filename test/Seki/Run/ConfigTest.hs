@@ -23,12 +23,13 @@ import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.Policy (PolicyConfig (..), PolicyError (..), policyRuntimeHandlers)
 import Seki.Run.Runtime (RiverRuntimeHandlers (..))
 import Seki.Run.Xkb (RiverKeyBinding (..))
+import Seki.TestSupport (ProcessLock, withProcessExclusive)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "configuration"
     [ testCase "check accepts the supplied valid policy without evaluating hooks" $
@@ -140,29 +141,31 @@ tests =
         assertEqual "the rest remain" (length (keys def def) - 1) (length (keys config config))
         assertEqual "removed and re-added" [Action.Spawn "x"] (intents (pressExactly (additionalKeys config [(KeyBinding (Mod4 .|. Shift) (Keysym 0x63), Action.spawn "x")]) (KeyBinding (Mod4 .|. Shift) (Keysym 0x63)) initial))
     , testCase "a binding with no modifier passes validation and lowers with no modifier" $
-        bracket (lookupEnv "WAYLAND_DISPLAY") restore $ \_ -> do
-          let config = additionalKeys def [(KeyBinding (Mods 0) (Keysym 0x1008ff13), Action.spawn "louder")]
-          policy <- prepareConfig config >>= either (assertFailure . show) pure
-          assertBool
-            "lowered with modifiers 0"
-            (RiverKeyBinding 0x1008ff13 (River.RiverSeatV1ModifiersFlags 0) (Just 0) `elem` riverKeyBindings (policyRuntimeHandlers policy))
-          setEnv "WAYLAND_DISPLAY" "/this-wayland-display-does-not-exist"
-          runConfig [] config >>= \case
-            Left ConfigRuntimeError{} -> pure ()
-            other -> assertFailure ("expected validation to pass and the connection to fail, got " ++ show other)
+        withProcessExclusive lock $
+          bracket (lookupEnv "WAYLAND_DISPLAY") restore $ \_ -> do
+            let config = additionalKeys def [(KeyBinding (Mods 0) (Keysym 0x1008ff13), Action.spawn "louder")]
+            policy <- prepareConfig config >>= either (assertFailure . show) pure
+            assertBool
+              "lowered with modifiers 0"
+              (RiverKeyBinding 0x1008ff13 (River.RiverSeatV1ModifiersFlags 0) (Just 0) `elem` riverKeyBindings (policyRuntimeHandlers policy))
+            setEnv "WAYLAND_DISPLAY" "/this-wayland-display-does-not-exist"
+            runConfig [] config >>= \case
+              Left ConfigRuntimeError{} -> pure ()
+              other -> assertFailure ("expected validation to pass and the connection to fail, got " ++ show other)
     , testCase "invalid configuration fails before connecting" $
-        bracket (lookupEnv "WAYLAND_DISPLAY") restore $ \_ -> do
-          setEnv "WAYLAND_DISPLAY" "/this-wayland-display-does-not-exist"
-          mapM_
-            invalid
-            [ def{modMask = Mods 16}
-            , def{modMask = Mods 0x100}
-            , def{workspaces = []}
-            , def{workspaces = ["same", "same"]}
-            , def{borders = (borders def){borderWidth = -1}}
-            , def{borders = (borders def){focusedBorderColor = BorderColor 2 0 0 1}}
-            , def{keys = \_ -> [(KeyBinding Mod4 (Keysym 1), pure ()), (KeyBinding Mod4 (Keysym 1), pure ())]}
-            ]
+        withProcessExclusive lock $
+          bracket (lookupEnv "WAYLAND_DISPLAY") restore $ \_ -> do
+            setEnv "WAYLAND_DISPLAY" "/this-wayland-display-does-not-exist"
+            mapM_
+              invalid
+              [ def{modMask = Mods 16}
+              , def{modMask = Mods 0x100}
+              , def{workspaces = []}
+              , def{workspaces = ["same", "same"]}
+              , def{borders = (borders def){borderWidth = -1}}
+              , def{borders = (borders def){focusedBorderColor = BorderColor 2 0 0 1}}
+              , def{keys = \_ -> [(KeyBinding Mod4 (Keysym 1), pure ()), (KeyBinding Mod4 (Keysym 1), pure ())]}
+              ]
     ]
  where
   restore = maybe (unsetEnv "WAYLAND_DISPLAY") (setEnv "WAYLAND_DISPLAY")

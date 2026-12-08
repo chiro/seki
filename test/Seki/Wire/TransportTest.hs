@@ -22,6 +22,7 @@ import Network.Socket (
   withFdSocket,
  )
 import Network.Socket.ByteString (recv)
+import Seki.TestSupport (ProcessLock, withProcessExclusive)
 import Seki.Wire.Transport (
   ConnectionDiscoveryError (..),
   ConnectionTarget (..),
@@ -51,13 +52,13 @@ import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "Wayland Unix transport"
     [ testCase "inherited socket takes precedence" testInheritedSocket
     , testCase "rejects malformed inherited sockets" testMalformedInheritedSocket
-    , testCase "a child spawned after discovery does not inherit WAYLAND_SOCKET" testInheritedSocketConsumed
+    , testCase "a child spawned after discovery does not inherit WAYLAND_SOCKET" (withProcessExclusive lock testInheritedSocketConsumed)
     , testCase "uses the default display name" testDefaultDisplay
     , testCase "resolves a named display beneath the runtime directory" testNamedDisplay
     , testCase "uses an absolute display without a runtime directory" testAbsoluteDisplay
@@ -67,7 +68,7 @@ tests =
     , testCase "closes descriptor ownership idempotently" testCloseOwnedFd
     , testCase "opens inherited Unix stream sockets" testOpenInheritedSocket
     , testCase "connects to Unix socket paths" testOpenSocketPath
-    , testCase "a child spawned after connecting does not keep the connection open" testSocketPathNotInherited
+    , testCase "a child spawned after connecting does not keep the connection open" (withProcessExclusive lock testSocketPathNotInherited)
     , testCase "sends and receives stream bytes" testByteTransfer
     , testCase "transfers multiple descriptors in order" testDescriptorTransfer
     , testCase "consumes descriptors rejected before sending" testRejectedDescriptorSend

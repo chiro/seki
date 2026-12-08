@@ -1,9 +1,9 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE LambdaCase #-}
 
-module Seki.Run.Keymap (KeymapLoads, newKeymapLoads, loadKeymap, startKeymapLoad, drainKeymaps, closeKeymapLoads) where
+module Seki.Run.Keymap (KeymapLoads, newKeymapLoads, loadKeymap, startKeymapLoad, forkKeymapLoad, drainKeymaps, closeKeymapLoads) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkFinally)
 import Control.Concurrent.MVar
 import Control.Exception (IOException, onException, try)
 import Control.Monad (void)
@@ -27,12 +27,22 @@ loadKeymap path = do
   if fd < 0 then pure Nothing else Just <$> (adoptFd (Fd fd) `onException` closeFd (Fd fd))
 
 startKeymapLoad :: KeymapLoads token -> IO () -> token -> FilePath -> IO ()
-startKeymapLoad (KeymapLoads results) wake token path = void . forkIO $ do
-  loaded <- either (const Nothing) id <$> try @IOException (loadKeymap path)
-  kept <- modifyMVar results $ \case
-    Just pending -> pure (Just (pending <> [(token, loaded)]), True)
-    Nothing -> pure (Nothing, False)
-  if kept then wake else mapM_ (void . closeOwnedFd) loaded
+startKeymapLoad loads wake token path = void (forkKeymapLoad loads wake token path)
+
+forkKeymapLoad :: KeymapLoads token -> IO () -> token -> FilePath -> IO (MVar ())
+forkKeymapLoad (KeymapLoads results) wake token path = do
+  done <- newEmptyMVar
+  void $
+    forkFinally
+      ( do
+          loaded <- either (const Nothing) id <$> try @IOException (loadKeymap path)
+          kept <- modifyMVar results $ \case
+            Just pending -> pure (Just (pending <> [(token, loaded)]), True)
+            Nothing -> pure (Nothing, False)
+          if kept then wake else mapM_ (void . closeOwnedFd) loaded
+      )
+      (\_ -> putMVar done ())
+  pure done
 
 drainKeymaps :: KeymapLoads token -> IO [(token, Maybe OwnedFd)]
 drainKeymaps (KeymapLoads results) = modifyMVar results (pure . maybe (Nothing, []) (\pending -> (Just [], pending)))

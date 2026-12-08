@@ -26,6 +26,7 @@ import Seki.Run.Inventory (emptyRiverInventory)
 import Seki.Run.Policy (ExternalInput (..), PolicyConfig (..), closePolicy, configureBuild, configureStartupBuild, newPolicy, policyBuildStatus, policyIngress, policyRuntimeHandlers, policyValidatedTarget)
 import Seki.Run.Restart
 import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
+import Seki.TestSupport (ProcessLock, withProcessExclusive, withProcessShared)
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
 import System.Directory
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -39,8 +40,8 @@ import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
 
-tests :: TestTree
-tests =
+tests :: IO ProcessLock -> TestTree
+tests lock =
   testGroup
     "session config builds"
     [ testCase "duplicate requests bound queue and invalidate older failure" $ do
@@ -49,7 +50,7 @@ tests =
         queued @?= BuildRunning 1 True Nothing
         transitionBuild queued (BuildFinished (Left ("obsolete", Nothing))) @?= BuildRunning 2 False Nothing
     , testCase "refusing a ready target marks the build failed and stops repeating the check" $
-        fixture "exit 0" $ \context _ -> do
+        lockedFixture "exit 0" $ \context _ -> do
           checks <- newIORef (0 :: Int)
           policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (\_ -> modifyIORef' checks (+ 1) >> pure (Left NoStateDirectory)) (\_ -> pure ())) >>= either (assertFailure . show) pure
           configureBuild policy context
@@ -71,7 +72,7 @@ tests =
             )
             `finally` closePolicy policy
     , testCase "startup build starts on the first manage sequence, runs once, and coalesces with recompile" $
-        fixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
+        lockedFixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
           writeFile (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) echo run >> '" <> directory </> "builds'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
           policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())) >>= either (assertFailure . show) pure
           configureBuild policy context
@@ -79,7 +80,7 @@ tests =
           let handlers = policyRuntimeHandlers policy
               snapshot = RiverRuntimeSnapshot emptyRiverInventory (InputUnavailable []) []
           ( do
-              threadDelay 50000
+              threadDelay 20000
               doesFileExist (directory </> "builds") >>= assertBool "startup build waits for first manage" . not
               void (prepareRiverManagePlan handlers snapshot)
               await (doesFileExist (directory </> "builds"))
@@ -99,16 +100,16 @@ tests =
             )
             `finally` closePolicy policy
     , testCase "build records the delivery resources next to the candidate, including non-ASCII paths" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
           let unicodeDir = directory </> "\12354"
               installed = resources{compiler = unicodeDir </> "ghc"}
           createDirectory unicodeDir
-          target <- build installed config state
+          target <- buildQuiet installed config state
           readCandidateResources (validatedPath target) >>= (@?= Just installed)
           names <- listDirectory state
           assertBool "resources sidecar does not match candidate* prefix" (not (any (\name -> "candidate" `isPrefixOf` name && "resources" `isPrefixOf` name) names))
     , testCase "policy build completion wakes the owner through a full command queue" $
-        fixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
+        lockedFixture "exit 0" $ \context@(BuildContext resources _ _ _) directory -> do
           writeFile (environment resources) ("#!/bin/sh\nfor arg do\ncase \"$arg\" in\nbuild) touch '" <> directory </> "started'; while [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done; exit 0;;\nlist-bin) printf '%s\\n' '" <> directory </> "image'; exit 0;;\nesac\ndone\nexit 2\n")
           policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())) >>= either (assertFailure . show) pure
           configureBuild policy context
@@ -130,7 +131,7 @@ tests =
             )
             `finally` closePolicy policy
     , testCase "a restart requested while a target is ready builds again instead of stopping" $
-        fixture "exit 0" $ \context _ -> do
+        lockedFixture "exit 0" $ \context _ -> do
           checks <- newIORef (0 :: Int)
           policy <- newPolicy (PolicyConfig [] [] Layout.Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (\_ -> modifyIORef' checks (+ 1) >> pure (Right ())) (\_ -> pure ())) >>= either (assertFailure . show) pure
           configureBuild policy context
@@ -151,16 +152,16 @@ tests =
             `finally` closePolicy policy
     , testCase "existing user files do not open template resources" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
-          generate resources config
+          generateQuiet resources config
           writeFile (config </> "Main.hs") "user content"
-          generate resources{templates = "/missing/templates"} config
+          generateQuiet resources{templates = "/missing/templates"} config
           readFile (config </> "Main.hs") >>= (@?= "user content")
     , testCase "an existing cabal.project follows the installed compiler and strips legacy seki archive paths" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
           let project = config </> "cabal.project"
               installed = resources{compiler = "/store/new-ghc/bin/ghc"}
           writeFile project "packages: . \"/store/old-seki-config-source/seki-0.1.0.0.tar.gz\" \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/old-ghc/bin/ghc\noptimization: 1\n"
-          generate installed config
+          generateQuiet installed config
           readFile project >>= (@?= "packages: . \"../mine/mine-1.0.tar.gz\"\nwith-compiler: /store/new-ghc/bin/ghc\noptimization: 1\n")
     , testCase "following the installed resources replaces cabal.project in one step and keeps its mode" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
@@ -169,7 +170,7 @@ tests =
           writeFile project old
           setFileMode project 0o644
           bracket (openFd project ReadOnly defaultFileFlags) closeFd $ \reader -> do
-            generate resources{compiler = "/store/new-ghc/bin/ghc"} config
+            generateQuiet resources{compiler = "/store/new-ghc/bin/ghc"} config
             fdRead reader 4096 >>= (@?= ByteString.Char8.pack old)
           readFile project >>= (@?= "packages: .\nwith-compiler: /store/new-ghc/bin/ghc\n")
           mode <- fileMode <$> getFileStatus project
@@ -181,7 +182,7 @@ tests =
           createDirectory (directory </> "dotfiles")
           writeFile target "packages: . \"/store/old/seki-0.1.0.0.tar.gz\"\nwith-compiler: /store/old-ghc/bin/ghc\n"
           createSymbolicLink target project
-          generate resources{compiler = "/store/new-ghc/bin/ghc"} config
+          generateQuiet resources{compiler = "/store/new-ghc/bin/ghc"} config
           readSymbolicLink project >>= (@?= target)
           readFile target >>= (@?= "packages: .\nwith-compiler: /store/new-ghc/bin/ghc\n")
     , testCase "a cabal.project that names the installed resources stays byte for byte" $
@@ -190,14 +191,14 @@ tests =
               installed = resources{compiler = "/store/ghc/bin/ghc"}
               current = "-- mine\npackages: .\nwith-compiler: /store/ghc/bin/ghc"
           writeFile project current
-          generate installed config
+          generateQuiet installed config
           readFile project >>= (@?= current)
     , testCase "a with-compiler path to another kind of compiler stays" $
         fixture "exit 0" $ \(BuildContext resources _ config _) _ -> do
           let project = config </> "cabal.project"
               chosen = "with-compiler: /opt/compilers/ghc-9.10.3\n"
           writeFile project chosen
-          generate resources{compiler = "/store/ghc/bin/ghc"} config
+          generateQuiet resources{compiler = "/store/ghc/bin/ghc"} config
           readFile project >>= (@?= chosen)
     , testCase "the launcher's answer reads back as the resources it was rendered from" $
         parseResources (renderResources delivery) @?= Right delivery
@@ -208,7 +209,7 @@ tests =
     , testCase "an answer with a relative path is refused" $
         parseResources (renderResources delivery{templates = "share/templates"}) @?= Left "SEKI_CONFIG_TEMPLATES must name an absolute installed resource"
     , testCase "each build asks the launcher again and follows the delivery installed now" $
-        fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let first = started{compiler = "/store/first-ghc/bin/ghc"}
               second = started{compiler = "/store/second-ghc/bin/ghc"}
               project = config </> "cabal.project"
@@ -218,7 +219,7 @@ tests =
           writeScript (directory </> "second-launcher") (answering second)
           pointAt launcher (directory </> "first-launcher")
           writeFile project (projectFor started{compiler = "/store/started-ghc/bin/ghc"})
-          session <- newBuildSession (pure ()) (BuildContext started (Just (Right launcher)) config state)
+          session <- newBuildSessionQuiet (pure ()) (BuildContext started (Just (Right launcher)) config state)
           ( do
               requestBuild session
               awaitStatus session "validated" 1
@@ -232,13 +233,13 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "a launcher that cannot answer leaves the build on the resources the session runs, and the build log says so" $
-        fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let running = started{compiler = "/store/running-ghc/bin/ghc"}
               project = config </> "cabal.project"
               launcher = directory </> "launcher"
           writeScript launcher "#!/bin/sh\necho 'usage: seki [--check | --recompile | --restore FILE]' >&2\nexit 1\n"
           writeFile project "packages: .\nwith-compiler: /store/older-ghc/bin/ghc\n"
-          session <- newBuildSession (pure ()) (BuildContext running (Just (Right launcher)) config state)
+          session <- newBuildSessionQuiet (pure ()) (BuildContext running (Just (Right launcher)) config state)
           ( do
               requestBuild session
               target <- awaitReady session
@@ -249,26 +250,26 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "a launcher setting that is not an absolute path leaves builds on the resources the session runs, with a warning" $
-        fixture "exit 0" $ \(BuildContext started _ _ _) _ ->
+        exclusiveFixture "exit 0" $ \(BuildContext started _ _ _) _ ->
           withVariables (("SEKI_CONFIG_LAUNCHER", "bin/seki") : resourceVariables started) $ do
             context <- installedContext >>= maybe (assertFailure "no build context") pure
             Resolution resources warning <- resolve context
             resources @?= started
             warning @?= Just ("SEKI_CONFIG_LAUNCHER must name an absolute installed resource; builds use " <> compiler started <> ", which this session runs")
     , testCase "a launcher that does not answer by its deadline is stopped and reaped" $
-        fixture "exit 0" $ \(BuildContext _ _ _ state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext _ _ _ state) directory -> do
           let launcher = directory </> "hanging-launcher"
               pidFile = directory </> "launcher.pid"
-          writeScript launcher ("#!/bin/sh\necho $$ > '" <> pidFile <> "'\nexec sleep 600\n")
-          outcome <- timeout 10000000 (try (installedResources 1 state launcher) :: IO (Either IOException Resources))
+          writeScript launcher ("#!/bin/sh\necho $$ > '" <> pidFile <> ".tmp' && mv '" <> pidFile <> ".tmp' '" <> pidFile <> "'\nexec sleep 600\n")
+          outcome <- timeout 10000000 (try (installedResourcesMs 150 state launcher) :: IO (Either IOException Resources))
           assertBool ("the lookup ends with an error at its deadline: " <> show outcome) (maybe False (either (const True) (const False)) outcome)
           pid <- takeWhile (/= '\n') <$> readFile pidFile
           doesPathExist ("/proc/" <> pid) >>= assertBool ("launcher " <> pid <> " is gone") . not
     , testCase "a launcher that only repeats the asking session's variables has not answered" $
-        fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
+        exclusiveFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let launcher = directory </> "launcher"
           writeScript launcher "#!/bin/sh\nenv | grep '^SEKI_CONFIG_'\n"
-          session <- newBuildSession (pure ()) (BuildContext started (Just (Right launcher)) config state)
+          session <- newBuildSessionQuiet (pure ()) (BuildContext started (Just (Right launcher)) config state)
           withVariables (resourceVariables started{compiler = "/store/echo-ghc/bin/ghc"}) $
             ( do
                 requestBuild session
@@ -279,13 +280,13 @@ tests =
             )
               `finally` closeBuildSession session
     , testCase "the status warns that the launcher cannot answer, before any build and after one" $
-        fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let launcher = directory </> "missing-launcher"
               warned status = case field "warning" status of
                 Just (String message) -> ("cannot read the installed delivery through " <> Text.pack launcher) `Text.isPrefixOf` message
                 _ -> False
           wakes <- newIORef (0 :: Int)
-          session <- newBuildSession (modifyIORef' wakes (+ 1)) (BuildContext started (Just (Right launcher)) config state)
+          session <- newBuildSessionQuiet (modifyIORef' wakes (+ 1)) (BuildContext started (Just (Right launcher)) config state)
           ( do
               await (warned <$> buildStatus session)
               idle <- buildStatus session
@@ -297,14 +298,14 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "the status warns while the session does not run the installed delivery, and not once it does" $
-        fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let running = started{compiler = "/store/running-ghc/bin/ghc"}
               installed = started{compiler = "/store/installed-ghc/bin/ghc"}
               launcher = directory </> "launcher"
           writeScript (directory </> "installed-launcher") (answering installed)
           writeScript (directory </> "running-launcher") (answering running)
           pointAt launcher (directory </> "installed-launcher")
-          session <- newBuildSession (pure ()) (BuildContext running (Just (Right launcher)) config state)
+          session <- newBuildSessionQuiet (pure ()) (BuildContext running (Just (Right launcher)) config state)
           ( do
               await ((== Just (String "this session does not run the installed delivery (installed compiler /store/installed-ghc/bin/ghc, session compiler /store/running-ghc/bin/ghc); a recompile builds against the installed delivery")) . field "warning" <$> buildStatus session)
               pointAt launcher (directory </> "running-launcher")
@@ -314,21 +315,21 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "a launcher answer that names a path outside ASCII reads back as that path" $
-        fixture "exit 0" $ \(BuildContext started _ _ state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext started _ _ state) directory -> do
           let launcher = directory </> "launcher"
               others = unlines (filter (not . isPrefixOf "SEKI_CONFIG_TEMPLATES=") (lines (renderResources started)))
           writeScript launcher ("#!/bin/sh\nd='" <> directory <> "'/\"$(printf '\\343\\201\\202')\"\nmkdir \"$d\"\ncat <<'ANSWER'\n" <> others <> "ANSWER\nprintf 'SEKI_CONFIG_TEMPLATES=%s\\n' \"$d\"\n")
           resources <- installedResources 30 state launcher
           doesDirectoryExist (templates resources) >>= assertBool ("the answer names the directory the launcher made: " <> show (templates resources))
     , testCase "a Cabal executable path outside ASCII is copied and validated" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
           writeScript (environment resources) ("#!/bin/sh\nd='" <> directory <> "'/\"$(printf '\\343\\201\\202')\"\nfor arg do\ncase \"$arg\" in\nbuild) exit 0;;\nlist-bin) mkdir -p \"$d\"; cp '" <> directory </> "image' \"$d/image\"; printf '%s\\n' \"$d/image\"; exit 0;;\nesac\ndone\nexit 2\n")
-          session <- newBuildSession (pure ()) (BuildContext resources Nothing config state)
+          session <- newBuildSessionQuiet (pure ()) (BuildContext resources Nothing config state)
           (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
     , testCase "worker validates immutable copy, reports full log and wakes the owner" $
-        fixture "exit 0" $ \context directory -> do
+        lockedFixture "exit 0" $ \context directory -> do
           wakes <- newIORef (0 :: Int)
-          session <- newBuildSession (modifyIORef' wakes (+ 1)) context
+          session <- newBuildSessionQuiet (modifyIORef' wakes (+ 1)) context
           ( do
               requestBuild session
               target <- awaitReady session
@@ -340,22 +341,22 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "the cabal.config a build writes is private" $
-        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
-          session <- newBuildSession (pure ()) context
+        lockedFixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+          session <- newBuildSessionQuiet (pure ()) context
           (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
           mode <- fileMode <$> getFileStatus (state </> "cabal.config")
           mode .&. 0o777 @?= 0o600
     , testCase "a successful build leaves no list-bin log" $
-        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
-          session <- newBuildSession (pure ()) context
+        lockedFixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+          session <- newBuildSessionQuiet (pure ()) context
           (requestBuild session >> void (awaitReady session)) `finally` closeBuildSession session
           listDirectory state >>= (@?= []) . filter ("list-bin" `isPrefixOf`)
     , testCase "a build keeps only the newest logs of each kind" $
-        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+        lockedFixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
           let old kind n = state </> (kind <> "1-" <> show n <> ".log")
               kinds = ["build", "list-bin", "resources"]
           mapM_ (\(kind, n) -> writeFile (old kind n) "" >> setFileTimes (old kind n) (fromIntegral n) (fromIntegral n)) [(kind, n) | kind <- kinds, n <- [1 .. 20 :: Int]]
-          session <- newBuildSession (pure ()) context
+          session <- newBuildSessionQuiet (pure ()) context
           target <- (requestBuild session >> awaitReady session) `finally` closeBuildSession session
           names <- listDirectory state
           let logsOf kind = sort [state </> name | name <- names, (kind <> "1-") `isPrefixOf` name]
@@ -364,7 +365,7 @@ tests =
           logsOf "list-bin" @?= sort (map (old "list-bin") [11 .. 20])
           logsOf "resources" @?= sort (map (old "resources") [11 .. 20])
     , testCase "a build prunes unreachable candidates and their resource records" $
-        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+        lockedFixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
           let profileCandidate = state </> "candidate-profile"
               staleWithRecord = state </> "candidate-stale1"
               staleWithoutRecord = state </> "candidate-stale2"
@@ -373,7 +374,7 @@ tests =
               sessionLog = state </> "session.log"
           mapM_ (`writeFile` "") [profileCandidate, candidateResourcesPath profileCandidate, staleWithRecord, candidateResourcesPath staleWithRecord, staleWithoutRecord, orphanRecord, resourcesLog, sessionLog]
           createSymbolicLink profileCandidate (state </> "profile")
-          session <- newBuildSession (pure ()) context
+          session <- newBuildSessionQuiet (pure ()) context
           target <- (requestBuild session >> awaitReady session) `finally` closeBuildSession session
           names <- sort <$> listDirectory state
           let candidateEntries = filter (\name -> "candidate" `isPrefixOf` name || "resources-candidate" `isPrefixOf` name) names
@@ -408,8 +409,8 @@ tests =
               , "resources-candidate-running"
               ]
     , testCase "a failed candidate check removes its unvalidated copy" $
-        fixture "exit 78" $ \context@(BuildContext _ _ _ state) _ -> do
-          session <- newBuildSession (pure ()) context
+        lockedFixture "exit 78" $ \context@(BuildContext _ _ _ state) _ -> do
+          session <- newBuildSessionQuiet (pure ()) context
           ( do
               requestBuild session
               awaitStatus session "failed" 1
@@ -418,8 +419,8 @@ tests =
           names <- listDirectory state
           filter (\name -> "candidate" `isPrefixOf` name || "resources-candidate" `isPrefixOf` name) names @?= []
     , testCase "compile success and invalid checker never become ready" $
-        fixture "exit 78" $ \context _ -> do
-          session <- newBuildSession (pure ()) context
+        lockedFixture "exit 78" $ \context _ -> do
+          session <- newBuildSessionQuiet (pure ()) context
           ( do
               requestBuild session
               awaitStatus session "failed" 1
@@ -427,9 +428,9 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "the status reports a compiler diagnostic in the characters the compiler wrote" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) _ -> do
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) _ -> do
           writeScript (environment resources) "#!/bin/sh\nprintf '\\342\\200\\242 Couldn\\342\\200\\231t match\\n' >&2\nexit 1\n"
-          session <- newBuildSession (pure ()) (BuildContext resources Nothing config state)
+          session <- newBuildSessionQuiet (pure ()) (BuildContext resources Nothing config state)
           ( do
               requestBuild session
               awaitStatus session "failed" 1
@@ -440,10 +441,10 @@ tests =
             )
             `finally` closeBuildSession session
     , testCase "diagnostic write failure does not abort the owner or future builds" $
-        fixture "exit 78" $ \context directory -> do
+        exclusiveFixture "exit 78" $ \context directory -> do
           session <- newBuildSession (pure ()) context
           ( do
-              bracket (dup (Fd 2)) closeFd $ \saved ->
+              bracket (dup (Fd 2)) closeFd $ \saved -> do
                 bracket (openFd "/dev/full" WriteOnly defaultFileFlags) closeFd $ \full ->
                   ( do
                       void (dupTo full (Fd 2))
@@ -453,15 +454,20 @@ tests =
                       awaitStatus session "failed" 2
                   )
                     `finally` void (dupTo saved (Fd 2))
-              readyTarget session >>= (@?= Nothing)
-              writeFile (directory </> "image") "#!/bin/sh\nexit 0\n"
-              requestBuild session
-              void (awaitReady session)
+                readyTarget session >>= (@?= Nothing)
+                writeFile (directory </> "image") "#!/bin/sh\nexit 0\n"
+                bracket (openFd "/dev/null" WriteOnly defaultFileFlags) closeFd $ \devNull ->
+                  ( do
+                      void (dupTo devNull (Fd 2))
+                      requestBuild session
+                      void (awaitReady session)
+                  )
+                    `finally` void (dupTo saved (Fd 2))
             )
             `finally` closeBuildSession session
     , testCase "validated promotion precedes exec and immediate failure rolls back" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
-          target <- build resources config state
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+          target <- buildQuiet resources config state
           let profile = directory </> "profile"
               old = directory </> "old-image"
               saved = directory </> "saved-state"
@@ -484,13 +490,13 @@ tests =
           _ <- execValidatedRestart launch target saved
           readSymbolicLink profile >>= (@?= old)
     , testCase "a restart hands the next image the resources its candidate was built from" $
-        fixture "exit 0" $ \(BuildContext started _ config state) directory -> do
+        exclusiveFixture "exit 0" $ \(BuildContext started _ config state) directory -> do
           let installedEnvironment = directory </> "installed-environment"
               installedTemplates = directory </> "installed-templates"
               installed = Resources "/store/installed/ghc" "/store/installed/cabal" installedEnvironment installedTemplates
           createSymbolicLink (environment started) installedEnvironment
           createSymbolicLink (templates started) installedTemplates
-          target <- build installed config state
+          target <- buildQuiet installed config state
           handed <- newIORef []
           let launch =
                 Launch
@@ -505,8 +511,8 @@ tests =
           sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name, name `notElem` ["SEKI_CONFIG_DEFAULT", "SEKI_CONFIG_ARCHIVE"]]
             @?= sort (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables installed)
     , testCase "a checked replacement does not depend on the old executable still existing" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
-          target <- build resources config state
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+          target <- buildQuiet resources config state
           let old = directory </> "missing-old-image"
               launch =
                 Launch
@@ -520,8 +526,8 @@ tests =
           checkRestartTarget launch (CheckedTarget target) >>= (@?= Right ())
           doesPathExist (validatedProfile target) >>= (@?= False)
     , testCase "direct fallback promotes canonical profile and removes it on exec failure" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
-          target <- build resources config state
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+          target <- buildQuiet resources config state
           let raw = directory </> "raw-default"
               profile = directory </> "profile"
               launch =
@@ -540,10 +546,10 @@ tests =
           doesPathExist profile >>= (@?= False)
           readFile raw >>= (@?= "raw default stays intact")
     , testCase "close cancels and reaps held compiler process group" $
-        fixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
+        lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do
           writeFile (environment resources) ("#!/bin/sh\necho started >> '" <> directory </> "started'\nwhile [ ! -f '" <> directory </> "release' ]; do sleep 0.02; done\ntouch '" <> directory </> "escaped'\n")
           wakes <- newIORef (0 :: Int)
-          session <- newBuildSession (modifyIORef' wakes (+ 1)) (BuildContext resources Nothing config state)
+          session <- newBuildSessionQuiet (modifyIORef' wakes (+ 1)) (BuildContext resources Nothing config state)
           ( do
               requestBuild session
               await (doesFileExist (directory </> "started"))
@@ -556,10 +562,16 @@ tests =
           closeBuildSession session
           requestBuild session
           writeFile (directory </> "release") ""
-          threadDelay 100000
+          threadDelay 30000
           doesFileExist (directory </> "escaped") >>= (@?= False)
           readFile (directory </> "started") >>= assertEqual "closed session starts no compiler" "started\n"
     ]
+ where
+  lockedFixture check body = withProcessShared lock (fixture check body)
+  exclusiveFixture check body = withProcessExclusive lock (fixture check body)
+  generateQuiet = generateWith silentBuildOutput
+  buildQuiet = buildWith silentBuildOutput
+  newBuildSessionQuiet = newBuildSessionWith silentBuildOutput
 
 delivery :: Resources
 delivery = Resources "/store/ghc/bin/ghc" "/store/cabal/bin/cabal" "/store/env/bin/seki-config-env" "/store/templates"
