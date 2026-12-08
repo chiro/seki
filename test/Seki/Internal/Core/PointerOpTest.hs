@@ -128,8 +128,8 @@ propAnchor = forAll genSmallBounds $ \bounds -> forAll genEdges $ \edges -> forA
   let result = resizeBox bounds edges start dx dy
    in counterexample (show result) . conjoin $
         [ if axisNear axis
-          then counterexample "far edge moved" (origin + len === origin0 + len0)
-          else counterexample "near edge moved" (origin === origin0)
+            then counterexample "far edge moved" (origin + len === origin0 + len0)
+            else counterexample "near edge moved" (origin === origin0)
         | (_, _, origin0, len0, origin, len, axis) <- axes bounds edges start result
         , axisDragged axis
         ]

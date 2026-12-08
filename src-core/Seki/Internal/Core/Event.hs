@@ -34,8 +34,9 @@ data CoreEvent i l
     WindowInteraction WindowId
   | -- | A click or other interaction on an output's unoccupied area.
     OutputInteraction OutputId
-  | -- | The client asked to be fullscreen. Its output hint is ignored: the
-    -- window goes fullscreen on its own workspace's output.
+  | {- | The client asked to be fullscreen. Its output hint is ignored: the
+    window goes fullscreen on its own workspace's output.
+    -}
     FullscreenRequested WindowId
   | ExitFullscreenRequested WindowId
   | -- | A pointer binding press, or a client's move or resize request.

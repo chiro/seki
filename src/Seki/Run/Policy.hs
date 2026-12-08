@@ -127,8 +127,9 @@ data PolicyError i
 data DrainView = DrainView
   { drainInventory :: RiverInventory
   , drainShownBox :: WindowId -> Maybe OutputRect
-  -- ^ The content box the last render showed, relative to the output that
-  -- shows the window's workspace before the drain.
+  {- ^ The content box the last render showed, relative to the output that
+  shows the window's workspace before the drain.
+  -}
   , drainRiverOp :: SeatId -> Maybe OpId
   -- ^ The op river runs, not the op the core wants.
   }
@@ -191,8 +192,9 @@ data PolicyState i l = PolicyState
   , statePendingRestore :: Maybe (RestoreState i)
   -- ^ The saved state until the first manage sequence.
   , stateDrainedInventory :: LiveInventory
-  -- ^ The keys the last drain saw. River closes every window when it
-  -- processes stop, so the inventory at the session's end has none.
+  {- ^ The keys the last drain saw. River closes every window when it
+  processes stop, so the inventory at the session's end has none.
+  -}
   , stateLastInput :: Maybe RiverInputSnapshot
   , stateRevision :: !Integer
   }

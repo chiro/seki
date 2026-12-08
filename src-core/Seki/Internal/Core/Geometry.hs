@@ -76,8 +76,9 @@ newtype OutputRect = OutputRect Rect
 data GeometryError
   = -- | The requested width and height, at least one of which is negative.
     NegativeSize !Int32 !Int32
-  | -- | The requested x, y, width, and height, whose far edge or origin falls
-    -- outside 'Int32'.
+  | {- | The requested x, y, width, and height, whose far edge or origin falls
+    outside 'Int32'.
+    -}
     RectOutOfRange !Int64 !Int64 !Int32 !Int32
   deriving (Eq, Show)
 

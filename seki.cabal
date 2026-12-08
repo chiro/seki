@@ -21,8 +21,10 @@ data-files:
 extra-source-files:
   ci/check-product.py
   ci/check-delivery-upgrade.py
+  ci/check-format.sh
   ci/check-package.sh
   ci/check-phase-types.sh
+  ci/check-weeder.sh
   ci/run-integration.sh
   ci/expected-integration-manifest.txt
   integration/input/backend.c
@@ -40,6 +42,7 @@ extra-source-files:
   tools/latency/test_report.py
   cbits/seki_wayland_transport.h
   fourmolu.yaml
+  weeder.toml
   protocol/SHA256SUMS
   protocol/SOURCES.md
   protocol/river/river-input-management-v1.xml

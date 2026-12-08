@@ -84,9 +84,10 @@ data CoreState i l = CoreState
   , coreScratchpadWarnings :: Set String
   , coreWorkspaces :: Workspaces i l
   , coreScreenOrder :: [OutputId]
-  -- ^ river's outputs from left to right, which
-  -- 'Seki.Internal.Core.Action.screenWorkspace' counts. The policy sets it
-  -- before each drain, since the core holds no output positions.
+  {- ^ river's outputs from left to right, which
+  'Seki.Internal.Core.Action.screenWorkspace' counts. The policy sets it
+  before each drain, since the core holds no output positions.
+  -}
   , coreSpawnedOnce :: Set String
   -- ^ The commands 'Seki.Internal.Core.Action.spawnOnce' has launched.
   , coreRaiseOrder :: [WindowId]

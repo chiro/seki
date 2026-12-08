@@ -64,7 +64,11 @@
         unit = haskellPackages.shellFor {
           packages = _: [ sekiPackage ];
           withHoogle = false;
-          nativeBuildInputs = [ cabal ];
+          nativeBuildInputs = [
+            cabal
+            toolchainPkgs.fourmolu
+            haskellPackages.weeder
+          ];
         };
 
         ci = haskellPackages.shellFor {

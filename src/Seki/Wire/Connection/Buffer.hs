@@ -16,7 +16,6 @@ module Seki.Wire.Connection.Buffer (
   decodePendingArguments,
   discardPendingArguments,
   bufferedByteCount,
-  queuedFdCount,
   closeReceiveBuffer,
 )
 where
@@ -249,11 +248,6 @@ decodePending state consumed decoder = case pendingFrame state of
 bufferedByteCount :: ReceiveBuffer -> IO Int
 bufferedByteCount (ReceiveBuffer _ stateVariable) =
   bufferedBytesInState <$> readMVar stateVariable
-
--- | Current number of unconsumed descriptors.
-queuedFdCount :: ReceiveBuffer -> IO Int
-queuedFdCount (ReceiveBuffer _ stateVariable) =
-  length . bufferFds <$> readMVar stateVariable
 
 -- | Close every queued descriptor and make the buffer unusable.
 closeReceiveBuffer :: ReceiveBuffer -> IO ()

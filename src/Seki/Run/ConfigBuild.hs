@@ -287,7 +287,7 @@ runLogged path handle bound command = do
           ( case errors of
               UseHandle errHandle -> hDuplicate errHandle
               _ -> hDuplicate handle
-            )
+          )
             `onException` hClose outCopy
         created@(_, _, _, process) <-
           createProcess output{std_out = UseHandle outCopy, std_err = UseHandle errCopy}

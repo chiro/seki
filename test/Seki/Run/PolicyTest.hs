@@ -450,8 +450,7 @@ testLaunchDetached =
         done = dir <> "/done"
     createNamedPipe fifo 0o600
     launchDetached
-      ( "exec 3<> " <> fifo <> "; touch " <> started <> "; timeout 10 head -n 1 <&3 > /dev/null && touch " <> done
-      )
+      ("exec 3<> " <> fifo <> "; touch " <> started <> "; timeout 10 head -n 1 <&3 > /dev/null && touch " <> done)
     assertBool "the command has not finished when launchDetached returns" . not =<< fileExist done
     waitFor "the command to start" started
     fd <- openFd fifo WriteOnly defaultFileFlags{nonBlock = True}

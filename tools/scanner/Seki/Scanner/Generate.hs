@@ -186,10 +186,10 @@ renderInterface index currentProtocol interface = do
          , "-- | Interface metadata for @" <> interfaceName interface <> "@."
          , descriptorName <> " :: Binding.Interface " <> interfaceType
          , descriptorName
-            <> " = Binding.Interface "
-            <> haskellString (interfaceName interface)
-            <> " "
-            <> showText (interfaceVersion interface)
+             <> " = Binding.Interface "
+             <> haskellString (interfaceName interface)
+             <> " "
+             <> showText (interfaceVersion interface)
          , ""
          ]
       <> requests

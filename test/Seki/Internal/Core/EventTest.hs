@@ -350,10 +350,10 @@ propRaiseOrder h =
     . cover 20 (any (\st -> length (coreRaiseOrder st) > 1) prefixes) "two or more floats"
     $ conjoin
       [ counterexample ("after " ++ show n ++ " events") $
-        conjoin
-          [ sort (coreRaiseOrder st) === Map.keys floats
-          , counterexample "a focused float is on top" (all (\w -> Map.notMember w floats || lastMaybe (coreRaiseOrder st) == Just w) focused)
-          ]
+          conjoin
+            [ sort (coreRaiseOrder st) === Map.keys floats
+            , counterexample "a focused float is on top" (all (\w -> Map.notMember w floats || lastMaybe (coreRaiseOrder st) == Just w) focused)
+            ]
       | (n, st) <- zip [0 :: Int ..] prefixes
       , let (floats, focused) = case coreWorkspaces st of
               AttachedState ss _ -> (floating ss, peek ss)
@@ -370,7 +370,7 @@ propFullscreen h =
     . cover 10 (any (not . Set.null . coreFullscreen) prefixes) "a fullscreen window"
     $ conjoin
       [ counterexample ("after " ++ show n ++ " events") $
-        counterexample "every fullscreen window is managed and focuses its own workspace" (coreFullscreen st `Set.isSubsetOf` focuses)
+          counterexample "every fullscreen window is managed and focuses its own workspace" (coreFullscreen st `Set.isSubsetOf` focuses)
       | (n, st) <- zip [0 :: Int ..] prefixes
       , let focuses = Set.fromList [focus s | Just s <- map stack (sortedWorkspaces (coreWorkspaces st))]
       ]
@@ -384,10 +384,10 @@ propPointerOp h =
     . cover 10 (any ((== Just False) . fmap opMoved . corePointerOp) prefixes) "an op not yet moved"
     $ conjoin
       [ counterexample ("after " ++ show n ++ " events") $
-        conjoin
-          [ counterexample "syncing again changes nothing" (syncPointerOp st === st)
-          , counterexample "the op's window is managed, not fullscreen, and floating or not yet moved" (all valid (corePointerOp st))
-          ]
+          conjoin
+            [ counterexample "syncing again changes nothing" (syncPointerOp st === st)
+            , counterexample "the op's window is managed, not fullscreen, and floating or not yet moved" (all valid (corePointerOp st))
+            ]
       | (n, st) <- zip [0 :: Int ..] prefixes
       , let valid op = case coreWorkspaces st of
               AttachedState ss _ -> StackSet.member (opWindow op) ss && opWindow op `Set.notMember` coreFullscreen st && (Map.member (opWindow op) (floating ss) || not (opMoved op))

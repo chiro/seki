@@ -160,10 +160,11 @@ data Config l = Config
   , manageHook :: ManageHook l
   -- ^ Runs on every new window, after it is inserted above the focus.
   , startupHook :: Action l ()
-  -- ^ Runs once per seki process, when the first output arrives. Use
-  -- 'Core.spawnOnce' for launches that must not repeat after a restart. Its
-  -- type names the layout, so an update that changes the layout type sets it
-  -- again, as it does 'keys' and 'manageHook'.
+  {- ^ Runs once per seki process, when the first output arrives. Use
+  'Core.spawnOnce' for launches that must not repeat after a restart. Its
+  type names the layout, so an update that changes the layout type sets it
+  again, as it does 'keys' and 'manageHook'.
+  -}
   , pointerBindings :: Config l -> PointerBindings
   -- ^ The pointer bindings. Like 'keys', the function receives the final configuration.
   }

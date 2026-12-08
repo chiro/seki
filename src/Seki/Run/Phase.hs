@@ -9,7 +9,6 @@ module Seki.Run.Phase (
   runRenderM,
   closeWindow,
   proposeWindowDimensions,
-  useWindowCsd,
   useWindowSsd,
   setWindowTiled,
   setWindowCapabilities,
@@ -32,7 +31,6 @@ module Seki.Run.Phase (
   hideWindow,
   showWindow,
   setWindowBorders,
-  setWindowClipBox,
   setWindowContentClipBox,
   setNodePosition,
   placeNodeTop,
@@ -138,10 +136,6 @@ proposeWindowDimensions window width height =
     River.riverWindowV1Interface
     window
     (River.encodeRiverWindowV1ProposeDimensions width height)
-
-useWindowCsd :: Object River.RiverWindowV1 -> ManageM ()
-useWindowCsd window =
-  phaseRequest River.riverWindowV1Interface window River.encodeRiverWindowV1UseCsd
 
 useWindowSsd :: Object River.RiverWindowV1 -> ManageM ()
 useWindowSsd window =
@@ -274,19 +268,6 @@ setWindowBorders window edges width red green blue alpha =
     River.riverWindowV1Interface
     window
     (River.encodeRiverWindowV1SetBorders edges width red green blue alpha)
-
-setWindowClipBox ::
-  Object River.RiverWindowV1 ->
-  Int32 ->
-  Int32 ->
-  Int32 ->
-  Int32 ->
-  RenderM ()
-setWindowClipBox window x y width height =
-  phaseRequest
-    River.riverWindowV1Interface
-    window
-    (River.encodeRiverWindowV1SetClipBox x y width height)
 
 setWindowContentClipBox ::
   Object River.RiverWindowV1 ->

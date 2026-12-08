@@ -97,8 +97,9 @@ data RiverOutputState = RiverOutputState
   , riverOutputLayerShell :: Maybe (Object LayerShell.RiverLayerShellOutputV1)
   , riverOutputBackdrop :: Maybe RiverOutputBackdrop
   , riverOutputUsableArea :: Maybe Rect
-  -- ^ The latest @non_exclusive_area@, in global coordinates. The planner
-  -- reads it; it stays 'Nothing' until river sends the first one.
+  {- ^ The latest @non_exclusive_area@, in global coordinates. The planner
+  reads it; it stays 'Nothing' until river sends the first one.
+  -}
   }
   deriving (Eq, Show)
 
