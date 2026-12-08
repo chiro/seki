@@ -39,6 +39,9 @@ jobs:
       - name: Regenerate protocol bindings and reject any difference
         run: nix develop --no-write-lock-file .#unit --command ci/check-generated.sh
 
+      - name: Run C FFI sanitizer harness (ASan/UBSan)
+        run: nix develop --no-write-lock-file .#unit --command ci/check-cbits-sanitizers.sh
+
       - name: Run ordinary test suite
         run: nix develop --no-write-lock-file .#unit --command cabal test all
 

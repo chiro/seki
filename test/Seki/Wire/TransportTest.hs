@@ -1,15 +1,19 @@
+{-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE TypeApplications #-}
 
-module Seki.Wire.TransportTest (tests) where
+module Seki.Wire.TransportTest (tests, fdLeakTests) where
 
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, SomeException, bracket, onException, try)
-import Control.Monad (void)
+import Control.Monad (replicateM, void)
 import Data.ByteString qualified as ByteString
 import Data.Either (isLeft)
 import Data.Maybe (isNothing)
-import Foreign.C.Types (CInt)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Utils (with)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (sizeOf)
 import Network.Socket (
   Family (AF_UNIX),
   SockAddr (SockAddrUnix),
@@ -25,8 +29,9 @@ import Network.Socket (
   withFdSocket,
  )
 import Network.Socket.ByteString (recv)
-import Seki.TestSupport (ProcessLock, withProcessExclusive)
+import Seki.TestSupport (ProcessLock, assertNoFdLeak, orderedTestGroup, withProcessExclusive)
 import Seki.Wire.Transport (
+  AncillaryError (..),
   ConnectionDiscoveryError (..),
   ConnectionTarget (..),
   OwnedFdError (..),
@@ -37,6 +42,7 @@ import Seki.Wire.Transport (
   closeOwnedFd,
   closeTransport,
   discoverConnectionTarget,
+  maxDescriptorsPerMessage,
   maxUnixSocketPathBytes,
   openTransport,
   receiveChunk,
@@ -45,14 +51,15 @@ import Seki.Wire.Transport (
   sendMessage,
   withOwnedFd,
  )
+import Seki.Wire.Transport.Syscall (RawReceiveError (..), RawReceiveResult (..), receiveRaw, sendRaw)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.IO (closeFd, createPipe, dup)
+import System.Posix.IO (FdOption (CloseOnExec), closeFd, createPipe, dup, queryFdOption)
 import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Posix.Types (Fd (..))
 import System.Process (readProcess, spawnProcess, terminateProcess, waitForProcess)
 import System.Timeout (timeout)
-import Test.Tasty (TestTree, testGroup)
+import Test.Tasty (DependencyType (AllFinish), TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 tests :: IO ProcessLock -> TestTree
@@ -73,9 +80,20 @@ tests lock =
     , testCase "connects to Unix socket paths" testOpenSocketPath
     , testCase "a child spawned after connecting does not keep the connection open" (withProcessExclusive lock testSocketPathNotInherited)
     , testCase "sends and receives stream bytes" testByteTransfer
-    , testCase "transfers multiple descriptors in order" testDescriptorTransfer
-    , testCase "consumes descriptors rejected before sending" testRejectedDescriptorSend
-    , testCase "interrupts a blocked send and disposes attached descriptors" testBlockedSendInterruptible
+    ]
+
+fdLeakTests :: TestTree
+fdLeakTests =
+  orderedTestGroup
+    "Wayland Unix transport descriptor lifecycle"
+    AllFinish
+    [ testCase "transfers multiple descriptors in order with FD_CLOEXEC enforced" (assertNoFdLeak testDescriptorTransfer)
+    , testCase "consumes descriptors rejected before sending" (assertNoFdLeak testRejectedDescriptorSend)
+    , testCase "rejects sending more descriptors than maxDescriptorsPerMessage and closes them" (assertNoFdLeak testDescriptorLimitExceeded)
+    , testCase "interrupts a blocked send and disposes attached descriptors" (assertNoFdLeak testBlockedSendInterruptible)
+    , testCase "rejects receiving more descriptors than capacity (SEKI_RECV_TOO_MANY_FDS)" (assertNoFdLeak testReceiveTooManyFds)
+    , testCase "rejects truncated ancillary control messages (SEKI_RECV_CONTROL_TRUNCATED)" (assertNoFdLeak testReceiveControlTruncated)
+    , testCase "rejects unsupported ancillary control messages (SEKI_RECV_UNSUPPORTED_CONTROL)" (assertNoFdLeak testReceiveUnsupportedControl)
     ]
 
 testInheritedSocket :: IO ()
@@ -250,6 +268,10 @@ testDescriptorTransfer =
           assertEqual "payload" (ByteString.singleton 0xaa) (receivedBytes chunk)
           case receivedFds chunk of
             [receivedFirst, receivedSecond] -> do
+              firstCloexec <- withOwnedFd receivedFirst (`queryFdOption` CloseOnExec)
+              secondCloexec <- withOwnedFd receivedSecond (`queryFdOption` CloseOnExec)
+              assertEqual "first descriptor has FD_CLOEXEC" (Right True) firstCloexec
+              assertEqual "second descriptor has FD_CLOEXEC" (Right True) secondCloexec
               firstValue <- withOwnedFd receivedFirst (`fdRead` 1)
               secondValue <- withOwnedFd receivedSecond (`fdRead` 1)
               assertEqual "first descriptor" (Right (ByteString.singleton 0x11)) firstValue
@@ -258,6 +280,84 @@ testDescriptorTransfer =
               void (closeOwnedFd receivedSecond)
             descriptors -> fail ("unexpected descriptor count: " <> show (length descriptors))
         other -> fail ("unexpected receive result: " <> showReceiveResult other)
+
+testDescriptorLimitExceeded :: IO ()
+testDescriptorLimitExceeded =
+  withPipe $ \readDescriptor _ ->
+    withTransportPair $ \sender _ -> do
+      let count = maxDescriptorsPerMessage + 1
+      owned <- replicateM count (dup readDescriptor >>= adoptFd)
+      assertEqual
+        "over-limit descriptors rejected"
+        (Left (TransportDescriptorLimitExceeded count))
+        =<< sendMessage sender (ByteString.singleton 0x01) owned
+      mapM_
+        (\fd -> assertEqual "rejected descriptor closed" (Left OwnedFdAlreadyReleased) =<< withOwnedFd fd pure)
+        owned
+
+testReceiveTooManyFds :: IO ()
+testReceiveTooManyFds =
+  withPipe $ \readDescriptor _ ->
+    bracket (socketPair AF_UNIX Stream defaultProtocol) closeSocketPair $ \(senderSocket, receiverSocket) -> do
+      sent <-
+        withFdSocket senderSocket $ \senderFd ->
+          sendRaw (Fd senderFd) (ByteString.singleton 0xaa) [readDescriptor, readDescriptor]
+      assertEqual "raw send of 2 fds" (Right 1) sent
+      received <-
+        withFdSocket receiverSocket $ \receiverFd ->
+          receiveRaw (Fd receiverFd) 1024 1
+      assertEqual "odd capacity 1 rejects 2 fds with RawTooManyFds" (RawReceiveRejected RawTooManyFds) received
+
+testReceiveControlTruncated :: IO ()
+testReceiveControlTruncated =
+  withPipe $ \readDescriptor _ ->
+    bracket (socketPair AF_UNIX Stream defaultProtocol) closeSocketPair $ \(senderSocket, receiverSocket) -> do
+      receiverFd <- duplicateSocket receiverSocket
+      bracket (expectTransport =<< openTransport (InheritedSocket receiverFd)) closeTransport $ \receiver -> do
+        let overLimit = replicate (maxDescriptorsPerMessage + 1) readDescriptor
+        sent <-
+          withFdSocket senderSocket $ \senderFd ->
+            sendRaw (Fd senderFd) (ByteString.singleton 0xbb) overLimit
+        assertEqual "raw send of 65 fds" (Right 1) sent
+        received <- receiveChunk receiver 1024
+        assertEqual
+          "MSG_CTRUNC mapped to ControlTruncated"
+          (Left (TransportReceiveRejected ControlTruncated))
+          (fmap (const ()) received)
+
+testReceiveUnsupportedControl :: IO ()
+testReceiveUnsupportedControl =
+  withPipe $ \readDescriptor writeDescriptor ->
+    bracket (socketPair AF_UNIX Stream defaultProtocol) closeSocketPair $ \(senderSocket, receiverSocket) -> do
+      enablePassCred receiverSocket
+      bracket (openTransportPair (senderSocket, receiverSocket)) closeTransportPair $ \(sender, receiver) -> do
+        assertEqual "send bytes only" (Right ()) =<< sendMessage sender (ByteString.pack [1, 2, 3]) []
+        receivedBytesOnly <- receiveChunk receiver 1024
+        assertEqual
+          "SCM_CREDENTIALS rejected as UnsupportedControl"
+          (Left (TransportReceiveRejected UnsupportedControl))
+          (fmap (const ()) receivedBytesOnly)
+        firstOwned <- dup readDescriptor >>= adoptFd
+        secondOwned <- dup writeDescriptor >>= adoptFd
+        assertEqual "send bytes and fds" (Right ()) =<< sendMessage sender (ByteString.pack [4, 5, 6]) [firstOwned, secondOwned]
+        receivedWithFds <- receiveChunk receiver 1024
+        assertEqual
+          "SCM_CREDENTIALS with SCM_RIGHTS rejected and fds closed"
+          (Left (TransportReceiveRejected UnsupportedControl))
+          (fmap (const ()) receivedWithFds)
+
+enablePassCred :: Socket -> IO ()
+enablePassCred sock =
+  withFdSocket sock $ \fd ->
+    with (1 :: CInt) $ \onePtr -> do
+      rc <- cSetSockOpt fd solSocket soPassCred onePtr (fromIntegral (sizeOf (1 :: CInt)))
+      assertEqual "enable SO_PASSCRED" 0 rc
+ where
+  solSocket = 1
+  soPassCred = 16
+
+foreign import ccall unsafe "setsockopt"
+  cSetSockOpt :: CInt -> CInt -> CInt -> Ptr CInt -> CInt -> IO CInt
 
 testRejectedDescriptorSend :: IO ()
 testRejectedDescriptorSend =
