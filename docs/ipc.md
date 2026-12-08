@@ -99,8 +99,10 @@ and must never interpolate titles into shell commands.
 requests on that connection. Further client bytes are discarded until EOF; they
 are not interpreted as requests and do not signal disconnection.
 `sekictl subscribe` prints server error replies to stderr and keeps reading the
-same stream, including after `snapshot_too_large`. It reconnects after one second
-and writes diagnostics to stderr. Other commands make one attempt and never
+same stream, including after `snapshot_too_large`. It reconnects with
+exponential backoff starting at 50 ms and capped at one second (resetting to
+50 ms after any connection that receives a valid reply) and writes diagnostics
+to stderr. Other commands make one attempt and never
 replay after an ambiguous disconnect. Exit codes are 0 for success, 1 for a
 server error, 64 for usage or request size errors, and 69 for a transport or
 invalid-response error.

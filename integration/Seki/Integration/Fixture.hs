@@ -62,10 +62,11 @@ import Seki.Wire.Connection.ObjectTable (defaultObjectLimit)
 import Seki.Wire.Connection.ObjectTable qualified as ObjectTable
 import Seki.Wire.Transport (ConnectionTarget (UnixSocketPath))
 import Seki.Wire.Types (ObjectId, objectIdValue)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, removeFile, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
+import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.IO (hClose)
+import System.IO.Temp (openBinaryTempFile, withSystemTempDirectory)
 import System.Process (proc)
 
 data Fixture l = Fixture
@@ -318,13 +319,21 @@ saveCapture fixture label = do
       saveOutputCapture (mSocket fixture) output (directory </> label <> "-" <> Text.unpack output <> ".png")
 
 saveOutputCapture :: FilePath -> Text -> FilePath -> IO ()
-saveOutputCapture socket output path = captureOutput socket output >>= BS.writeFile path . png
+saveOutputCapture socket output path = captureOutput socket output >>= writeFileAtomically path . png
 
 saveOutputsSideBySide :: FilePath -> FilePath -> IO ()
 saveOutputsSideBySide socket path = do
   outputs <- sort . map snd <$> outputNames socket
   frames <- mapM (captureOutput socket) outputs
-  BS.writeFile path (png (sideBySide frames))
+  writeFileAtomically path (png (sideBySide frames))
+
+writeFileAtomically :: FilePath -> BS.ByteString -> IO ()
+writeFileAtomically path bytes = do
+  (tempPath, handle) <- openBinaryTempFile (takeDirectory path) (takeFileName path <> ".tmp")
+  ( (BS.hPut handle bytes `finally` hClose handle)
+      >> renameFile tempPath path
+    )
+    `onException` void (try @SomeException (removeFile tempPath))
 
 sideBySide :: [Image] -> Image
 sideBySide frames = Image width height (BS.concat [BS.concat (map (row y) frames) | y <- [0 .. height - 1]])

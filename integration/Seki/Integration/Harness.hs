@@ -65,6 +65,7 @@ import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (
   MVar,
   isEmptyMVar,
+  modifyMVar,
   newEmptyMVar,
   newMVar,
   putMVar,
@@ -83,7 +84,7 @@ import Control.Exception (
   throwIO,
   try,
  )
-import Control.Monad (filterM, forM, forM_, forever, unless, void, when)
+import Control.Monad (filterM, forM, forM_, forever, replicateM, unless, void, when)
 import Data.Aeson (FromJSON (parseJSON), eitherDecodeStrict', withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import Data.ByteString (ByteString)
@@ -91,8 +92,9 @@ import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as ByteString8
 import Data.Char (ord)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (intercalate, isPrefixOf, nub, sort)
+import Data.List (intercalate, isPrefixOf, nub, sort, sortOn)
 import Data.Maybe (fromMaybe, isJust)
+import Data.Ord (Down (..))
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TextEncoding
 import Data.Word (Word16, Word32, Word64)
@@ -101,6 +103,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (peekByteOff)
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Conc (getNumProcessors)
 import Network.Socket (
   Family (AF_UNIX),
   SockAddr (SockAddrUnix),
@@ -165,6 +168,7 @@ import System.Directory (
   doesFileExist,
   doesPathExist,
   findExecutable,
+  getCurrentDirectory,
   removeFile,
  )
 import System.Environment (
@@ -176,7 +180,7 @@ import System.Environment (
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (
-  BufferMode (NoBuffering),
+  BufferMode (LineBuffering, NoBuffering),
   Handle,
   IOMode (ReadWriteMode),
   hClose,
@@ -206,6 +210,7 @@ import System.Process (
   proc,
  )
 import System.Timeout (timeout)
+import Text.Printf (printf)
 
 data IntegrationFailure = IntegrationFailure String
   deriving (Show)
@@ -284,7 +289,7 @@ logLimit :: Int
 logLimit = 64 * 1024
 
 pollIntervalMicroseconds :: Int
-pollIntervalMicroseconds = 20 * 1000
+pollIntervalMicroseconds = 5 * 1000
 
 startupTimeoutMicroseconds :: Int
 startupTimeoutMicroseconds = 10 * 1000 * 1000
@@ -351,23 +356,88 @@ processArguments pid = map ByteString8.unpack . filter (not . ByteString.null) .
 waitForRestoreExec :: Int -> IO ()
 waitForRestoreExec pid = void (waitUntil "seki execs itself with --restore" assertionTimeoutMicroseconds (processArguments pid) (elem "--restore"))
 
+data ScenarioTier
+  = FunctionalTier
+  | SerialTier
+  deriving (Eq, Show)
+
+data ScenarioResult = ScenarioResult
+  { resultIndex :: Int
+  , resultName :: String
+  , resultTier :: ScenarioTier
+  , resultPassed :: Bool
+  , resultDurationNs :: Word64
+  }
+  deriving (Eq, Show)
+
+newtype RunnerOptions = RunnerOptions
+  { runnerJobs :: Maybe Int
+  }
+  deriving (Eq, Show)
+
+serialScenarios :: [String]
+serialScenarios =
+  [ "m3-external-wake"
+  , "m3-ipc-boundary"
+  , "m3-ipc-perf"
+  , "m3-input-perf"
+  , "m3-scratchpad-perf"
+  ]
+
+scenarioTier :: String -> ScenarioTier
+scenarioTier name
+  | name `elem` serialScenarios = SerialTier
+  | otherwise = FunctionalTier
+
 mainWith :: [(String, IO ())] -> IO ()
 mainWith additionalScenarios = do
   getArgs >>= \case
     ["--river-init", socketPath] -> riverInitHelper socketPath
     ["--terminal-probe", socketPath] -> terminalProbe PlainTerminalProbe socketPath
     ["--ime-terminal-probe", socketPath] -> terminalProbe ImeTerminalProbe socketPath
-    [] -> integrationMain additionalScenarios
-    arguments -> do
-      hPutStrLn stderr ("seki-integration: unsupported arguments: " <> show arguments)
-      exitFailure
+    arguments -> case parseRunnerOptions arguments of
+      Right options -> integrationMain options additionalScenarios
+      Left message -> do
+        hPutStrLn stderr ("seki-integration: " <> message)
+        exitFailure
 
-integrationMain :: [(String, IO ())] -> IO ()
-integrationMain additionalScenarios = do
+parseRunnerOptions :: [String] -> Either String RunnerOptions
+parseRunnerOptions = go (RunnerOptions Nothing)
+ where
+  go options [] = Right options
+  go options ("--jobs" : value : rest) = parsePositiveInt "--jobs" value >>= \n -> go options{runnerJobs = Just n} rest
+  go options ("-j" : value : rest) = parsePositiveInt "-j" value >>= \n -> go options{runnerJobs = Just n} rest
+  go options (arg : rest)
+    | Just value <- wordsPrefix "--jobs=" arg = parsePositiveInt "--jobs" value >>= \n -> go options{runnerJobs = Just n} rest
+    | Just value <- wordsPrefix "-j" arg, not (null value) = parsePositiveInt "-j" value >>= \n -> go options{runnerJobs = Just n} rest
+    | otherwise = Left ("unsupported arguments: " <> show (arg : rest))
+
+parsePositiveInt :: String -> String -> Either String Int
+parsePositiveInt source raw =
+  case reads (trimAscii raw) of
+    [(n, "")] | n >= 1 -> Right n
+    _ -> Left (source <> " must be a positive integer, got: " <> show raw)
+
+resolveJobs :: Maybe Int -> IO Int
+resolveJobs (Just jobs) = pure jobs
+resolveJobs Nothing =
+  lookupEnv "SEKI_INTEGRATION_JOBS" >>= \case
+    Nothing -> defaultParallelJobs
+    Just raw | null (trimAscii raw) -> defaultParallelJobs
+    Just raw -> either failIntegration pure (parsePositiveInt "SEKI_INTEGRATION_JOBS" raw)
+
+defaultParallelJobs :: IO Int
+defaultParallelJobs = max 1 . min 4 <$> getNumProcessors
+
+integrationMain :: RunnerOptions -> [(String, IO ())] -> IO ()
+integrationMain options additionalScenarios = do
+  hSetBuffering stdout LineBuffering
+  hSetBuffering stderr LineBuffering
   enabled <- lookupEnv "SEKI_RUN_INTEGRATION"
   if enabled /= Just "1"
     then putStrLn "seki-integration: real-river suite disabled (set SEKI_RUN_INTEGRATION=1 to enable)"
     else do
+      jobs <- resolveJobs (runnerJobs options)
       selection <- lookupEnv "SEKI_INTEGRATION_SCENARIOS"
       selected <-
         either failIntegration pure . selectScenarios selection $
@@ -379,8 +449,60 @@ integrationMain additionalScenarios = do
             <> additionalScenarios
       manifest <- lookupEnv "SEKI_INTEGRATION_MANIFEST"
       initializeManifest manifest
-      results <- forM selected (uncurry (runScenario manifest))
-      unless (and results) exitFailure
+      outputLock <- newMVar ()
+      let indexed = zip [0 :: Int ..] selected
+          functional = [item | item@(_, (name, _)) <- indexed, scenarioTier name == FunctionalTier]
+          serial = [item | item@(_, (name, _)) <- indexed, scenarioTier name == SerialTier]
+          effectiveJobs = if null functional then 1 else min jobs (length functional)
+      suiteStarted <- getMonotonicTimeNSec
+      functionalResults <-
+        runParallel effectiveJobs functional $ \(index, (name, action)) ->
+          runScenario outputLock FunctionalTier index name action
+      serialResults <-
+        forM serial $ \(index, (name, action)) ->
+          runScenario outputLock SerialTier index name action
+      suiteEnded <- getMonotonicTimeNSec
+      let allResults = sortOn resultIndex (functionalResults <> serialResults)
+      writeManifest manifest allResults
+      printTimingSummary outputLock jobs (suiteEnded - suiteStarted) allResults
+      unless (all resultPassed allResults) exitFailure
+
+runParallel :: Int -> [a] -> (a -> IO b) -> IO [b]
+runParallel _ [] _ = pure []
+runParallel workerLimit items action
+  | workerLimit <= 1 = forM items action
+  | otherwise = do
+      queue <- newMVar items
+      results <- newMVar []
+      let workerCount = min workerLimit (length items)
+          worker =
+            modifyMVar queue (\case [] -> pure ([], Nothing); next : rest -> pure (rest, Just next)) >>= \case
+              Nothing -> pure ()
+              Just item -> do
+                result <- action item
+                modifyMVar results (\done -> pure (result : done, ()))
+                worker
+          startWorkers = replicateM workerCount $ do
+            done <- newEmptyMVar
+            tid <- forkFinally worker (putMVar done)
+            pure (tid, done)
+          stopWorkers workers = do
+            mapM_ (killThread . fst) workers
+            mapM_ (void . readMVar . snd) workers
+      bracket startWorkers stopWorkers $ \workers -> do
+        outcomes <- forM workers (readMVar . snd)
+        forM_ outcomes (either throwIO pure)
+        readMVar results
+
+runSerialGuard :: IO ()
+runSerialGuard = do
+  cwd <- getCurrentDirectory
+  let guardPath = cwd </> "integration/input/guard.py"
+  exists <- doesFileExist guardPath
+  unless exists (failIntegration ("missing serial guard script: " <> guardPath))
+  hostEnvironment <- getEnvironment
+  _ <- runProcessCapture hostEnvironment "python3" [guardPath]
+  pure ()
 
 selectScenarios :: Maybe String -> [(String, a)] -> Either String [(String, a)]
 selectScenarios selection scenarios = case filter (not . null) (map trimAscii (splitCommas (fromMaybe "" selection))) of
@@ -394,26 +516,71 @@ selectScenarios selection scenarios = case filter (not . null) (map trimAscii (s
     (name, []) -> [name]
     (name, _ : rest) -> name : splitCommas rest
 
-runScenario :: Maybe FilePath -> String -> IO () -> IO Bool
-runScenario manifest scenarioName action = do
-  result <- try @SomeException action
+runScenario :: MVar () -> ScenarioTier -> Int -> String -> IO () -> IO ScenarioResult
+runScenario outputLock tier index scenarioName action = do
+  started <- getMonotonicTimeNSec
+  result <- try @SomeException (when (tier == SerialTier) runSerialGuard >> action)
+  ended <- getMonotonicTimeNSec
+  let durationNs = ended - started
   case result of
     Right () -> do
-      appendManifest manifest (scenarioName <> "=passed")
-      putStrLn ("seki-integration: " <> scenarioName <> " passed")
-      pure True
+      withMVar outputLock $ \() ->
+        hPutStrLn stdout ("seki-integration: " <> scenarioName <> " passed (" <> formatDuration durationNs <> ")")
+      pure (ScenarioResult index scenarioName tier True durationNs)
     Left errorValue -> do
-      appendManifest manifest (scenarioName <> "=failed")
-      hPutStrLn stderr ("seki-integration: " <> scenarioName <> " failed: " <> displayException errorValue)
-      pure False
+      withMVar outputLock $ \() ->
+        hPutStrLn stderr ("seki-integration: " <> scenarioName <> " failed (" <> formatDuration durationNs <> "): " <> displayException errorValue)
+      pure (ScenarioResult index scenarioName tier False durationNs)
+
+formatDuration :: Word64 -> String
+formatDuration nanoseconds = printf "%.2fs" (fromIntegral nanoseconds / (1e9 :: Double))
+
+tierLabel :: ScenarioTier -> String
+tierLabel FunctionalTier = "functional"
+tierLabel SerialTier = "serial"
+
+printTimingSummary :: MVar () -> Int -> Word64 -> [ScenarioResult] -> IO ()
+printTimingSummary outputLock jobs wallNs results =
+  withMVar outputLock $ \() -> do
+    let totalNs = sum (map resultDurationNs results)
+        functionalCount = length (filter ((== FunctionalTier) . resultTier) results)
+        serialCount = length (filter ((== SerialTier) . resultTier) results)
+        sorted = sortOn (\r -> (Down (resultDurationNs r), resultName r)) results
+    hPutStrLn
+      stdout
+      ( "seki-integration: timing summary (wall "
+          <> formatDuration wallNs
+          <> ", sum "
+          <> formatDuration totalNs
+          <> ", jobs="
+          <> show jobs
+          <> ", functional="
+          <> show functionalCount
+          <> ", serial="
+          <> show serialCount
+          <> "):"
+      )
+    forM_ sorted $ \result ->
+      hPutStrLn
+        stdout
+        ( printf
+            "  %7s  %-6s  %-12s  %s"
+            (formatDuration (resultDurationNs result))
+            (if resultPassed result then "passed" else ("failed" :: String))
+            ("[" <> tierLabel (resultTier result) <> "]")
+            (resultName result)
+        )
 
 initializeManifest :: Maybe FilePath -> IO ()
 initializeManifest Nothing = pure ()
 initializeManifest (Just path) = writeFile path "enabled=true\n"
 
-appendManifest :: Maybe FilePath -> String -> IO ()
-appendManifest Nothing _ = pure ()
-appendManifest (Just path) entry = appendFile path (entry <> "\n")
+writeManifest :: Maybe FilePath -> [ScenarioResult] -> IO ()
+writeManifest Nothing _ = pure ()
+writeManifest (Just path) results =
+  writeFile path . unlines $
+    "enabled=true"
+      : [resultName result <> "=" <> if resultPassed result then "passed" else "failed" | result <- sortOn resultIndex results]
 
 runNativeWaylandFull :: IO ()
 runNativeWaylandFull =
@@ -1787,4 +1954,4 @@ failIntegration :: String -> IO value
 failIntegration = throwIO . IntegrationFailure
 
 announce :: String -> IO ()
-announce message = hPutStrLn stderr ("seki-integration: " <> message)
+announce message = ByteString.hPutStr stderr (TextEncoding.encodeUtf8 (Text.pack ("seki-integration: " <> message <> "\n")))

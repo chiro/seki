@@ -13,6 +13,11 @@ import Seki.Internal.Input
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Protocol.RiverInputManagementV1 qualified as Input
 import Seki.Protocol.Wayland qualified as Wayland
+import Seki.Run.IPCClient (
+  initialReconnectDelayMicroseconds,
+  maxReconnectDelayMicroseconds,
+  nextReconnectDelay,
+ )
 import Seki.Run.IPCSchema
 import Seki.Run.Input (InputDevice (..), InputInventory (..), SettingOutcome (..), discoverInput, emptyInputInventory)
 import Seki.Run.InputSnapshot (inputStatusValue, inputValue, outcomeName, settingValue)
@@ -112,4 +117,10 @@ tests =
             , "input" .= object ["availability" .= ("unavailable" :: Text.Text), "requested_rule_count" .= (0 :: Int), "requested_rules" .= ([] :: [Value]), "devices" .= object ["items" .= ([] :: [Value]), "count" .= (0 :: Int), "truncated" .= False]]
             , "xkb" .= Null
             ]
+    , testCase "IPC client reconnect backoff doubles from 50ms up to 1s cap" $ do
+        initialReconnectDelayMicroseconds @?= 50000
+        maxReconnectDelayMicroseconds @?= 1000000
+        take 7 (iterate nextReconnectDelay initialReconnectDelayMicroseconds)
+          @?= [50000, 100000, 200000, 400000, 800000, 1000000, 1000000]
+        nextReconnectDelay 0 @?= 100000
     ]

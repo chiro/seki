@@ -58,8 +58,7 @@ without river.
 ### Running a subset
 
 Set `SEKI_INTEGRATION_SCENARIOS` to a comma-separated list of manifest names
-to run only those scenarios. They run in suite order, whatever the order of
-the list. An unset or empty value runs every scenario.
+to run only those scenarios. An unset or empty value runs every scenario.
 
 ```console
 SEKI_INTEGRATION_SCENARIOS=m1-tall-three,m2-probe-self-test \
@@ -72,6 +71,27 @@ and the error lists the known names. With the variable set,
 `ci/expected-integration-manifest.txt` for the selected names, and writes
 that expectation to `expected-manifest.txt` beside the manifest. Without the
 variable, the check compares the full expected manifest.
+
+### Parallel/serial tiering and per-scenario timing
+
+`seki-integration` separates selected scenarios into two tiers while preserving
+registration order in `manifest.txt`:
+
+1. **Functional tier (parallel):** all scenarios outside the perf/stress tier
+   run with bounded concurrency (default `min 4 <CPUs>`). Override the worker
+   count with `--jobs N` / `-j N` on `seki-integration` or
+   `SEKI_INTEGRATION_JOBS=N` (with CLI flags taking precedence over the
+   environment variable; set `1` for strictly serial execution).
+2. **Perf/stress tier (serial):** `m3-external-wake`, `m3-ipc-boundary`,
+   `m3-ipc-perf`, `m3-input-perf`, and `m3-scratchpad-perf` run sequentially
+   after the parallel tier finishes, each guarded by
+   `integration/input/guard.py` so no overlapping headless `river` processes
+   compete for CPU.
+
+Each completed scenario prints its elapsed duration (for example,
+`seki-integration: m1-tall-three passed (1.42s)`), and the suite emits a
+slowest-first timing summary with wall-clock and cumulative totals at the end
+of the run.
 
 To capture a manifest during a direct run:
 

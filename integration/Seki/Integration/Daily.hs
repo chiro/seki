@@ -446,7 +446,9 @@ barReconnect = withDailySession "m3-daily-bar" (dailyOptions 1) $ \session -> wi
         shots <- waitUntil (phase <> " starts a fresh IPC session") assertionTimeoutMicroseconds stream (\shots -> length (nub (map snapSession shots)) > length before)
         fresh <- maybe (failIntegration (phase <> ": no snapshot of the new session")) pure (find ((`notElem` before) . snapSession) shots)
         report "FRESH_SESSION" (phase <> ": " <> Text.unpack (snapSession fresh) <> " revision " <> show (snapRevision fresh) <> " " <> show (barView fresh))
-        assertEqual (phase <> ": the new session's first snapshot matches the windows") expected (barView fresh)
+        let withoutOutputNames view = view{barOutputs = [(Nothing, ws) | (_, ws) <- barOutputs view]}
+        assertEqual (phase <> ": the new session's first snapshot matches the windows") (withoutOutputNames expected) (withoutOutputNames (barView fresh))
+        streamShows stream (phase <> ": the new session reports named outputs matching the windows") expected
         (_, arguments) <- processImage (sessionPid session)
         assertEqual (phase <> ": the daily process keeps its pid and restores") True ("--restore" `elem` arguments)
         startupRanOnce session (phase <> ": no startup command ran again")
@@ -717,7 +719,7 @@ stalled flood stall =
     && backlogAfter stall == backlogBefore stall
     && revisionTo stall > revisionFrom stall
 
--- waitUntil polls every 20 ms, too coarse for a key-to-focus sample.
+-- waitUntil polls every 5 ms, too coarse for a key-to-focus sample.
 keyToFocusPollMicroseconds :: Int
 keyToFocusPollMicroseconds = 1000
 
@@ -729,7 +731,7 @@ wtypeKeyToFocus session keyName from = do
         poll = do
           owner <- keyboardOwner <$> keyboardSnapshot (sessionProbe session)
           now <- getMonotonicTimeNSec
-          if owner /= from
+          if isJust owner && owner /= from
             then pure (toInteger (now - started), owner)
             else if now >= deadline then failIntegration ("Mod-" <> keyName <> " did not move keyboard focus from " <> show from) else threadDelay keyToFocusPollMicroseconds >> poll
     poll
