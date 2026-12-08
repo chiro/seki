@@ -5,7 +5,7 @@ module Seki.Integration.Input (inputScenarios, inputWorkerMain) where
 
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (void)
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
 import Seki.Integration.Fixture
@@ -50,7 +50,7 @@ inputNative v1 bar = do
   let config = (policyConfigOf def{inputRules = rules}){policyBindings = [(RiverKeyBinding 64 (River.RiverSeatV1ModifiersFlags 0) (Just 0), Action.spawn "fixture-fixed")], policyLaunch = \_ -> writeIORef pressed True}
   withInputFixture environment config (if bar then "m3-input-waybar" else if v1 then "m3-input-v1" else "m3-input-v2") 1 $ \fixture probe -> do
     updates <- newIORef []
-    observePolicy (mPolicy fixture) (\_ _ snapshot -> modifyIORef' updates (riverRuntimeInput snapshot :))
+    observePolicy (mPolicy fixture) (\_ _ snapshot -> atomicModifyIORef' updates (\seen -> (riverRuntimeInput snapshot : seen, ())))
     inventory <- waitUntil "native input and XKB ready" assertionTimeoutMicroseconds (readRiverInputSnapshot (mSession fixture)) $ \case
       InputAvailable i -> any ready (Map.elems (inputDevices i)) && any (\d -> inputName d == Just "seki-private-second-keyboard" && fmap fst (xkbLayout (xkbCurrent (inputXkb d))) == Just 0) (Map.elems (inputDevices i))
       _ -> False
@@ -62,8 +62,7 @@ inputNative v1 bar = do
     void $ waitUntil "removed devices replaced by fresh generations" assertionTimeoutMicroseconds (readRiverInputSnapshot (mSession fixture)) $ \case
       InputAvailable i -> any (\d -> inputGeneration d >= InputGeneration 3 && ready d) (Map.elems (inputDevices i))
       _ -> False
-    received <- readIORef updates
-    assertEqual "input-only state wakes policy projection" True (length received >= 2)
+    void $ waitUntil "input-only state wakes policy projection" assertionTimeoutMicroseconds (length <$> readIORef updates) (>= 2)
     _ <- waitUntil "fixed US binding fires with Japanese current layout" assertionTimeoutMicroseconds (readIORef pressed) id
     saveCapture fixture "input-layouts"
     if bar then waybarFixture True fixture probe else pure ()
