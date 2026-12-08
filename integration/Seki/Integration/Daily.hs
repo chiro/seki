@@ -4,7 +4,7 @@ module Seki.Integration.Daily (dailyScenarios) where
 
 import Control.Concurrent (forkFinally, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (IOException, bracket, finally, onException, try)
+import Control.Exception (IOException, bracket, displayException, finally, onException, try)
 import Control.Monad (forM, forM_, unless, void, when, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
@@ -609,7 +609,7 @@ xwaylandManagement = withDailySession "m3-daily-xwayland" (dailyOptions 1){optio
   let probe = sessionProbe session
       client = clientEnvironment session
       -- xdotool fails while X focus is still on the root window, before any X client maps.
-      xFocus phase = void (waitUntil phase assertionTimeoutMicroseconds (either (const Nothing) (Just . Text.pack) <$> try @IntegrationFailure (queryX11FocusedWindowName client)) (== Just xtermTitle))
+      xFocus phase = void (waitUntilEvery phase assertionTimeoutMicroseconds 50000 (either (Left . displayException) (Right . Text.pack) <$> try @IntegrationFailure (queryX11FocusedWindowName client)) (== Right xtermTitle))
       xGeometry = do
         found <- runProcessCapture client "xdotool" ["search", "--name", Text.unpack xtermTitle, "getwindowgeometry", "--shell"]
         pure (sort [line | line <- lines (BS8.unpack found), any (`isPrefixOf` line) ["X=", "Y=", "WIDTH=", "HEIGHT="]])
@@ -617,42 +617,43 @@ xwaylandManagement = withDailySession "m3-daily-xwayland" (dailyOptions 1){optio
   let onTerm title others = bar [(output, "term")] (workspace "term" [Occupied, Visible, Focused] "Tall" : others) title []
   native <- openWindow probe Green
   waitFocus session "the native window has keyboard focus" (Just native)
-  bracket (startManagedProcess "xterm" client (proc "xterm" ["-title", Text.unpack xtermTitle, "-fa", "monospace", "-fs", "12", "-e", "cat"])) stopManagedProcess $ \xterm -> do
-    xFocus "the new xterm has X input focus"
-    waitFocus session "the native window loses keyboard focus to the xterm" Nothing
-    picture session output "the xterm tiles as master beside the native window" [Paint Green (Box 401 1 398 598) False]
-    geometry <- waitUntil "the xterm's X window fills the master tile" assertionTimeoutMicroseconds xGeometry (== ["HEIGHT=598", "WIDTH=398", "X=1", "Y=1"])
-    report "XTERM_GEOMETRY" (show geometry)
-    polledShows session "the bar shows the focused xterm's title" (onTerm (Just xtermTitle) [])
-    capture session "daily-xwayland-tiled"
-    modKeys client ["j"]
-    waitFocus session "Mod-j moves keyboard focus to the native window" (Just native)
-    picture session output "the native window takes the focused border" [Paint Green (Box 401 1 398 598) True]
-    click (sessionSocket session) (sessionExtent session) (200, 300)
-    xFocus "a click gives the xterm X input focus"
-    waitFocus session "the click takes keyboard focus from the native window" Nothing
-    picture session output "the clicked xterm takes the focused border" [Paint Green (Box 401 1 398 598) False]
-    modShiftKeys client ["2"]
-    waitFocus session "Mod-Shift-2 leaves the native window focused on term" (Just native)
-    picture session output "term shows only the native window" [Paint Green (Box 1 1 798 598) True]
-    polledShows session "the xterm is on emacs" (onTerm Nothing [workspace "emacs" [Occupied] "Tall"])
-    modKeys client ["2"]
-    xFocus "viewing emacs gives the xterm X input focus"
-    picture session output "emacs shows only the xterm" []
-    capture session "daily-xwayland-moved"
-    modShiftKeys client ["1"]
-    modKeys client ["1"]
-    xFocus "the xterm moved back to term has X input focus"
-    picture session output "the xterm tiles beside the native window again" [Paint Green (Box 401 1 398 598) False]
-    polledShows session "the xterm is back on term" (onTerm (Just xtermTitle) [])
-    capture session "daily-xwayland"
-    modShiftKeys client ["c"]
-    exit <- waitForProcessWithTimeout "Mod-Shift-c closes the xterm" xterm
-    report "XTERM_EXIT" (show exit)
-    waitFocus session "the native window has keyboard focus after the close" (Just native)
-    picture session output "term shows only the native window after the close" [Paint Green (Box 1 1 798 598) True]
-    polledShows session "the bar shows only the native window" (onTerm Nothing [])
-    capture session "daily-xwayland-closed"
+  bracket (startManagedProcess "xterm" client (proc "xterm" ["-title", Text.unpack xtermTitle, "-fa", "monospace", "-fs", "12", "-e", "cat"])) stopManagedProcess $ \xterm ->
+    flip onException (renderManagedProcessLogs xterm >>= announce) $ do
+      waitFocus session "the native window loses keyboard focus to the xterm" Nothing
+      polledShows session "the bar shows the focused xterm's title" (onTerm (Just xtermTitle) [])
+      xFocus "the new xterm has X input focus"
+      picture session output "the xterm tiles as master beside the native window" [Paint Green (Box 401 1 398 598) False]
+      geometry <- waitUntilEvery "the xterm's X window fills the master tile" assertionTimeoutMicroseconds 50000 xGeometry (== ["HEIGHT=598", "WIDTH=398", "X=1", "Y=1"])
+      report "XTERM_GEOMETRY" (show geometry)
+      capture session "daily-xwayland-tiled"
+      modKeys client ["j"]
+      waitFocus session "Mod-j moves keyboard focus to the native window" (Just native)
+      picture session output "the native window takes the focused border" [Paint Green (Box 401 1 398 598) True]
+      click (sessionSocket session) (sessionExtent session) (200, 300)
+      xFocus "a click gives the xterm X input focus"
+      waitFocus session "the click takes keyboard focus from the native window" Nothing
+      picture session output "the clicked xterm takes the focused border" [Paint Green (Box 401 1 398 598) False]
+      modShiftKeys client ["2"]
+      waitFocus session "Mod-Shift-2 leaves the native window focused on term" (Just native)
+      picture session output "term shows only the native window" [Paint Green (Box 1 1 798 598) True]
+      polledShows session "the xterm is on emacs" (onTerm Nothing [workspace "emacs" [Occupied] "Tall"])
+      modKeys client ["2"]
+      xFocus "viewing emacs gives the xterm X input focus"
+      picture session output "emacs shows only the xterm" []
+      capture session "daily-xwayland-moved"
+      modShiftKeys client ["1"]
+      modKeys client ["1"]
+      xFocus "the xterm moved back to term has X input focus"
+      picture session output "the xterm tiles beside the native window again" [Paint Green (Box 401 1 398 598) False]
+      polledShows session "the xterm is back on term" (onTerm (Just xtermTitle) [])
+      capture session "daily-xwayland"
+      modShiftKeys client ["c"]
+      exit <- waitForProcessWithTimeout "Mod-Shift-c closes the xterm" xterm
+      report "XTERM_EXIT" (show exit)
+      waitFocus session "the native window has keyboard focus after the close" (Just native)
+      picture session output "term shows only the native window after the close" [Paint Green (Box 1 1 798 598) True]
+      polledShows session "the bar shows only the native window" (onTerm Nothing [])
+      capture session "daily-xwayland-closed"
 
 data Flood = Flood {floodReplies :: IO Int, floodRevision :: IO Integer, unreadFirst :: Int, unreadBacklog :: IO Int}
 
