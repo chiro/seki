@@ -29,7 +29,7 @@ import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), Riv
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
 import System.Directory
 import System.Environment (lookupEnv, setEnv, unsetEnv)
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode, setFileTimes)
 import System.Posix.IO (OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, dup, dupTo, openFd)
@@ -363,6 +363,60 @@ tests =
           doesFileExist (validatedLog target) >>= assertBool "the new build log stays"
           logsOf "list-bin" @?= sort (map (old "list-bin") [11 .. 20])
           logsOf "resources" @?= sort (map (old "resources") [11 .. 20])
+    , testCase "a build prunes unreachable candidates and their resource records" $
+        fixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
+          let profileCandidate = state </> "candidate-profile"
+              staleWithRecord = state </> "candidate-stale1"
+              staleWithoutRecord = state </> "candidate-stale2"
+              orphanRecord = state </> "resources-candidate-orphan"
+              resourcesLog = state </> "resources1-0.log"
+              sessionLog = state </> "session.log"
+          mapM_ (`writeFile` "") [profileCandidate, candidateResourcesPath profileCandidate, staleWithRecord, candidateResourcesPath staleWithRecord, staleWithoutRecord, orphanRecord, resourcesLog, sessionLog]
+          createSymbolicLink profileCandidate (state </> "profile")
+          session <- newBuildSession (pure ()) context
+          target <- (requestBuild session >> awaitReady session) `finally` closeBuildSession session
+          names <- sort <$> listDirectory state
+          let candidateEntries = filter (\name -> "candidate" `isPrefixOf` name || "resources-candidate" `isPrefixOf` name) names
+              newName = takeFileName (validatedPath target)
+          candidateEntries @?= sort ["candidate-profile", "resources-candidate-profile", newName, "resources-" <> newName]
+          doesFileExist resourcesLog >>= assertBool "resources log stays"
+          doesFileExist sessionLog >>= assertBool "unrelated state file stays"
+    , testCase "candidate pruning keeps the running session image and relative profile targets" $
+        fixture "exit 0" $ \(BuildContext _ _ _ state) directory -> do
+          let stateLink = directory </> "state-link"
+              profileCandidate = state </> "candidate-profile"
+              runningCandidate = state </> "candidate-running"
+              validatedCandidate = state </> "candidate-new"
+              staleCandidate = state </> "candidate-stale"
+              orphanRecord = state </> "resources-candidate-orphan"
+          createSymbolicLink state stateLink
+          mapM_
+            (\p -> writeFile p "" >> writeFile (candidateResourcesPath p) "")
+            [profileCandidate, runningCandidate, validatedCandidate, staleCandidate]
+          writeFile orphanRecord ""
+          createSymbolicLink "candidate-profile" (state </> "profile")
+          pruneCandidates stateLink [runningCandidate, stateLink </> "candidate-new"]
+          names <- sort <$> listDirectory state
+          let candidateEntries = filter (\name -> "candidate" `isPrefixOf` name || "resources-candidate" `isPrefixOf` name) names
+          candidateEntries
+            @?= sort
+              [ "candidate-new"
+              , "candidate-profile"
+              , "candidate-running"
+              , "resources-candidate-new"
+              , "resources-candidate-profile"
+              , "resources-candidate-running"
+              ]
+    , testCase "a failed candidate check removes its unvalidated copy" $
+        fixture "exit 78" $ \context@(BuildContext _ _ _ state) _ -> do
+          session <- newBuildSession (pure ()) context
+          ( do
+              requestBuild session
+              awaitStatus session "failed" 1
+            )
+            `finally` closeBuildSession session
+          names <- listDirectory state
+          filter (\name -> "candidate" `isPrefixOf` name || "resources-candidate" `isPrefixOf` name) names @?= []
     , testCase "compile success and invalid checker never become ready" $
         fixture "exit 78" $ \context _ -> do
           session <- newBuildSession (pure ()) context

@@ -29,11 +29,12 @@ module Seki.Run.ConfigBuild (
   startupBuildArguments,
   candidateResourcesPath,
   readCandidateResources,
+  pruneCandidates,
 ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, catch, finally, onException, try)
-import Control.Monad (unless, when)
+import Control.Monad (unless, void, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as B8
 import Data.Char (isDigit)
@@ -48,9 +49,9 @@ import GHC.Foreign qualified as Foreign
 import GHC.IO.Encoding (getFileSystemEncoding)
 import GHC.IO.Handle (hDuplicate)
 import System.Directory hiding (isSymbolicLink)
-import System.Environment (getEnvironment, lookupEnv)
+import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
+import System.FilePath (dropTrailingPathSeparator, isAbsolute, normalise, takeDirectory, takeFileName, (</>))
 import System.IO
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError)
 import System.Posix.Files
@@ -244,11 +245,16 @@ buildWithLog (Resolution resources warning) config state reportLog = bracket (op
       removeFile binLog
       (candidate, handle) <- openBinaryTempFile state "candidate"
       hClose handle
-      copyFile resolved candidate
-      setFileMode candidate 0o500
-      runLogged logPath logHandle (Just (10, 1048576)) (proc candidate ["--check"])
-      hFlush logHandle
-      pathBytes (renderResources resources) >>= writeAtomic (candidateResourcesPath candidate)
+      ( do
+          copyFile resolved candidate
+          setFileMode candidate 0o500
+          runLogged logPath logHandle (Just (10, 1048576)) (proc candidate ["--check"])
+          hFlush logHandle
+          pathBytes (renderResources resources) >>= writeAtomic (candidateResourcesPath candidate)
+        )
+        `onException` (void (try @IOException (removeFile candidate)) >> void (try @IOException (removeFile (candidateResourcesPath candidate))))
+      running <- either (\(_ :: IOException) -> Nothing) Just <$> try getExecutablePath
+      pruneCandidates state (candidate : maybeToList running)
       pure (ValidatedTarget candidate logPath (state </> "profile") resources)
     )
     `catch` \(e :: IOException) -> do
@@ -271,6 +277,39 @@ pruneLogs state = do
     let logs = [state </> name | name <- names, kind `List.isPrefixOf` name, ".log" `List.isSuffixOf` name]
     dated <- mapM (\path -> (,path) <$> getModificationTime path) logs
     mapM_ (try @IOException . removeFile . snd) (drop 10 (List.sortOn (Down . fst) dated))
+
+{- | Remove candidate copies and their resource records from the state
+directory, keeping only the target of @profile@ and the candidates named in
+@keep@ (each with its @resources-<candidate>@ record).
+-}
+pruneCandidates :: FilePath -> [FilePath] -> IO ()
+pruneCandidates state keep = do
+  profileTarget <-
+    either (\(_ :: IOException) -> Nothing) (Just . (state </>))
+      <$> try (readSymbolicLink (state </> "profile"))
+  let normDir = dropTrailingPathSeparator . normalise
+      stateDir = normDir state
+  canonStateDir <- either (\(_ :: IOException) -> stateDir) normDir <$> try (canonicalizePath state)
+  let stateDirs = [stateDir, canonStateDir]
+      keepName path =
+        let normalized = normalise path
+         in [takeFileName normalized | normDir (takeDirectory normalized) `elem` stateDirs]
+  kept <-
+    concat
+      <$> mapM
+        ( \path -> do
+            canon <- either (\(_ :: IOException) -> []) keepName <$> try (canonicalizePath path)
+            pure (keepName path <> canon)
+        )
+        (maybeToList profileTarget <> keep)
+  names <- listDirectory state
+  mapM_ (removeUnused kept) names
+ where
+  isCandidateName = List.isPrefixOf "candidate"
+  removeUnused kept name = case List.stripPrefix "resources-" name of
+    Just candidate | isCandidateName candidate && candidate `notElem` kept -> void (try @IOException (removeFile (state </> name)))
+    _ | isCandidateName name && name `notElem` kept -> void (try @IOException (removeFile (state </> name)))
+    _ -> pure ()
 
 runLogged :: FilePath -> Handle -> Maybe (Integer, Integer) -> CreateProcess -> IO ()
 runLogged path handle bound command = do
