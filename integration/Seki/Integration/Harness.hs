@@ -905,9 +905,10 @@ runXwaylandAssertions fixture =
         appId -> failIntegration ("unexpected Xterm river app ID: " <> show appId)
       announce ("xwayland: managed app ID " <> show (riverWindowAppId xtermWindow))
       focusedName <-
-        waitUntil
+        waitUntilEvery
           "Xwayland input focus"
           assertionTimeoutMicroseconds
+          50000
           (queryX11FocusedWindowName clientEnvironment)
           (== "seki-integration-xterm")
       assertEqual "focused Xwayland window title" "seki-integration-xterm" focusedName
