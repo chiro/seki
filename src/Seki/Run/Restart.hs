@@ -175,7 +175,7 @@ writeRestoreFile dir saved = try $ do
   now <- getMonotonicTimeNSec
   let path = dir </> ("restore-" <> show pid <> "-" <> show now <> ".state")
       temporary = path <> ".tmp"
-  bracket (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o600, trunc = True, exclusive = True}) closeFd (\fd -> writeAll fd (encodeUtf8 (Text.pack (encodeRestoreState saved))))
+  bracket (openFd temporary WriteOnly defaultFileFlags{creat = Just 0o600, trunc = True, exclusive = True, cloexec = True}) closeFd (\fd -> writeAll fd (encodeUtf8 (Text.pack (encodeRestoreState saved))))
     `onException` try @IOException (removeFile temporary)
   renameFile temporary path
   pure path
