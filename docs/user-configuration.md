@@ -28,8 +28,10 @@ process groups are killed after completion or refusal. Output goes directly to
 private log files; failure diagnostics read at most the last 8 KiB. Logs are
 kept in `$XDG_STATE_HOME/seki` (default `~/.local/state/seki`). Each build keeps
 the ten newest build logs there, and the ten newest logs of failed `list-bin`
-and launcher `--resources` lookups. Unused checked copies are retained; remove
-them only when no session or profile references them.
+and launcher `--resources` lookups. Each validated build prunes old candidate
+copies and their `resources-<candidate>` records, keeping only the target of
+`profile`, the running session's executable, and the newly validated candidate
+(each with its `resources-<candidate>` record).
 
 Run `seki` to start a session. The launcher does not build. When the stable
 `profile` symlink in the state directory exists, the launcher execs that link
