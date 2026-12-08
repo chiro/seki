@@ -22,6 +22,7 @@ module Seki.Run.Input (
   SettingResult (..),
   GenericRequest (..),
   planInput,
+  readyXkbDependents,
   acknowledgeLibinput,
   finishFacetDiscovery,
 ) where
@@ -294,25 +295,26 @@ openInputSession rules wayland failed = do
                       )
                       >> apply
                   sendXkb device = case (inputLifecycle device, xkbLifecycle (inputXkb device), xkbObject (inputXkb device)) of
-                    (Ready, FacetReady, Just object) -> mapM_ (sendOne object) (Map.toList (inputResults device))
+                    (Ready, FacetReady, Just object) -> do
+                      case Map.lookup KeymapKey (inputResults device) of
+                        Just desired
+                          | settingOutcome desired == SettingPending
+                          , Keymap path <- settingDesired desired -> do
+                              count <- readIORef keymapOutstanding
+                              when (count < 32) $ do
+                                startKeymapLoad keymaps (readIORef notify >>= id) (inputGeneration device, object, desired) path
+                                modifyIORef' keymapOutstanding (+ 1)
+                                setKeymapOutcome (inputGeneration device, object, desired) SettingInFlight
+                        _ -> pure ()
+                      mapM_ (sendDependent object) (readyXkbDependents device)
                     _ -> pure ()
                    where
-                    sendOne object (KeymapKey, desired)
-                      | settingOutcome desired == SettingPending
-                      , Keymap path <- settingDesired desired = do
-                          count <- readIORef keymapOutstanding
-                          when (count < 32) $ do
-                            startKeymapLoad keymaps (readIORef notify >>= id) (inputGeneration device, object, desired) path
-                            modifyIORef' keymapOutstanding (+ 1)
-                            setKeymapOutcome (inputGeneration device, object, desired) SettingInFlight
-                    sendOne object (key, desired)
-                      | maybe True ((== SettingSent) . settingOutcome) (Map.lookup KeymapKey (inputResults device))
-                      , settingOutcome desired == SettingPending
-                      , Just request <- xkbRequest (settingDesired desired) =
-                          submitRequest connection X.riverXkbKeyboardV1Interface object request >>= \case
-                            Left e -> failed e
-                            Right () -> modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputResults = Map.adjust (\r -> r{settingOutcome = SettingSent}) key (inputResults d)}) (inputGeneration device) (inputDevices i)})
-                    sendOne _ _ = pure ()
+                    sendDependent object (key, desired) = case xkbRequest (settingDesired desired) of
+                      Nothing -> pure ()
+                      Just request ->
+                        submitRequest connection X.riverXkbKeyboardV1Interface object request >>= \case
+                          Left e -> failed e
+                          Right () -> modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputResults = Map.adjust (\r -> r{settingOutcome = SettingSent}) key (inputResults d)}) (inputGeneration device) (inputDevices i)})
                   send command = do
                     let (generation, key, request) = case command of
                           GenericRepeat gen rate delay -> (gen, RepeatInfoKey, Input.encodeRiverInputDeviceV1SetRepeatInfo rate delay)
@@ -659,3 +661,14 @@ bindXkb wayland globals state enabled managerRef retireKeymaps apply failed = ca
 
 retireXkb :: Connection -> (ConnectionError -> IO ()) -> XkbFacet -> IO ()
 retireXkb connection failed facet = mapM_ (\object -> submitRequest connection X.riverXkbKeyboardV1Interface object X.encodeRiverXkbKeyboardV1Destroy >>= either failed pure) (xkbObject facet)
+
+readyXkbDependents :: InputDevice -> [(SettingKey, SettingResult)]
+readyXkbDependents device = case (inputLifecycle device, xkbLifecycle (inputXkb device), xkbObject (inputXkb device)) of
+  (Ready, FacetReady, Just _)
+    | maybe True ((== SettingSent) . settingOutcome) (Map.lookup KeymapKey (inputResults device)) ->
+        [ (key, desired)
+        | (key, desired) <- Map.toList (inputResults device)
+        , settingOutcome desired == SettingPending
+        , Just _ <- [xkbRequest (settingDesired desired)]
+        ]
+  _ -> []
