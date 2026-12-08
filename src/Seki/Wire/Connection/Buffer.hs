@@ -14,6 +14,7 @@ module Seki.Wire.Connection.Buffer (
   markReceiveEof,
   pollFrame,
   decodePendingArguments,
+  decodePendingArgumentsWithFds,
   discardPendingArguments,
   bufferedByteCount,
   closeReceiveBuffer,
@@ -80,7 +81,7 @@ data FramePoll
 data ArgumentPoll value
   = ArgumentsReady value
   | AwaitingArgumentFds Int
-  deriving (Eq, Show)
+  deriving (Eq, Functor, Show)
 
 data BufferPhase
   = Receiving
@@ -204,37 +205,54 @@ Missing descriptors wait while receiving and become fatal at EOF. Successful
 decoding consumes exactly the descriptors used by the decoder.
 -}
 decodePendingArguments :: ReceiveBuffer -> ArgumentDecoder OwnedFd value -> IO (Either ReceiveBufferError (ArgumentPoll value))
-decodePendingArguments buffer = consumePendingArguments buffer (const (pure ()))
+decodePendingArguments buffer decoder =
+  fmap (fmap fst) <$> decodePendingArgumentsWithFds buffer decoder
+
+{- | Like 'decodePendingArguments', also returning the descriptors consumed by
+the decoder so callers can close them if the event is later dropped or fails.
+-}
+decodePendingArgumentsWithFds ::
+  ReceiveBuffer ->
+  ArgumentDecoder OwnedFd value ->
+  IO (Either ReceiveBufferError (ArgumentPoll (value, [OwnedFd])))
+decodePendingArgumentsWithFds buffer =
+  consumePendingArguments buffer (\value consumedFds -> pure (value, consumedFds))
 
 -- | Like 'decodePendingArguments', but close the descriptors the decoder consumed.
 discardPendingArguments :: ReceiveBuffer -> ArgumentDecoder OwnedFd value -> IO (Either ReceiveBufferError (ArgumentPoll value))
-discardPendingArguments buffer = consumePendingArguments buffer closeDescriptors
+discardPendingArguments buffer =
+  consumePendingArguments buffer (\value consumedFds -> closeDescriptors consumedFds >> pure value)
 
 consumePendingArguments ::
   ReceiveBuffer ->
-  ([OwnedFd] -> IO ()) ->
+  (value -> [OwnedFd] -> IO result) ->
   ArgumentDecoder OwnedFd value ->
-  IO (Either ReceiveBufferError (ArgumentPoll value))
-consumePendingArguments (ReceiveBuffer _ stateVariable) consumed decoder =
+  IO (Either ReceiveBufferError (ArgumentPoll result))
+consumePendingArguments (ReceiveBuffer _ stateVariable) finish decoder =
   modifyMVar stateVariable $ \state ->
     case bufferPhase state of
       BufferFailed errorValue -> pure (state, Left errorValue)
       BufferClosed -> pure (state, Left ReceiveBufferClosed)
-      _ -> decodePending state consumed decoder
+      _ -> decodePending state finish decoder
 
-decodePending :: BufferState -> ([OwnedFd] -> IO ()) -> ArgumentDecoder OwnedFd value -> IO (BufferState, Either ReceiveBufferError (ArgumentPoll value))
-decodePending state consumed decoder = case pendingFrame state of
+decodePending ::
+  BufferState ->
+  (value -> [OwnedFd] -> IO result) ->
+  ArgumentDecoder OwnedFd value ->
+  IO (BufferState, Either ReceiveBufferError (ArgumentPoll result))
+decodePending state finish decoder = case pendingFrame state of
   Nothing -> pure (state, Left NoPendingFrame)
   Just frame ->
     case runCompleteArgumentDecoder decoder (rawFramePayload frame) (bufferFds state) of
       Done value _ remainingDescriptors -> do
-        consumed (take (length (bufferFds state) - length remainingDescriptors) (bufferFds state))
+        let consumedFds = take (length (bufferFds state) - length remainingDescriptors) (bufferFds state)
+        result <- finish value consumedFds
         pure
           ( state
               { bufferFds = remainingDescriptors
               , pendingFrame = Nothing
               }
-          , Right (ArgumentsReady value)
+          , Right (ArgumentsReady result)
           )
       NeedBytes count -> failState state (PendingArgumentsNeedBytes count)
       NeedFds count -> case bufferPhase state of

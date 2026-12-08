@@ -2,7 +2,7 @@
 
 module Seki.Wire.Transport.DriverTest (tests) where
 
-import Control.Exception (IOException, throwIO, try)
+import Control.Exception (IOException, MaskingState (..), getMaskingState, mask, throwIO, try)
 import Data.ByteString qualified as ByteString
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Seki.Wire.Transport.Driver (
@@ -11,6 +11,7 @@ import Seki.Wire.Transport.Driver (
   SendDriverError (..),
   driveReceive,
   driveSend,
+  driveSendMasked,
  )
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertEqual, testCase)
@@ -28,6 +29,7 @@ tests =
     , testCase "rejects impossible syscall progress" testInvalidProgress
     , testCase "retries interrupted and blocked receives" testReceiveRetries
     , testCase "repeated failures dispose each descriptor exactly once" testRepeatedFailureCleanup
+    , testCase "restores caller masking state in driveSend and driveSendMasked" testSendMaskingState
     ]
 
 testPartialWrite :: IO ()
@@ -132,6 +134,29 @@ testRepeatedFailureCleanup = do
       [1 .. 100 :: Int]
   assertEqual "all failed" (replicate 100 (Left (SendDriverFailed ()))) results
   assertEqual "one disposal per descriptor" (map pure [1 .. 100]) =<< readIORef disposals
+
+testSendMaskingState :: IO ()
+testSendMaskingState = do
+  attemptStates <- newIORef ([] :: [MaskingState])
+  waitStates <- newIORef ([] :: [MaskingState])
+  disposeStates <- newIORef ([] :: [MaskingState])
+  outcomes <- newIORef ([SendWouldBlock, SendProgress 1] :: [SendAttempt String])
+  result <-
+    mask $ \restore ->
+      driveSendMasked
+        restore
+        (ByteString.singleton 1)
+        ([42] :: [Int])
+        ( \_ _ -> do
+            getMaskingState >>= \st -> modifyIORef' attemptStates (<> [st])
+            nextOutcome outcomes
+        )
+        (getMaskingState >>= \st -> modifyIORef' waitStates (<> [st]))
+        (\_ -> getMaskingState >>= \st -> modifyIORef' disposeStates (<> [st]))
+  assertEqual "result" (Right ()) result
+  assertEqual "attempt runs unmasked" [Unmasked, Unmasked] =<< readIORef attemptStates
+  assertEqual "wait runs unmasked" [Unmasked] =<< readIORef waitStates
+  assertEqual "dispose runs masked" [MaskedInterruptible] =<< readIORef disposeStates
 
 scriptedSend ::
   IORef [(Int, [descriptor])] ->

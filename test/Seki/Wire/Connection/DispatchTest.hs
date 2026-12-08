@@ -1,20 +1,24 @@
 {-# LANGUAGE EmptyDataDecls #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeApplications #-}
 
 module Seki.Wire.Connection.DispatchTest (tests) where
 
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Concurrent (ThreadId, forkIO, killThread)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (ErrorCall (..), IOException, MaskingState (..), SomeException, bracket, getMaskingState, onException, throwIO, try)
 import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
+import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (isNothing)
 import Data.Word (Word32)
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, defaultProtocol, socketPair, withFdSocket)
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.Wayland qualified as Wayland
-import Seki.Wire.Arguments (ArgumentEncoder, getFd, putNewId, putObject, putString, putUint, runArgumentEncoder)
+import Seki.Wire.Arguments (ArgumentEncoder, getFd, putArray, putNewId, putObject, putString, putUint, runArgumentEncoder)
 import Seki.Wire.Binding (EventDecoder (..), Interface (..), RequestEncoder (..))
 import Seki.Wire.Codec (encodeFrame)
 import Seki.Wire.Connection (
@@ -54,8 +58,9 @@ import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..), mkObjectId, object
 import System.Posix.IO (closeFd, createPipe, dup)
 import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Posix.Types (Fd (..))
+import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
+import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 
 data DescriptorTarget
 
@@ -82,6 +87,14 @@ tests =
     , testCase "rejects a partial frame before a reset as at EOF" testResetAfterPartialFrame
     , testCase "drains delivered events after a send to a closed peer" testSendAfterPeerClose
     , testCase "completes a mock registry synchronization" testRegistrySync
+    , testCase "runs creation callbacks, event handlers, and forked threads unmasked" testHandlerMaskingState
+    , testCase "allows requests and close while awaiting missing event descriptors" testCloseUnblocksAwaitingArgumentFds
+    , testCase "allows requests and close while awaiting descriptors for a retired object" testCloseUnblocksRetiredAwaitingArgumentFds
+    , testCase "drops an event whose sender is retired while awaiting descriptors" testConcurrentDestructorWhileAwaitingArgumentFds
+    , testCase "maps close during receiveNextFrame to ConnectionClosed" testCloseUnblocksReceiveNextFrame
+    , testCase "drains incoming events while a concurrent request is blocked on a full send buffer" testDispatchProgressesWhileSendBlocked
+    , testCase "closeConnection unblocks a request stalled on a full send buffer" testCloseUnblocksBlockedSend
+    , testCase "marks connection failure before closing resources when a handler throws" testHandlerExceptionMarksFailedBeforeClose
     ]
 
 testCallbackDispatch :: Assertion
@@ -583,6 +596,256 @@ testRegistrySync =
       ]
       =<< readIORef globals
     assertEqual "sync barrier" (Wayland.WlCallbackDone 73) =<< takeMVar syncDone
+
+testHandlerMaskingState :: Assertion
+testHandlerMaskingState =
+  withConnectionPair $ \connection display peer -> do
+    createdMask <- newEmptyMVar
+    handlerMask <- newEmptyMVar
+    forkedMask <- newEmptyMVar
+    let windowRoute = eventRoute River.decodeRiverWindowV1Event (\_ _ -> pure ())
+        selectRoutes event = case event of
+          River.RiverWindowManagerV1Window newWindow ->
+            [ serverObjectRoute
+                newWindow
+                River.riverWindowV1Interface
+                windowRoute
+                (\_ -> getMaskingState >>= putMVar createdMask)
+            ]
+          _ -> []
+        managerRoute =
+          eventRouteWithServerObjects
+            River.decodeRiverWindowManagerV1Event
+            selectRoutes
+            ( \_ _ -> do
+                getMaskingState >>= putMVar handlerMask
+                void (forkIO (getMaskingState >>= putMVar forkedMask))
+            )
+    manager <-
+      expectRight
+        =<< submitNewObjectRequestWithRoute
+          connection
+          Wayland.wlDisplayInterface
+          display
+          River.riverWindowManagerV1Interface
+          4
+          (RequestEncoder "create_manager" (Opcode 1) 1 False . putNewId . objectId)
+          managerRoute
+    drainClientFrame peer 12
+    serverId <- requireObjectId 0xff000010
+    sendEvent peer (objectId manager) (Opcode 6) (putNewId serverId) []
+    expectDispatched =<< dispatchNextEvent connection
+    assertEqual "creation callback masking state" Unmasked =<< takeMVar createdMask
+    assertEqual "event handler masking state" Unmasked =<< takeMVar handlerMask
+    assertEqual "forked thread masking state" Unmasked =<< takeMVar forkedMask
+
+testCloseUnblocksAwaitingArgumentFds :: Assertion
+testCloseUnblocksAwaitingArgumentFds =
+  withConnectionPair $ \connection display peer -> do
+    target <- createDescriptorTarget connection display peer (\_ _ -> pure ())
+    -- Send the frame bytes without its declared descriptor so dispatch stalls in AwaitingArgumentFds.
+    sendEvent peer (objectId target) (Opcode 0) (pure ()) []
+    dispatchDone <- newEmptyMVar
+    void (forkIO (try @SomeException (dispatchNextEvent connection) >>= putMVar dispatchDone))
+    stalled <- timeout 50000 (takeMVar dispatchDone)
+    assertBool "dispatch stalls waiting for missing descriptor" (isNothing stalled)
+    submitted <-
+      timeout
+        2000000
+        ( submitRequest
+            connection
+            Wayland.wlDisplayInterface
+            display
+            (RequestEncoder "concurrent" (Opcode 0) 1 False (pure ()))
+        )
+    assertEqual "concurrent request succeeds while awaiting FDs" (Just (Right ())) submitted
+    closed <- timeout 2000000 (closeConnection connection)
+    assertEqual "closeConnection completes without deadlock" (Just ()) closed
+    result <- timeout 2000000 (takeMVar dispatchDone)
+    case result of
+      Nothing -> assertFailure "dispatchNextEvent did not wake up after closeConnection"
+      Just (Left exception) -> assertFailure ("unexpected uncaught exception: " <> show exception)
+      Just (Right dispatchResult) -> assertEqual "dispatch returns ConnectionClosed" (Left ConnectionClosed) dispatchResult
+
+testCloseUnblocksRetiredAwaitingArgumentFds :: Assertion
+testCloseUnblocksRetiredAwaitingArgumentFds =
+  withConnectionPair $ \connection display peer -> do
+    target <- createDescriptorTarget connection display peer (\_ _ -> pure ())
+    destroyDescriptorTarget connection target peer
+    sendEvent peer (objectId target) (Opcode 0) (pure ()) []
+    dispatchDone <- newEmptyMVar
+    void (forkIO (try @SomeException (dispatchNextEvent connection) >>= putMVar dispatchDone))
+    stalled <- timeout 50000 (takeMVar dispatchDone)
+    assertBool "retired dispatch stalls waiting for missing descriptor" (isNothing stalled)
+    submitted <-
+      timeout
+        2000000
+        ( submitRequest
+            connection
+            Wayland.wlDisplayInterface
+            display
+            (RequestEncoder "concurrent" (Opcode 0) 1 False (pure ()))
+        )
+    assertEqual "concurrent request succeeds while discarding FDs" (Just (Right ())) submitted
+    closed <- timeout 2000000 (closeConnection connection)
+    assertEqual "closeConnection completes without deadlock" (Just ()) closed
+    result <- timeout 2000000 (takeMVar dispatchDone)
+    case result of
+      Nothing -> assertFailure "retired dispatchNextEvent did not wake up after closeConnection"
+      Just (Left exception) -> assertFailure ("unexpected uncaught exception: " <> show exception)
+      Just (Right dispatchResult) -> assertEqual "retired dispatch returns ConnectionClosed" (Left ConnectionClosed) dispatchResult
+
+testConcurrentDestructorWhileAwaitingArgumentFds :: Assertion
+testConcurrentDestructorWhileAwaitingArgumentFds =
+  withConnectionPair $ \connection display peer -> do
+    targetHandled <- newIORef False
+    target <- createDescriptorTarget connection display peer (\_ _ -> writeIORef targetHandled True)
+    callback <- createCallback connection display peer
+    assertEqual
+      "register callback"
+      (Right ())
+      =<< registerEventRoute connection Wayland.wlCallbackInterface callback (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> pure ()))
+    sendEvent peer (objectId target) (Opcode 0) (pure ()) []
+    dispatchDone <- newEmptyMVar
+    void (forkIO (dispatchNextEvent connection >>= putMVar dispatchDone))
+    stalled <- timeout 50000 (takeMVar dispatchDone)
+    assertBool "dispatch stalls waiting for missing descriptor" (isNothing stalled)
+    destroyDescriptorTarget connection target peer
+    (readDescriptor, writeDescriptor) <- createPipe
+    outgoing <- dup readDescriptor >>= adoptFd
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 11) [outgoing]
+    result <- timeout 2000000 (takeMVar dispatchDone)
+    assertEqual
+      "in-flight event for concurrently retired object is dropped"
+      (Just (Right (EventDispatched (DispatchedEvent (objectId callback) "wl_callback" "done" (Opcode 0)))))
+      result
+    assertEqual "retired handler not invoked" False =<< readIORef targetHandled
+    closeFd readDescriptor
+    written <- try @IOException (fdWrite writeDescriptor (ByteString.singleton 0x5a))
+    closeFd writeDescriptor
+    assertBool "descriptor from concurrently retired event closed" (isLeft written)
+
+testCloseUnblocksReceiveNextFrame :: Assertion
+testCloseUnblocksReceiveNextFrame =
+  withConnectionPair $ \connection _ _ -> do
+    dispatchDone <- newEmptyMVar
+    void (forkIO (try @SomeException (dispatchNextEvent connection) >>= putMVar dispatchDone))
+    stalled <- timeout 50000 (takeMVar dispatchDone)
+    assertBool "dispatch stalls waiting for frame bytes" (isNothing stalled)
+    closed <- timeout 2000000 (closeConnection connection)
+    assertEqual "closeConnection completes" (Just ()) closed
+    result <- timeout 2000000 (takeMVar dispatchDone)
+    case result of
+      Nothing -> assertFailure "dispatchNextEvent did not wake up after closeConnection"
+      Just (Left exception) -> assertFailure ("unexpected uncaught exception: " <> show exception)
+      Just (Right dispatchResult) -> assertEqual "dispatch returns ConnectionClosed" (Left ConnectionClosed) dispatchResult
+
+testDispatchProgressesWhileSendBlocked :: Assertion
+testDispatchProgressesWhileSendBlocked =
+  withConnectionPair $ \connection display peer -> do
+    callback <- createCallback connection display peer
+    handled <- newEmptyMVar
+    assertEqual
+      "register callback"
+      (Right ())
+      =<< registerEventRoute
+        connection
+        Wayland.wlCallbackInterface
+        callback
+        (eventRoute Wayland.decodeWlCallbackEvent (\_ event -> putMVar handled event))
+    (senderTid, sendDone) <- startBlockedSend connection display
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 77) []
+    dispatched <- timeout 2000000 (dispatchNextEvent connection)
+    assertEqual
+      "incoming event dispatches while send is blocked"
+      (Just (Right (EventDispatched (DispatchedEvent (objectId callback) "wl_callback" "done" (Opcode 0)))))
+      dispatched
+    assertEqual "callback payload" (Wayland.WlCallbackDone 77) =<< takeMVar handled
+    drainTid <- forkIO (drainAll peer)
+    sendResult <- timeout 2000000 (takeMVar sendDone)
+    killThread drainTid
+    killThread senderTid
+    assertEqual "blocked send completes once peer drains" (Just (Right ())) sendResult
+
+testCloseUnblocksBlockedSend :: Assertion
+testCloseUnblocksBlockedSend =
+  withConnectionPair $ \connection display _ -> do
+    (senderTid, sendDone) <- startBlockedSend connection display
+    closed <- timeout 2000000 (closeConnection connection)
+    assertEqual "closeConnection completes without deadlocking on blocked send" (Just ()) closed
+    sendResult <- timeout 2000000 (takeMVar sendDone)
+    killThread senderTid
+    assertEqual "blocked send returns ConnectionClosed" (Just (Left ConnectionClosed)) sendResult
+
+testHandlerExceptionMarksFailedBeforeClose :: Assertion
+testHandlerExceptionMarksFailedBeforeClose = do
+  withConnectionPair $ \connection display peer -> do
+    callback <- createCallback connection display peer
+    assertEqual
+      "register callback"
+      (Right ())
+      =<< registerEventRoute
+        connection
+        Wayland.wlCallbackInterface
+        callback
+        (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> throwIO (ErrorCall "handler boom")))
+    observedAfterPeerEof <- newEmptyMVar
+    void . forkIO $ do
+      waitForPeerEof peer
+      res <-
+        submitRequest
+          connection
+          Wayland.wlDisplayInterface
+          display
+          (RequestEncoder "probe" (Opcode 0) 1 False (pure ()))
+      putMVar observedAfterPeerEof res
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 1) []
+    thrown <- try @ErrorCall (dispatchNextEvent connection)
+    assertBool "non-IOException handler error is rethrown" (isLeft thrown)
+    probeResult <- timeout 2000000 (takeMVar observedAfterPeerEof)
+    case probeResult of
+      Just (Left (ConnectionUnexpectedError _)) -> pure ()
+      other -> assertFailure ("expected ConnectionUnexpectedError immediately after peer EOF, got: " <> show other)
+  withConnectionPair $ \connection display peer -> do
+    callback <- createCallback connection display peer
+    assertEqual
+      "register callback"
+      (Right ())
+      =<< registerEventRoute
+        connection
+        Wayland.wlCallbackInterface
+        callback
+        (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> throwIO (userError "handler io boom")))
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 2) []
+    dispatchResult <- dispatchNextEvent connection
+    case dispatchResult of
+      Left (ConnectionUnexpectedError _) -> pure ()
+      other -> assertFailure ("expected ConnectionUnexpectedError for IOException in handler, got: " <> show other)
+
+startBlockedSend :: Connection -> Object Wayland.WlDisplay -> IO (ThreadId, MVar (Either ConnectionError ()))
+startBlockedSend connection display = loop
+ where
+  chunk = ByteString.replicate 32768 0x42
+  request = RequestEncoder "bulk" (Opcode 9) 1 False (putArray chunk)
+  loop = do
+    done <- newEmptyMVar
+    tid <- forkIO (submitRequest connection Wayland.wlDisplayInterface display request >>= putMVar done)
+    timeout 50000 (takeMVar done) >>= \case
+      Just (Right ()) -> loop
+      Just failure -> putMVar done failure >> pure (tid, done)
+      Nothing -> pure (tid, done)
+
+drainAll :: Transport -> IO ()
+drainAll peer =
+  receiveChunk peer 65536 >>= \case
+    Right (Just _) -> drainAll peer
+    _ -> pure ()
+
+waitForPeerEof :: Transport -> IO ()
+waitForPeerEof peer =
+  receiveChunk peer 65536 >>= \case
+    Right (Just _) -> waitForPeerEof peer
+    _ -> pure ()
 
 createCallback :: Connection -> Object Wayland.WlDisplay -> Transport -> IO (Object Wayland.WlCallback)
 createCallback connection display peer = do
