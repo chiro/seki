@@ -5,10 +5,10 @@
 {- | Serialized request submission and typed event dispatch for one Wayland
 connection.
 
-Object-table changes become visible only after their request has been sent or
-their event has decoded completely. Transport and protocol failures are
-terminal because the peer and client may otherwise disagree about stream or
-object state.
+Outgoing requests are serialized by a dedicated send lock without holding the
+connection state lock across blocking socket I\/O. Transport and protocol
+failures are terminal because the peer and client may otherwise disagree about
+stream or object state.
 -}
 module Seki.Wire.Connection (
   Connection,
@@ -34,7 +34,7 @@ module Seki.Wire.Connection (
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar, withMVar)
-import Control.Exception (IOException, SomeException, displayException, fromException, mask, mask_, throwIO, try)
+import Control.Exception (IOException, SomeException, displayException, fromException, mask, mask_, onException, throwIO, try)
 import Control.Monad (foldM, void)
 import Data.Bifunctor (first)
 import Data.List (sortOn)
@@ -52,7 +52,7 @@ import Seki.Wire.Connection.Buffer (
   ReceiveBufferError,
   appendReceivedChunk,
   closeReceiveBuffer,
-  decodePendingArguments,
+  decodePendingArgumentsWithFds,
   defaultBufferLimits,
   discardPendingArguments,
   markReceiveEof,
@@ -95,7 +95,7 @@ import Seki.Wire.Connection.Request (
   prepareNewObjectRequest,
   prepareRequest,
  )
-import Seki.Wire.Transport (OwnedFd, Transport, TransportError (..), closeTransport, receiveChunk, sendMessage)
+import Seki.Wire.Transport (OwnedFd, ReceivedChunk (..), Transport, TransportError (..), closeOwnedFd, closeTransport, receiveChunkMasked, sendMessage)
 import Seki.Wire.Types (ObjectId, Opcode, RawFrame (..), objectIdValue)
 
 data Connection = Connection
@@ -103,6 +103,7 @@ data Connection = Connection
   , connectionState :: MVar ConnectionState
   , connectionReceiveBuffer :: ReceiveBuffer
   , connectionReceiveLock :: MVar ()
+  , connectionSendLock :: MVar ()
   }
 
 data ConnectionData = ConnectionData
@@ -259,7 +260,8 @@ newConnection transport limit displayInterface =
       state <- newMVar (ConnectionOpen (ConnectionData table Map.empty))
       receiveBuffer <- newReceiveBuffer defaultBufferLimits
       receiveLock <- newMVar ()
-      pure (Right (Connection transport state receiveBuffer receiveLock, display))
+      sendLock <- newMVar ()
+      pure (Right (Connection transport state receiveBuffer receiveLock sendLock, display))
 
 -- | Close the transport and receive buffer, rejecting future operations.
 closeConnection :: Connection -> IO ()
@@ -357,8 +359,8 @@ dispatchNextEvent connection =
       ConnectionOpen _ -> dispatchNextFrame
  where
   dispatchNextFrame =
-    receiveNextFrame connection >>= \case
-      Left errorValue -> failConnection connection errorValue
+    receiveNextFrameGuarded connection >>= \case
+      Left errorValue -> pure (Left errorValue)
       Right Nothing -> finishConnection connection
       Right (Just frame) -> dispatchFrame connection frame >>= maybe dispatchNextFrame pure
 
@@ -452,211 +454,277 @@ submitPrepared ::
   (ObjectTable -> Either RequestPreparationError (ObjectTable, PreparedRequest OwnedFd, [RegisteredEventRoute], value)) ->
   IO (Either ConnectionError value)
 submitPrepared connection prepare =
-  mask $ \restore -> do
-    outcome <-
-      modifyMVar (connectionState connection) $ \case
-        ConnectionClosedState -> pure (ConnectionClosedState, SubmissionReturned (Left ConnectionClosed))
-        ConnectionFinished -> pure (ConnectionFinished, SubmissionReturned (Left ConnectionClosed))
-        failed@(ConnectionFailed errorValue) -> pure (failed, SubmissionReturned (Left errorValue))
-        open@(ConnectionOpen connectionData) -> case prepare (connectionObjects connectionData) of
-          Left errorValue ->
-            pure (open, SubmissionReturned (Left (ConnectionRequestError errorValue)))
-          Right (nextTable, prepared, newRoutes, value) -> do
-            attempted <-
-              try @SomeException
-                ( restore
-                    ( sendMessage
-                        (connectionTransport connection)
-                        (preparedRequestBytes prepared)
-                        (preparedRequestFds prepared)
-                    )
-                )
-            let published =
-                  connectionData
-                    { connectionObjects = nextTable
-                    , connectionEventRoutes = foldl installRoute (pruneRoutes nextTable (connectionEventRoutes connectionData)) newRoutes
-                    }
-            case attempted of
-              -- The peer is gone and will never read this request, but its
-              -- last events may still be queued for us. Keep receiving so
-              -- the stream ends at EOF, as when a reset drops our requests.
-              Right (Left TransportPeerClosed) ->
-                pure (ConnectionOpen published, SubmissionReturned (Right value))
-              Left exception -> do
-                closeConnectionResources connection
-                let terminalError = ConnectionUnexpectedError (displayException exception)
-                pure (ConnectionFailed terminalError, SubmissionRaised exception)
-              Right (Left errorValue) -> do
-                closeConnectionResources connection
-                let terminalError = ConnectionTransportError errorValue
-                pure (ConnectionFailed terminalError, SubmissionReturned (Left terminalError))
-              Right (Right ()) ->
-                pure (ConnectionOpen published, SubmissionReturned (Right value))
-    case outcome of
-      SubmissionReturned result -> pure result
-      SubmissionRaised exception
-        | Just (_ :: IOException) <- fromException exception ->
-            pure (Left (ConnectionUnexpectedError (displayException exception)))
-        | otherwise -> throwIO exception
+  withMVar (connectionSendLock connection) $ \() ->
+    mask $ \restore -> do
+      preparedOutcome <-
+        modifyMVar (connectionState connection) $ \case
+          ConnectionClosedState -> pure (ConnectionClosedState, PrepareReturned (Left ConnectionClosed))
+          ConnectionFinished -> pure (ConnectionFinished, PrepareReturned (Left ConnectionClosed))
+          failed@(ConnectionFailed errorValue) -> pure (failed, PrepareReturned (Left errorValue))
+          open@(ConnectionOpen connectionData) -> case prepare (connectionObjects connectionData) of
+            Left errorValue ->
+              pure (open, PrepareReturned (Left (ConnectionRequestError errorValue)))
+            Right (nextTable, prepared, newRoutes, value) ->
+              let published =
+                    connectionData
+                      { connectionObjects = nextTable
+                      , connectionEventRoutes =
+                          foldl
+                            installRoute
+                            (pruneRoutes nextTable (connectionEventRoutes connectionData))
+                            newRoutes
+                      }
+               in pure (ConnectionOpen published, PrepareReady prepared value)
+      case preparedOutcome of
+        PrepareReturned result -> pure result
+        PrepareReady prepared value -> do
+          attempted <-
+            try @SomeException
+              ( restore
+                  ( sendMessage
+                      (connectionTransport connection)
+                      (preparedRequestBytes prepared)
+                      (preparedRequestFds prepared)
+                  )
+              )
+          case attempted of
+            -- The peer is gone and will never read this request, but its
+            -- last events may still be queued for us. Keep receiving so
+            -- the stream ends at EOF, as when a reset drops our requests.
+            Right (Left TransportPeerClosed) ->
+              pure (Right value)
+            Left exception -> do
+              closeOwnedDescriptors (preparedRequestFds prepared)
+              handleConnectionException connection exception
+            Right (Left errorValue) ->
+              failConnection connection (ConnectionTransportError errorValue)
+            Right (Right ()) ->
+              pure (Right value)
 
-receiveNextFrame :: Connection -> IO (Either ConnectionError (Maybe RawFrame))
-receiveNextFrame connection =
+receiveNextFrameGuarded :: Connection -> IO (Either ConnectionError (Maybe RawFrame))
+receiveNextFrameGuarded connection =
+  mask $ \restore -> do
+    attempted <- try @SomeException (receiveNextFrame restore connection)
+    case attempted of
+      Left exception -> handleConnectionException connection exception
+      Right (Left errorValue) -> failConnection connection errorValue
+      Right (Right frame) -> pure (Right frame)
+
+receiveNextFrame ::
+  (forall value. IO value -> IO value) ->
+  Connection ->
+  IO (Either ConnectionError (Maybe RawFrame))
+receiveNextFrame restore connection =
   pollFrame (connectionReceiveBuffer connection) >>= \case
     Left errorValue -> pure (Left (ConnectionReceiveBufferError errorValue))
     Right (FrameReady frame) -> pure (Right (Just frame))
     Right ReceiveStreamFinished -> pure (Right Nothing)
     Right (AwaitingFrameBytes _) ->
-      receiveIntoBuffer connection >>= \case
+      receiveIntoBuffer restore connection >>= \case
         Left errorValue -> pure (Left errorValue)
-        Right () -> receiveNextFrame connection
+        Right () -> receiveNextFrame restore connection
 
-receiveIntoBuffer :: Connection -> IO (Either ConnectionError ())
-receiveIntoBuffer connection =
-  receiveChunk (connectionTransport connection) receiveChunkSize >>= \case
+receiveIntoBuffer ::
+  (forall value. IO value -> IO value) ->
+  Connection ->
+  IO (Either ConnectionError ())
+receiveIntoBuffer restore connection =
+  receiveChunkMasked restore (connectionTransport connection) receiveChunkSize >>= \case
     Left errorValue -> pure (Left (ConnectionTransportError errorValue))
     Right Nothing ->
       firstConnectionBufferError <$> markReceiveEof (connectionReceiveBuffer connection)
     Right (Just chunk) ->
-      firstConnectionBufferError <$> appendReceivedChunk (connectionReceiveBuffer connection) chunk
+      firstConnectionBufferError
+        <$> ( appendReceivedChunk (connectionReceiveBuffer connection) chunk
+                `onException` closeOwnedDescriptors (receivedFds chunk)
+            )
 
 decodePreparedEvent ::
+  (forall value. IO value -> IO value) ->
   Connection ->
   PreparedEvent interface OwnedFd event ->
-  IO (Either ConnectionError event)
-decodePreparedEvent connection prepared =
-  receivePendingArguments connection decodePendingArguments (preparedEventArguments prepared)
+  IO (Either ConnectionError (event, [OwnedFd]))
+decodePreparedEvent restore connection prepared =
+  receivePendingArguments restore connection decodePendingArgumentsWithFds (preparedEventArguments prepared)
 
 -- | Decode a dropped event, close its descriptors, and return its @new_id@s.
 discardPreparedEvent ::
+  (forall value. IO value -> IO value) ->
   Connection ->
   PreparedEvent interface OwnedFd event ->
   IO (Either ConnectionError [ObjectId])
-discardPreparedEvent connection prepared =
-  receivePendingArguments connection discardPendingArguments (preparedEventNewIds prepared <$> preparedEventArguments prepared)
+discardPreparedEvent restore connection prepared =
+  receivePendingArguments restore connection discardPendingArguments (preparedEventNewIds prepared <$> preparedEventArguments prepared)
 
 receivePendingArguments ::
+  (forall a. IO a -> IO a) ->
   Connection ->
-  (ReceiveBuffer -> ArgumentDecoder OwnedFd value -> IO (Either ReceiveBufferError (ArgumentPoll value))) ->
-  ArgumentDecoder OwnedFd value ->
-  IO (Either ConnectionError value)
-receivePendingArguments connection consume decoder =
+  (ReceiveBuffer -> ArgumentDecoder OwnedFd decoded -> IO (Either ReceiveBufferError (ArgumentPoll result))) ->
+  ArgumentDecoder OwnedFd decoded ->
+  IO (Either ConnectionError result)
+receivePendingArguments restore connection consume decoder =
   consume (connectionReceiveBuffer connection) decoder >>= \case
     Left errorValue -> pure (Left (ConnectionReceiveBufferError errorValue))
     Right (ArgumentsReady value) -> pure (Right value)
     Right (AwaitingArgumentFds _) ->
-      receiveIntoBuffer connection >>= \case
+      receiveIntoBuffer restore connection >>= \case
         Left errorValue -> pure (Left errorValue)
-        Right () -> receivePendingArguments connection consume decoder
+        Right () -> receivePendingArguments restore connection consume decoder
 
 -- | 'Nothing' means the frame was dropped.
 dispatchFrame :: Connection -> RawFrame -> IO (Maybe (Either ConnectionError DispatchResult))
 dispatchFrame connection frame =
   mask $ \restore -> do
-    outcome <-
+    preparedDispatch <-
       modifyMVar (connectionState connection) $ \case
-        ConnectionClosedState -> pure (ConnectionClosedState, DispatchReturned (Left ConnectionClosed))
-        ConnectionFinished -> pure (ConnectionFinished, DispatchReturned (Right DispatchFinished))
-        failed@(ConnectionFailed errorValue) -> pure (failed, DispatchReturned (Left errorValue))
-        ConnectionOpen connectionData ->
+        ConnectionClosedState -> pure (ConnectionClosedState, DispatchImmediate (Left ConnectionClosed))
+        ConnectionFinished -> pure (ConnectionFinished, DispatchImmediate (Right DispatchFinished))
+        failed@(ConnectionFailed errorValue) -> pure (failed, DispatchImmediate (Left errorValue))
+        open@(ConnectionOpen connectionData) ->
           case Map.lookup (objectIdValue (rawFrameSender frame)) (connectionEventRoutes connectionData) of
             Nothing ->
               let errorValue = ConnectionEventRouteMissing (rawFrameSender frame)
-               in pure (ConnectionFailed errorValue, DispatchFailed errorValue)
+               in pure (ConnectionFailed errorValue, DispatchFailImmediate errorValue)
             Just (RegisteredEventRoute interface object decoder finalize handler)
               | Right info <- validateObjectHandle interface object (connectionObjects connectionData)
               , objectInfoLifecycle info == ObjectRetired ->
                   case prepareDroppedEvent interface object decoder frame (connectionObjects connectionData) of
                     Left eventError ->
                       let errorValue = ConnectionEventError eventError
-                       in pure (ConnectionFailed errorValue, DispatchFailed errorValue)
-                    Right prepared -> do
-                      discarded <- try @SomeException (restore (discardPreparedEvent connection prepared))
-                      case discarded of
-                        Left exception -> do
-                          let errorValue = ConnectionUnexpectedError (displayException exception)
-                          pure (ConnectionFailed errorValue, DispatchRaised exception)
-                        Right (Left errorValue) ->
-                          pure (ConnectionFailed errorValue, DispatchFailed errorValue)
-                        Right (Right []) ->
-                          pure (ConnectionOpen connectionData, DispatchDropped)
-                        Right (Right newIds) ->
-                          let errorValue = ConnectionServerObjectRoutesMismatch (normalizeObjectIds newIds) []
-                           in pure (ConnectionFailed errorValue, DispatchFailed errorValue)
+                       in pure (ConnectionFailed errorValue, DispatchFailImmediate errorValue)
+                    Right prepared ->
+                      pure (open, DispatchDecodeDropped prepared)
               | otherwise ->
                   case prepareEvent interface object decoder frame (connectionObjects connectionData) of
                     Left eventError ->
                       let errorValue = ConnectionEventError eventError
-                       in pure (ConnectionFailed errorValue, DispatchFailed errorValue)
-                    Right prepared -> do
-                      decoded <- try @SomeException (restore (decodePreparedEvent connection prepared))
-                      case decoded of
-                        Left exception -> do
-                          let errorValue = ConnectionUnexpectedError (displayException exception)
-                          pure (ConnectionFailed errorValue, DispatchRaised exception)
-                        Right (Left errorValue) ->
-                          pure (ConnectionFailed errorValue, DispatchFailed errorValue)
-                        Right (Right event) ->
-                          case finalize interface prepared event (connectionObjects connectionData) of
-                            Left errorValue ->
-                              pure (ConnectionFailed errorValue, DispatchFailed errorValue)
-                            Right transition ->
-                              let result =
-                                    EventDispatched
-                                      DispatchedEvent
-                                        { dispatchedEventSender = preparedEventSender prepared
-                                        , dispatchedEventInterface = preparedEventInterface prepared
-                                        , dispatchedEventName = preparedEventName prepared
-                                        , dispatchedEventOpcode = preparedEventOpcode prepared
-                                        }
-                                  nextData =
-                                    connectionData
-                                      { connectionObjects = transitionObjects transition
-                                      , connectionEventRoutes =
-                                          foldl
-                                            installRoute
-                                            (pruneRoutes (transitionObjects transition) (connectionEventRoutes connectionData))
-                                            (transitionRoutes transition)
+                       in pure (ConnectionFailed errorValue, DispatchFailImmediate errorValue)
+                    Right prepared ->
+                      pure (open, DispatchDecodeEvent interface object finalize handler prepared)
+    case preparedDispatch of
+      DispatchImmediate result -> pure (Just result)
+      DispatchFailImmediate errorValue -> closeConnectionResources connection >> pure (Just (Left errorValue))
+      DispatchDecodeDropped prepared -> do
+        discarded <- try @SomeException (discardPreparedEvent restore connection prepared)
+        case discarded of
+          Left exception -> Just <$> handleConnectionException connection exception
+          Right (Left errorValue) -> Just <$> failConnection connection errorValue
+          Right (Right []) ->
+            readMVar (connectionState connection) >>= \case
+              ConnectionOpen _ -> pure Nothing
+              ConnectionClosedState -> pure (Just (Left ConnectionClosed))
+              ConnectionFinished -> pure (Just (Right DispatchFinished))
+              ConnectionFailed errorValue -> pure (Just (Left errorValue))
+          Right (Right newIds) ->
+            let errorValue = ConnectionServerObjectRoutesMismatch (normalizeObjectIds newIds) []
+             in Just <$> failConnection connection errorValue
+      DispatchDecodeEvent interface object finalize handler prepared -> do
+        decoded <- try @SomeException (decodePreparedEvent restore connection prepared)
+        case decoded of
+          Left exception -> Just <$> handleConnectionException connection exception
+          Right (Left errorValue) -> Just <$> failConnection connection errorValue
+          Right (Right (event, consumedFds)) -> do
+            outcome <-
+              ( modifyMVar (connectionState connection) $ \case
+                  ConnectionClosedState -> do
+                    closeOwnedDescriptors consumedFds
+                    pure (ConnectionClosedState, DispatchReturned (Left ConnectionClosed))
+                  ConnectionFinished -> do
+                    closeOwnedDescriptors consumedFds
+                    pure (ConnectionFinished, DispatchReturned (Right DispatchFinished))
+                  failed@(ConnectionFailed errorValue) -> do
+                    closeOwnedDescriptors consumedFds
+                    pure (failed, DispatchReturned (Left errorValue))
+                  open@(ConnectionOpen connectionData)
+                    -- A concurrent destructor request may have retired the sender
+                    -- while we waited for ancillary descriptors. Drop the event
+                    -- and close its descriptors unless it introduced server IDs.
+                    | Right info <- validateObjectHandle interface object (connectionObjects connectionData)
+                    , objectInfoLifecycle info == ObjectRetired -> do
+                        closeOwnedDescriptors consumedFds
+                        case preparedEventNewIds prepared event of
+                          [] -> pure (open, DispatchDropped)
+                          newIds ->
+                            let errorValue = ConnectionServerObjectRoutesMismatch (normalizeObjectIds newIds) []
+                             in pure (ConnectionFailed errorValue, DispatchFailed errorValue)
+                    | otherwise ->
+                        case finalize interface prepared event (connectionObjects connectionData) of
+                          Left errorValue -> do
+                            closeOwnedDescriptors consumedFds
+                            pure (ConnectionFailed errorValue, DispatchFailed errorValue)
+                          Right transition ->
+                            let result =
+                                  EventDispatched
+                                    DispatchedEvent
+                                      { dispatchedEventSender = preparedEventSender prepared
+                                      , dispatchedEventInterface = preparedEventInterface prepared
+                                      , dispatchedEventName = preparedEventName prepared
+                                      , dispatchedEventOpcode = preparedEventOpcode prepared
                                       }
-                                  invocation =
-                                    EventInvocation
-                                      result
-                                      (sequence_ (transitionCallbacks transition) >> handler object event)
-                               in pure (ConnectionOpen nextData, DispatchInvoke invocation)
-    case outcome of
-      DispatchReturned result -> pure (Just result)
-      DispatchFailed errorValue -> closeConnectionResources connection >> pure (Just (Left errorValue))
-      DispatchRaised exception -> do
-        closeConnectionResources connection
-        Just <$> rethrowOrReturn exception
-      DispatchInvoke invocation -> Just <$> runEventInvocation connection invocation
-      DispatchDropped -> pure Nothing
+                                nextData =
+                                  connectionData
+                                    { connectionObjects = transitionObjects transition
+                                    , connectionEventRoutes =
+                                        foldl
+                                          installRoute
+                                          (pruneRoutes (transitionObjects transition) (connectionEventRoutes connectionData))
+                                          (transitionRoutes transition)
+                                    }
+                                invocation =
+                                  EventInvocation
+                                    result
+                                    (sequence_ (transitionCallbacks transition) >> handler object event)
+                             in pure (ConnectionOpen nextData, DispatchInvoke invocation)
+              )
+                `onException` closeOwnedDescriptors consumedFds
+            case outcome of
+              DispatchReturned result -> pure (Just result)
+              DispatchFailed errorValue -> closeConnectionResources connection >> pure (Just (Left errorValue))
+              DispatchInvoke invocation -> Just <$> runEventInvocation restore connection consumedFds invocation
+              DispatchDropped -> pure Nothing
 
 data EventInvocation = EventInvocation DispatchResult (IO ())
 
-runEventInvocation :: Connection -> EventInvocation -> IO (Either ConnectionError DispatchResult)
-runEventInvocation connection (EventInvocation result action) = do
-  attempted <- try @SomeException action
+runEventInvocation ::
+  (forall value. IO value -> IO value) ->
+  Connection ->
+  [OwnedFd] ->
+  EventInvocation ->
+  IO (Either ConnectionError DispatchResult)
+runEventInvocation restore connection consumedFds (EventInvocation result action) = do
+  attempted <- try @SomeException (restore action)
   case attempted of
     Right () -> pure (Right result)
     Left exception -> do
-      let errorValue = ConnectionUnexpectedError (displayException exception)
-      closeConnectionResources connection
-      markConnectionFailed connection errorValue
-      rethrowOrReturn exception
+      closeOwnedDescriptors consumedFds
+      handleConnectionException connection exception
 
-data SubmissionOutcome value
-  = SubmissionReturned (Either ConnectionError value)
-  | SubmissionRaised SomeException
+data PrepareOutcome value
+  = PrepareReturned (Either ConnectionError value)
+  | PrepareReady (PreparedRequest OwnedFd) value
+
+data PreparedDispatch
+  = DispatchImmediate (Either ConnectionError DispatchResult)
+  | DispatchFailImmediate ConnectionError
+  | forall interface event.
+    DispatchDecodeDropped
+      (PreparedEvent interface OwnedFd event)
+  | forall interface event.
+    DispatchDecodeEvent
+      (Interface interface)
+      (Object interface)
+      (Interface interface -> PreparedEvent interface OwnedFd event -> event -> ObjectTable -> Either ConnectionError EventTransition)
+      (Object interface -> event -> IO ())
+      (PreparedEvent interface OwnedFd event)
 
 data DispatchOutcome
   = DispatchReturned (Either ConnectionError DispatchResult)
   | DispatchFailed ConnectionError
-  | DispatchRaised SomeException
   | DispatchInvoke EventInvocation
   | DispatchDropped
 
 finishConnection :: Connection -> IO (Either ConnectionError DispatchResult)
-finishConnection connection = do
+finishConnection connection = mask_ $ do
   result <-
     modifyMVar (connectionState connection) $ \case
       ConnectionOpen _ -> pure (ConnectionFinished, Right DispatchFinished)
@@ -667,16 +735,25 @@ finishConnection connection = do
   pure result
 
 failConnection :: Connection -> ConnectionError -> IO (Either ConnectionError value)
-failConnection connection errorValue = do
-  markConnectionFailed connection errorValue
+failConnection connection errorValue = mask_ $ do
+  recordedError <- markConnectionFailed connection errorValue
   closeConnectionResources connection
-  pure (Left errorValue)
+  pure (Left recordedError)
 
-markConnectionFailed :: Connection -> ConnectionError -> IO ()
+markConnectionFailed :: Connection -> ConnectionError -> IO ConnectionError
 markConnectionFailed connection errorValue =
   modifyMVar (connectionState connection) $ \case
-    ConnectionOpen _ -> pure (ConnectionFailed errorValue, ())
-    state -> pure (state, ())
+    ConnectionOpen _ -> pure (ConnectionFailed errorValue, errorValue)
+    failed@(ConnectionFailed existing) -> pure (failed, existing)
+    ConnectionClosedState -> pure (ConnectionClosedState, ConnectionClosed)
+    ConnectionFinished -> pure (ConnectionFinished, ConnectionClosed)
+
+handleConnectionException :: Connection -> SomeException -> IO (Either ConnectionError value)
+handleConnectionException connection exception = mask_ $ do
+  let errorValue = ConnectionUnexpectedError (displayException exception)
+  recordedError <- markConnectionFailed connection errorValue
+  closeConnectionResources connection
+  rethrowOrReturn recordedError exception
 
 -- | Keep a destroyed object's route until @delete_id@, so that its late events can be dropped.
 pruneRoutes :: ObjectTable -> Map Word32 RegisteredEventRoute -> Map Word32 RegisteredEventRoute
@@ -690,11 +767,13 @@ pruneRoutes table = Map.filter routeIsCurrent
 firstConnectionBufferError :: Either ReceiveBufferError value -> Either ConnectionError value
 firstConnectionBufferError = either (Left . ConnectionReceiveBufferError) Right
 
-rethrowOrReturn :: SomeException -> IO (Either ConnectionError value)
-rethrowOrReturn exception
-  | Just (_ :: IOException) <- fromException exception =
-      pure (Left (ConnectionUnexpectedError (displayException exception)))
+rethrowOrReturn :: ConnectionError -> SomeException -> IO (Either ConnectionError value)
+rethrowOrReturn recordedError exception
+  | Just (_ :: IOException) <- fromException exception = pure (Left recordedError)
   | otherwise = throwIO exception
+
+closeOwnedDescriptors :: [OwnedFd] -> IO ()
+closeOwnedDescriptors = mapM_ (try @IOException . closeOwnedFd)
 
 closeConnectionResources :: Connection -> IO ()
 closeConnectionResources connection = do

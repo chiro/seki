@@ -2,10 +2,13 @@
 
 module Seki.Wire.TransportTest (tests) where
 
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Concurrent (forkIO, killThread)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (IOException, SomeException, bracket, onException, try)
 import Control.Monad (void)
 import Data.ByteString qualified as ByteString
 import Data.Either (isLeft)
+import Data.Maybe (isNothing)
 import Foreign.C.Types (CInt)
 import Network.Socket (
   Family (AF_UNIX),
@@ -72,6 +75,7 @@ tests lock =
     , testCase "sends and receives stream bytes" testByteTransfer
     , testCase "transfers multiple descriptors in order" testDescriptorTransfer
     , testCase "consumes descriptors rejected before sending" testRejectedDescriptorSend
+    , testCase "interrupts a blocked send and disposes attached descriptors" testBlockedSendInterruptible
     ]
 
 testInheritedSocket :: IO ()
@@ -268,6 +272,34 @@ testRejectedDescriptorSend =
         "ownership consumed"
         (Left OwnedFdAlreadyReleased)
         =<< withOwnedFd owned pure
+
+testBlockedSendInterruptible :: IO ()
+testBlockedSendInterruptible =
+  withPipe $ \readDescriptor writeDescriptor ->
+    withTransportPair $ \sender _ -> do
+      let chunk = ByteString.replicate 32768 0x55
+          fillBuffer = do
+            step <- timeout 50000 (sendMessage sender chunk [])
+            case step of
+              Just (Right ()) -> fillBuffer
+              Just (Left err) -> fail ("unexpected fill error: " <> show err)
+              Nothing -> pure ()
+      fillBuffer
+      owned <- dup readDescriptor >>= adoptFd
+      closeFd readDescriptor
+      finished <- newEmptyMVar
+      tid <- forkIO (try @SomeException (sendMessage sender chunk [owned]) >>= putMVar finished)
+      stalled <- timeout 50000 (takeMVar finished)
+      assertBool "send blocks on full socket buffer" (isNothing stalled)
+      killThread tid
+      outcome <- timeout 2000000 (takeMVar finished)
+      case outcome of
+        Nothing -> fail "killThread did not interrupt blocked sendMessage"
+        Just (Left _) -> pure ()
+        Just (Right other) -> fail ("expected async interruption, got: " <> show other)
+      assertEqual "descriptor ownership transferred" (Left OwnedFdAlreadyReleased) =<< withOwnedFd owned pure
+      written <- try @IOException (fdWrite writeDescriptor (ByteString.singleton 0x01))
+      assertBool "attached descriptor closed on interruption" (isLeft written)
 
 withPipe :: (Fd -> Fd -> IO value) -> IO value
 withPipe action = bracket createPipe closePipe (uncurry action)

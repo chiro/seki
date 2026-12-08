@@ -28,6 +28,7 @@ module Seki.Wire.Transport (
   closeTransport,
   sendMessage,
   receiveChunk,
+  receiveChunkMasked,
 )
 where
 
@@ -64,7 +65,7 @@ import Seki.Wire.Transport.Driver (
   SendAttempt (..),
   SendDriverError (..),
   driveReceive,
-  driveSend,
+  driveSendMasked,
  )
 import Seki.Wire.Transport.Syscall (
   RawReceiveError (..),
@@ -318,7 +319,7 @@ remaining bytes are sent without ancillary data.
 sendMessage :: Transport -> ByteString -> [OwnedFd] -> IO (Either TransportError ())
 sendMessage transport@(Transport _ writeLock) bytes ownedDescriptors =
   withMVar writeLock $ \() ->
-    mask_ $ do
+    mask $ \restore -> do
       let validation = validateOutgoing bytes ownedDescriptors
       case validation of
         Left errorValue -> do
@@ -330,7 +331,8 @@ sendMessage transport@(Transport _ writeLock) bytes ownedDescriptors =
             Left errorValue -> pure (Left errorValue)
             Right descriptors -> do
               result <-
-                driveSend
+                driveSendMasked
+                  restore
                   bytes
                   descriptors
                   (sendAttempt transport)
@@ -351,7 +353,10 @@ claimDescriptors = go []
  where
   go claimed [] = pure (Right (reverse claimed))
   go claimed remaining@(owned : rest) = do
-    releaseOwnedFd owned >>= \case
+    released <-
+      releaseOwnedFd owned
+        `onException` (closeRawDescriptors claimed >> closeOwnedDescriptors remaining)
+    case released of
       Left OwnedFdAlreadyReleased -> do
         closeRawDescriptors claimed
         closeOwnedDescriptors remaining
@@ -382,7 +387,19 @@ firstSendError result = case result of
 receiveChunk :: Transport -> Int -> IO (Either TransportError (Maybe ReceivedChunk))
 receiveChunk transport byteCapacity
   | byteCapacity <= 0 = pure (Left (TransportInvalidReceiveCapacity byteCapacity))
-  | otherwise = mask $ \restore -> do
+  | otherwise = mask $ \restore -> receiveChunkMasked restore transport byteCapacity
+
+{- | Like 'receiveChunk', for callers already inside 'mask' that need to take
+ownership of received descriptors before unmasking.
+-}
+receiveChunkMasked ::
+  (forall value. IO value -> IO value) ->
+  Transport ->
+  Int ->
+  IO (Either TransportError (Maybe ReceivedChunk))
+receiveChunkMasked restore transport byteCapacity
+  | byteCapacity <= 0 = pure (Left (TransportInvalidReceiveCapacity byteCapacity))
+  | otherwise = do
       result <- driveReceive (receiveAttempt transport byteCapacity) (restore (waitForRead transport))
       case result of
         Left errorValue -> pure (Left errorValue)

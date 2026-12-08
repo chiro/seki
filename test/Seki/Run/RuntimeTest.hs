@@ -101,7 +101,8 @@ import Seki.Run.Xkb (RiverKeyBinding (..), RiverXkbBootstrapError (..))
 import Seki.Run.XkbConfig
 import Seki.Wire.Arguments (fixedFromRaw, putArray, putFixed, putInt, putNewId, putObject, putString, putUint)
 import Seki.Wire.Arguments qualified as SekiArguments
-import Seki.Wire.Connection (ConnectionError (..), dispatchNextEvent, eventRoute, registerEventRoute)
+import Seki.Wire.Binding (RequestEncoder (..))
+import Seki.Wire.Connection (ConnectionError (..), dispatchNextEvent, submitRequest)
 import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, makeObjectLimit, objectId)
 import Seki.Wire.Connection.Registry (RegistryError (..), globalNameFromWord)
 import Seki.Wire.Transport (ConnectionTarget (..), OwnedFd, ReceivedChunk (..), Transport, closeTransport, receiveChunk)
@@ -222,11 +223,11 @@ fillRuntimeSocket target = timeout 2000000 (fill 4096 >> fill 1) >>= maybe (asse
     _ -> assertFailure "expected inherited runtime socket"
 
 awaitRuntimeWakeBlocked :: RiverSession -> IO ()
-awaitRuntimeWakeBlocked session = timeout 2000000 awaitBlocked >>= maybe (assertFailure "wake sender never held the connection lock") pure
+awaitRuntimeWakeBlocked session = timeout 2000000 awaitBlocked >>= maybe (assertFailure "wake sender never held the send lock") pure
  where
   connection = waylandConnection (riverWaylandSession session)
   manager = riverWindowManager session
-  probe = registerEventRoute connection River.riverWindowManagerV1Interface manager (eventRoute River.decodeRiverWindowManagerV1Event (\_ _ -> pure ()))
+  probe = submitRequest connection River.riverWindowManagerV1Interface manager (RequestEncoder "probe" (Opcode 0) 999 False (pure ()))
   awaitBlocked =
     timeout 10000 probe >>= \case
       Nothing -> pure ()

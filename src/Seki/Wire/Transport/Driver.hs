@@ -7,12 +7,13 @@ module Seki.Wire.Transport.Driver (
   SendAttempt (..),
   SendDriverError (..),
   driveSend,
+  driveSendMasked,
   ReceiveAttempt (..),
   driveReceive,
 )
 where
 
-import Control.Exception (mask, onException)
+import Control.Exception (mask, mask_, onException)
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
@@ -49,16 +50,30 @@ driveSend ::
   ([descriptor] -> IO ()) ->
   IO (Either (SendDriverError errorValue) ())
 driveSend bytes descriptors attempt waitForWritable dispose =
-  mask $ \restore -> do
-    pendingDescriptors <- newIORef (if null descriptors then Nothing else Just descriptors)
-    let disposePending = do
-          pending <- atomicModifyIORef' pendingDescriptors (Nothing,)
-          maybe (pure ()) dispose pending
-        run = restore (sendLoop bytes descriptors attempt waitForWritable disposePending)
-    result <- run `onException` disposePending
-    case result of
-      Left errorValue -> disposePending >> pure (Left errorValue)
-      Right () -> pure (Right ())
+  mask $ \restore ->
+    driveSendMasked restore bytes descriptors attempt waitForWritable dispose
+
+{- | Like 'driveSend', for callers already inside 'mask' to protect descriptor
+acquisition before entering the send loop.
+-}
+driveSendMasked ::
+  (forall value. IO value -> IO value) ->
+  ByteString ->
+  [descriptor] ->
+  (ByteString -> [descriptor] -> IO (SendAttempt errorValue)) ->
+  IO () ->
+  ([descriptor] -> IO ()) ->
+  IO (Either (SendDriverError errorValue) ())
+driveSendMasked restore bytes descriptors attempt waitForWritable dispose = do
+  pendingDescriptors <- newIORef (if null descriptors then Nothing else Just descriptors)
+  let disposePending = mask_ $ do
+        pending <- atomicModifyIORef' pendingDescriptors (Nothing,)
+        maybe (pure ()) dispose pending
+      run = restore (sendLoop bytes descriptors attempt waitForWritable disposePending)
+  result <- run `onException` disposePending
+  case result of
+    Left errorValue -> disposePending >> pure (Left errorValue)
+    Right () -> pure (Right ())
 
 sendLoop ::
   ByteString ->
