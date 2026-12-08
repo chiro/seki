@@ -40,13 +40,14 @@ inputScenarios :: [(String, IO ())]
 inputScenarios = [("m3-input-v1", inputNative True False), ("m3-input-v2", inputNative False False), ("m3-input-optional-absent", missing), ("m3-input-waybar", inputNative False True), ("m3-input-curve-maximum", nativeCurve), ("m3-input-keymap-invalid", keymapFailure True), ("m3-input-keymap-missing", keymapFailure False), ("m3-input-perf", inputPerf), ("m3-input-worker-lifecycle", workerLifecycle), ("m3-input-output-mapping", outputMapping), ("m3-input-preload-boundary", preloadBoundary)]
 
 inputNative :: Bool -> Bool -> IO ()
-inputNative v1 bar = do
+inputNative v1 bar = withSystemTempDirectory "seki-input-press" $ \pressDir -> do
   backend <- getEnv "SEKI_INPUT_BACKEND"
   patternValue <- either (failIntegration . show) pure (compileDevicePattern "seki-private-backend-keyboard")
   pressed <- newIORef False
   allKeyboards <- either (failIntegration . show) pure (compileDevicePattern "*keyboard")
-  let rules = [InputRule allKeyboards (Just Keyboard) [Keymap (takeDirectory backend </> "two-layouts.xkb"), CapsLock True], InputRule patternValue (Just Keyboard) [RepeatInfo 37 410, ActiveLayout (LayoutByIndex 1), Tap True]]
-      environment = [("SEKI_FIXTURE_XKB_VERSION", if v1 then "1" else if bar then "3" else "2"), ("LD_PRELOAD", backend)] <> [("SEKI_FIXTURE_INPUT_V1", "1") | v1] <> [("SEKI_FIXTURE_INITIAL", "1") | v1] <> [("SEKI_FIXTURE_LAYOUT_CYCLE", "1") | bar]
+  let pressTrigger = pressDir </> "press"
+      rules = [InputRule allKeyboards (Just Keyboard) [Keymap (takeDirectory backend </> "two-layouts.xkb"), CapsLock True], InputRule patternValue (Just Keyboard) [RepeatInfo 37 410, ActiveLayout (LayoutByIndex 1), Tap True]]
+      environment = [("SEKI_FIXTURE_XKB_VERSION", if v1 then "1" else if bar then "3" else "2"), ("LD_PRELOAD", backend), ("SEKI_FIXTURE_PRESS_TRIGGER", pressTrigger)] <> [("SEKI_FIXTURE_INPUT_V1", "1") | v1] <> [("SEKI_FIXTURE_INITIAL", "1") | v1] <> [("SEKI_FIXTURE_LAYOUT_CYCLE", "1") | bar]
   let config = (policyConfigOf def{inputRules = rules}){policyBindings = [(RiverKeyBinding 64 (River.RiverSeatV1ModifiersFlags 0) (Just 0), Action.spawn "fixture-fixed")], policyLaunch = \_ -> writeIORef pressed True}
   withInputFixture environment config (if bar then "m3-input-waybar" else if v1 then "m3-input-v1" else "m3-input-v2") 1 $ \fixture probe -> do
     updates <- newIORef []
@@ -63,11 +64,18 @@ inputNative v1 bar = do
       InputAvailable i -> any (\d -> inputGeneration d >= InputGeneration 3 && ready d) (Map.elems (inputDevices i))
       _ -> False
     void $ waitUntil "input-only state wakes policy projection" assertionTimeoutMicroseconds (length <$> readIORef updates) (>= 2)
+    writeFile pressTrigger ""
     _ <- waitUntil "fixed US binding fires with Japanese current layout" assertionTimeoutMicroseconds (readIORef pressed) id
+    if bar
+      then pure ()
+      else
+        readRiverInputSnapshot (mSession fixture) >>= \case
+          InputAvailable i -> assertEqual "key injection preserves Japanese layout and CapsLock" True (any (\d -> inputGeneration d >= InputGeneration 3 && ready d) (Map.elems (inputDevices i)))
+          InputUnavailable _ -> failIntegration "input unexpectedly unavailable after key injection"
     saveCapture fixture "input-layouts"
     if bar then waybarFixture True fixture probe else pure ()
  where
-  ready d = inputName d == Just "seki-private-backend-keyboard" && xkbLifecycle (inputXkb d) == FacetReady && fmap fst (xkbLayout (xkbCurrent (inputXkb d))) == Just 1 && fmap settingOutcome (Map.lookup ActiveLayoutKey (inputResults d)) == Just SettingObserved && fmap settingOutcome (Map.lookup RepeatInfoKey (inputResults d)) == Just SettingSent && fmap settingOutcome (Map.lookup TapKey (inputResults d)) == Just SettingUnavailable
+  ready d = inputName d == Just "seki-private-backend-keyboard" && xkbLifecycle (inputXkb d) == FacetReady && fmap fst (xkbLayout (xkbCurrent (inputXkb d))) == Just 1 && xkbCapsLock (xkbCurrent (inputXkb d)) == Just True && fmap settingOutcome (Map.lookup ActiveLayoutKey (inputResults d)) == Just SettingObserved && fmap settingOutcome (Map.lookup CapsLockKey (inputResults d)) == Just SettingObserved && fmap settingOutcome (Map.lookup RepeatInfoKey (inputResults d)) == Just SettingSent && fmap settingOutcome (Map.lookup TapKey (inputResults d)) == Just SettingUnavailable
 
 missing :: IO ()
 missing = do

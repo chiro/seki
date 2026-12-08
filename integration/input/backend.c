@@ -43,14 +43,17 @@ static void report(struct wl_listener *listener, void *data) {
 static struct wl_listener repeat = {.notify=report};
 static int press(void *data) {
  (void)data;
- if (active) {
-  struct wlr_keyboard_key_event e={.time_msec=100,.keycode=42,.update_state=true,.state=WL_KEYBOARD_KEY_STATE_PRESSED};
+ const char *trigger=getenv("SEKI_FIXTURE_PRESS_TRIGGER");
+ if (active && (!trigger || access(trigger,F_OK)==0)) {
+  struct wlr_keyboard_key_event e={.time_msec=100,.keycode=42,.update_state=false,.state=WL_KEYBOARD_KEY_STATE_PRESSED};
   wlr_keyboard_notify_key(&keyboard,&e);
   e.keycode=3; wlr_keyboard_notify_key(&keyboard,&e);
   e.state=WL_KEYBOARD_KEY_STATE_RELEASED; wlr_keyboard_notify_key(&keyboard,&e);
   e.keycode=42; wlr_keyboard_notify_key(&keyboard,&e);
   fprintf(stderr,"fixture shifted 2 injected\n");
+  return 0;
  }
+ if (trigger) wl_event_source_timer_update(keytimer,50);
  return 0;
 }
 /* With SEKI_FIXTURE_LAYOUT_ACK, a tick changes the layout only when it can
@@ -124,8 +127,10 @@ static int hotplug(void *data) {
 struct wlr_backend *wlr_backend_autocreate(struct wl_event_loop *loop, struct wlr_session **session) {
  struct wlr_backend *(*real)(struct wl_event_loop *,struct wlr_session **) = dlsym(RTLD_NEXT,"wlr_backend_autocreate");
  backend=real(loop,session);
- keytimer=wl_event_loop_add_timer(loop,press,NULL);
- wl_event_source_timer_update(keytimer,1800);
+ if (getenv("SEKI_FIXTURE_PRESS_TRIGGER")) {
+  keytimer=wl_event_loop_add_timer(loop,press,NULL);
+  wl_event_source_timer_update(keytimer,50);
+ }
  if (getenv("SEKI_FIXTURE_LAYOUT_CYCLE")) {
   const char *ack=getenv("SEKI_FIXTURE_LAYOUT_ACK");
   if (ack && (mkfifo(ack,0600)!=0 || (ack_fd=open(ack,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)) abort();

@@ -69,6 +69,28 @@ tests =
             loading = planned{inputDevices = Map.adjust (\d -> d{inputResults = fmap (\r -> r{settingOutcome = SettingInFlight}) (inputResults d)}) gen (inputDevices planned)}
             (again, _) = planInput rules Map.empty loading
         assertEqual "an in-flight load is not offered again" loading again
+    , testCase "dependent XKB settings wait until a configured keymap is sent" $ do
+        generic <- object 2
+        (table, _) <- either (assertFailure . show) pure (newObjectTable defaultObjectLimit Wayland.wlDisplayInterface)
+        (_, keyboard) <- either (assertFailure . show) pure (allocateClientObject X.riverXkbKeyboardV1Interface 3 table)
+        withKeymap <- rulesFor [Keymap "/keymap.xkb", ActiveLayout (LayoutByIndex 1), CapsLock True, NumLock False]
+        withoutKeymap <- rulesFor [ActiveLayout (LayoutByIndex 1), CapsLock True]
+        let gen = InputGeneration 0
+            base = updateInput gen Input.RiverInputDeviceV1Done (metadata gen (discoverInput generic emptyInputInventory))
+            ready = base{inputDevices = Map.adjust (\d -> d{inputXkb = (emptyXkbFacet FacetReady){xkbObject = Just keyboard, xkbGeneration = Just (FacetGeneration 0)}}) gen (inputDevices base)}
+            (planned, _) = planInput withKeymap Map.empty ready
+            deviceOf inv = maybe (error "missing device") id (Map.lookup gen (inputDevices inv))
+            withKeymapOutcome outcome =
+              let dev = deviceOf planned
+               in dev{inputResults = Map.adjust (\r -> r{settingOutcome = outcome}) KeymapKey (inputResults dev)}
+            keys = map fst . readyXkbDependents
+        assertEqual "pending keymap blocks dependents" [] (keys (deviceOf planned))
+        assertEqual "in-flight keymap blocks dependents" [] (keys (withKeymapOutcome SettingInFlight))
+        assertEqual "unavailable keymap blocks dependents" [] (keys (withKeymapOutcome SettingUnavailable))
+        assertEqual "rejected keymap blocks dependents" [] (keys (withKeymapOutcome SettingRejectedInvalid))
+        assertEqual "sent keymap releases dependents" [ActiveLayoutKey, CapsLockKey, NumLockKey] (keys (withKeymapOutcome SettingSent))
+        let (noKeymapPlanned, _) = planInput withoutKeymap Map.empty ready
+        assertEqual "absent keymap dispatches dependents immediately" [ActiveLayoutKey, CapsLockKey] (keys (deviceOf noKeymapPlanned))
     , testCase "XKB batches layout names/index and locks independently" $ do
         let initial = emptyXkbFacet FacetDiscovering
             staged = stageXkb (X.RiverXkbKeyboardV1Layout 1 (Just "Japanese")) (stageXkb X.RiverXkbKeyboardV1CapslockEnabled initial)
