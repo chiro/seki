@@ -19,7 +19,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as Char8
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
-import Seki.Run.IPC (ipcPath)
+import Seki.Run.IPC (ipcPath, unixSocketAddress)
 import Seki.Run.IPCSchema (Operation (Subscribe), Request (..), cliUsage, encodeLine, maxLineBytes, parseCLI)
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
 import System.IO (BufferMode (LineBuffering), hPutStrLn, hSetBuffering, stderr, stdout)
@@ -46,9 +46,9 @@ runClient args = do
       pure
       (encodeLine (toJSON (Request "sekictl" operation)))
   let attempt = do
-        path <- ipcPath
+        address <- ipcPath >>= unixSocketAddress
         bracket (socket AF_UNIX Stream defaultProtocol) close $ \client -> do
-          connect client (SockAddrUnix path)
+          connect client address
           sendAll client line
           consume client subscription $ \case
             Reply reply -> Char8.putStrLn reply
