@@ -38,7 +38,7 @@ import Seki.Wire.Transport (ReceivedChunk (..), Transport, closeTransport, recei
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..), objectIdValue)
 import Test.Tasty (TestName, TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
-import Test.Tasty.QuickCheck (arbitrary, elements, forAll, frequency, ioProperty, testProperty, vectorOf, withMaxSuccess)
+import Test.Tasty.QuickCheck (arbitrary, elements, forAllShrink, frequency, ioProperty, shrinkList, testProperty, vectorOf, withMaxSuccess)
 
 tests :: TestTree
 tests =
@@ -97,7 +97,7 @@ traceProperty :: (LayoutClass l) => TestName -> l -> (Int32 -> [Maybe Tile]) -> 
 traceProperty name layout tiles =
   testProperty name $
     withMaxSuccess 30 $
-      forAll (vectorOf 16 step) $ \steps ->
+      forAllShrink (vectorOf 16 step) (shrinkList (const [])) $ \steps ->
         ioProperty (testTrace layout tiles steps >> pure True)
  where
   step =
@@ -1016,7 +1016,7 @@ pointerProperty :: TestTree
 pointerProperty =
   testProperty "generated pointer traces never repeat an op start or a resize start without the end between" $
     withMaxSuccess 30 $
-      forAll (vectorOf 24 step) $ \steps ->
+      forAllShrink (vectorOf 24 step) (shrinkList (const [])) $ \steps ->
         ioProperty (pointerTrace (sinkConfig (pointerConfig (Tall 1 (1 / 10) (1 / 2)) idHook)) (196, 96) (run steps) (const (pure ())) >> pure True)
  where
   step =
