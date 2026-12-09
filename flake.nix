@@ -66,6 +66,7 @@
           withHoogle = false;
           nativeBuildInputs = [
             cabal
+            pkgs.cbmc
             toolchainPkgs.fourmolu
             haskellPackages.weeder
           ];

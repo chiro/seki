@@ -115,11 +115,23 @@ static void test_transport_invalid_args(void)
     CHECK_EQ_INT(-1, sent, "empty payload with fd rejected");
     CHECK_EQ_INT(EINVAL, err, "EINVAL for empty payload with fd");
 
-    /* Overflowing fd_count in send */
+    /* Overflowing fd_count in send (both SIZE_MAX and exact CMSG_SPACE wraparound boundary) */
     err = 0;
     sent = seki_send_message(sv[0], &byte, 1, &p[0], SIZE_MAX, &err);
     CHECK_EQ_INT(-1, sent, "overflowing send fd_count rejected");
     CHECK_EQ_INT(EINVAL, err, "EINVAL for overflowing send fd_count");
+
+    err = 0;
+    size_t wrap_boundary = (SIZE_MAX - CMSG_SPACE(0)) / sizeof(int);
+    sent = seki_send_message(sv[0], &byte, 1, &p[0], wrap_boundary, &err);
+    CHECK_EQ_INT(-1, sent, "CMSG_SPACE wraparound boundary send fd_count rejected");
+    CHECK_EQ_INT(EINVAL, err, "EINVAL for CMSG_SPACE wraparound boundary send fd_count");
+
+    /* NULL fds with non-zero fd_count */
+    err = 0;
+    sent = seki_send_message(sv[0], &byte, 1, NULL, 1, &err);
+    CHECK_EQ_INT(-1, sent, "NULL fds with non-zero fd_count rejected");
+    CHECK_EQ_INT(EINVAL, err, "EINVAL for NULL fds with non-zero fd_count");
 
     /* Bad socket fd in send */
     err = 0;
@@ -144,10 +156,23 @@ static void test_transport_invalid_args(void)
     CHECK_EQ_INT(SEKI_RECV_SYSCALL_ERROR, status, "zero fd_capacity rejected");
     CHECK_EQ_INT(EINVAL, err, "EINVAL for zero fd_capacity");
 
-    /* Overflowing fd_capacity */
+    /* Overflowing fd_capacity (both SIZE_MAX and exact CMSG_SPACE wraparound boundary) */
     status = seki_receive_message(sv[1], buf, sizeof(buf), recv_fds, SIZE_MAX, &rbytes, &rfds, &err);
     CHECK_EQ_INT(SEKI_RECV_SYSCALL_ERROR, status, "overflowing fd_capacity rejected");
     CHECK_EQ_INT(EINVAL, err, "EINVAL for overflowing fd_capacity");
+
+    status = seki_receive_message(sv[1], buf, sizeof(buf), recv_fds, wrap_boundary, &rbytes, &rfds, &err);
+    CHECK_EQ_INT(SEKI_RECV_SYSCALL_ERROR, status, "CMSG_SPACE wraparound boundary fd_capacity rejected");
+    CHECK_EQ_INT(EINVAL, err, "EINVAL for CMSG_SPACE wraparound boundary fd_capacity");
+
+    /* NULL bytes or fds in receive */
+    status = seki_receive_message(sv[1], NULL, sizeof(buf), recv_fds, 4, &rbytes, &rfds, &err);
+    CHECK_EQ_INT(SEKI_RECV_SYSCALL_ERROR, status, "NULL bytes rejected in receive");
+    CHECK_EQ_INT(EINVAL, err, "EINVAL for NULL bytes in receive");
+
+    status = seki_receive_message(sv[1], buf, sizeof(buf), NULL, 4, &rbytes, &rfds, &err);
+    CHECK_EQ_INT(SEKI_RECV_SYSCALL_ERROR, status, "NULL fds rejected in receive");
+    CHECK_EQ_INT(EINVAL, err, "EINVAL for NULL fds in receive");
 
     /* Bad socket fd in receive */
     status = seki_receive_message(-1, buf, sizeof(buf), recv_fds, 4, &rbytes, &rfds, &err);
