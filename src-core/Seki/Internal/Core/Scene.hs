@@ -123,12 +123,13 @@ planScene style st areas parents = DesiredScene placements stable raiseOrder ord
   placements = Map.union (Map.fromList placed) (Map.fromList [(w, if w `Set.member` coreFullscreen st then HiddenFullscreen else Omitted) | w <- stable])
   placed =
     concat
-      [ [(w, Placed (sizePolicy (layout tiled)) r) | (w, tile) <- runLayout tiled (outputUsable area), Just r <- [inset tile]]
+      [ [(w, Placed (sizePolicy (layout tiled)) r) | (w, tile) <- runLayout tiled (outputUsable area), w `Set.member` tiledWindows, Just r <- [inset tile]]
           ++ [(w, resizing w p) | w <- integrate' (stack (workspace s)), Just g <- [Map.lookup w floats], Just p <- [floatPlacement (outputBounds area) g]]
           ++ [(w, Fullscreen (output s)) | w <- integrate' (stack (workspace s)), w `Set.member` coreFullscreen st]
       | s <- assigned
       , Just area <- [Map.lookup (output s) areas]
       , let tiled = (workspace s){stack = stack (workspace s) >>= StackSet.filter (`Map.notMember` floats)}
+            tiledWindows = Set.fromList (integrate' (stack tiled))
       ]
   inset tile
     | toInteger (rectWidth tile) <= 2 * b || toInteger (rectHeight tile) <= 2 * b = Nothing

@@ -116,6 +116,25 @@ tests =
         sceneWindows result @?= Map.fromList [(w1, Placed Crop content), (w2, Omitted), (w3, Omitted), (w4, Omitted)]
         sceneFocus result @?= Nothing
         sceneStacking result @?= [w2, w3, w4, w1]
+    , testCase "a custom layout returning unmanaged, other-workspace, or floating windows cannot inject placements" $ do
+        let st =
+              ( fromWorkspaces
+                  ( AttachedState
+                      ( StackSet
+                          (Screen (Workspace (1 :: Int) StrayLayout (Just (Stack w1 [] [w2]))) (OutputId 1))
+                          []
+                          [Workspace 2 StrayLayout (Just (Stack w4 [] []))]
+                          (Map.singleton w2 (FloatAt (OutputRect (rectAt 10 10 40 40))))
+                      )
+                      []
+                  )
+              )
+                { coreRaiseOrder = [w2]
+                }
+            result = planScene defaultSceneStyle st (Map.singleton (OutputId 1) (whole (rectangle 101 81))) Map.empty
+        sceneWindows result @?= Map.fromList [(w1, Placed Crop content), (w2, Floating (rectAt (-90) 30 40 40)), (w4, Omitted)]
+        Map.member (WindowId 999) (sceneWindows result) @?= False
+        sceneStacking result @?= [w4, w1, w2]
     , testCase "focusing a parent raises its child and grandchild above unrelated windows" $ do
         let w5 = WindowId 5
             w6 = WindowId 6
@@ -280,3 +299,8 @@ data MasterOnly = MasterOnly deriving (Show, Read)
 
 instance LayoutClass MasterOnly where
   pureLayout _ r s = [(w, r) | w <- take 1 (integrate s)]
+
+data StrayLayout = StrayLayout deriving (Show, Read)
+
+instance LayoutClass StrayLayout where
+  pureLayout _ r s = (WindowId 999, r) : (w4, r) : (w2, r) : [(w, r) | w <- integrate s]

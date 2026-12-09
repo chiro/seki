@@ -6,7 +6,7 @@ import ConfigMain (customConfig, fullConfig, mediaConfig, raiseVolume, tolerantC
 import Control.Monad (unless)
 import PortedConfig (dailyConfig, portedConfig)
 import Seki
-import Seki.Core.StackSet (differentiate, integrate, integrate')
+import Seki.Core.StackSet (Screen, Workspace, current, differentiate, hidden, integrate, integrate', layout, output, stack, tag, visible, workspace)
 import System.Exit (exitFailure)
 
 main :: IO ()
@@ -18,6 +18,9 @@ main = do
       let config = def{inputRules = [InputRule patternValue (Just Keyboard) [RepeatInfo 37 410]]}
       check "public input rule construction" (length (inputRules config) == 1)
       check "public invalid setting is explicit" (validateInputSetting (AccelSpeed (0 / 0)) == Left InvalidAccelSpeed)
+      check "zero-area input rectangle is rejected" (validateInputSetting (MapRectangle (Just (InputRectangle 0 0 0 10))) == Left InvalidRectangle)
+      check "overflowing input rectangle is rejected" (validateInputSetting (MapRectangle (Just (InputRectangle maxBound 0 1 1))) == Left InvalidRectangle)
+      check "clearing input rectangle is accepted" (validateInputSetting (MapRectangle Nothing) == Right ())
   check "public invalid matcher is explicit" (compileDevicePattern "bad\\q" == Left (InvalidPatternEscape (Just 'q')))
   check "negative size is rejected" (either Just (const Nothing) (mkSize (-1) 0) == Just (NegativeSize (-1) 0))
   case mkSize 1001 10 >>= mkRect (Point (-1920) 0) of
@@ -46,13 +49,15 @@ main = do
   check "the port cycles Tall, Mirror Tall, and Full" (layoutHook portedConfig == layouts)
   check "the port adds its lock and media keys" (all (`elem` bound portedConfig) portedKeys)
   check "the port's added keys replace no default" (length (bound portedConfig) == length (bound def) + length portedKeys)
+  check "defaultKeys includes standard xmonad swap, tab, and focusMaster bindings" (all (`elem` bound def) standardExtraDefaults)
+  check "StackSet, Screen, and Workspace observers typecheck as read-only functions" (length observerTypes == 8)
   case dailyConfig "/keymaps/daily.xkb" of
     Left err -> failWith err
     Right daily -> do
       check "the daily configuration keeps the port's workspaces and layouts" (workspaces daily == workspaces portedConfig && layoutHook daily == layouts)
       check "the daily configuration keeps the port's borders" (borders daily == borders portedConfig)
       check "the daily configuration keeps every port key" (all (`elem` bound daily) (bound portedConfig))
-      check "the daily configuration adds the scratchpad, launcher, swap, and focus-cycle keys and no others" (all (`elem` bound daily) dailyKeys && length (bound daily) == length (bound portedConfig) + length dailyKeys)
+      check "the daily configuration adds the scratchpad and launcher keys and no others" (all (`elem` bound daily) dailyKeys && length (bound daily) == length (bound portedConfig) + length dailyKeys)
       check "the daily terminal is alacritty at font size 13.33" (terminal daily == "alacritty -o font.size=13.33")
       check "the daily configuration has one alacritty scratchpad at the same font size" (map (\p -> (scratchpadName p, scratchpadCommand p)) (scratchpads daily) == [("term", "alacritty -o font.size=13.33 --class seki-scratchpad")])
       check "the scratchpad is 1280 by 800, centered on a 1920 by 1200 output" (map scratchpadGeometry (scratchpads daily) == [OutputRect padRect | Right padRect <- [mkSize 1280 800 >>= mkRect (Point 320 200)]])
@@ -65,5 +70,17 @@ main = do
   bound config = map fst (keys config config)
   layouts = Tall 1 (3 / 100) (1 / 2) ||| Mirror (Tall 1 (3 / 100) (1 / 2)) ||| Full
   portedKeys = KeyBinding (Mod4 .|. Shift) (Keysym 0x6c) : [KeyBinding (Mods 0) (Keysym symbol) | symbol <- [0x1008FF11, 0x1008FF12, 0x1008FF13, 0x1008FF02, 0x1008FF03]]
-  -- Mod-grave, Mod-p, Mod-Shift-j and k, Mod-Tab, and Mod-Shift-Tab.
-  dailyKeys = [KeyBinding Mod4 (Keysym 0x60), KeyBinding Mod4 (Keysym 0x70), KeyBinding (Mod4 .|. Shift) (Keysym 0x6a), KeyBinding (Mod4 .|. Shift) (Keysym 0x6b), KeyBinding Mod4 (Keysym 0xff09), KeyBinding (Mod4 .|. Shift) (Keysym 0xff09)]
+  -- Mod-grave and Mod-p.
+  dailyKeys = [KeyBinding Mod4 (Keysym 0x60), KeyBinding Mod4 (Keysym 0x70)]
+  standardExtraDefaults = [KeyBinding (Mod4 .|. Shift) (Keysym 0x6a), KeyBinding (Mod4 .|. Shift) (Keysym 0x6b), KeyBinding Mod4 (Keysym 0xff09), KeyBinding (Mod4 .|. Shift) (Keysym 0xff09), KeyBinding Mod4 (Keysym 0x6d)]
+  observerTypes :: [StackSet String StdLayouts -> ()]
+  observerTypes =
+    [ const () . (current :: StackSet String StdLayouts -> Screen String StdLayouts)
+    , const () . (visible :: StackSet String StdLayouts -> [Screen String StdLayouts])
+    , const () . (hidden :: StackSet String StdLayouts -> [Workspace String StdLayouts])
+    , const () . (workspace :: Screen String StdLayouts -> Workspace String StdLayouts) . current
+    , const () . (output :: Screen String StdLayouts -> OutputId) . current
+    , const () . (tag :: Workspace String StdLayouts -> String) . workspace . current
+    , const () . (layout :: Workspace String StdLayouts -> StdLayouts) . workspace . current
+    , const () . (stack :: Workspace String StdLayouts -> Maybe (Stack WindowId)) . workspace . current
+    ]

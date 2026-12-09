@@ -31,6 +31,8 @@ hookedConfig =
           [ appId =? "mpv" --> doShift "2"
           , title =? "scratch" --> doShift "9"
           , title =? "picture-in-picture" --> doFloat
+          , appId =? "focus-next" --> doF focusDown
+          , appId =? "shift-asked" --> (askWindow >>= \w -> doF (shiftWin "9" w))
           , isDialog --> doSink
           ]
     }

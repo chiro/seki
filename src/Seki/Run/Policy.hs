@@ -73,7 +73,7 @@ import Seki.Internal.Core.Restore (LiveInventory (..), OutputKey (..), RestoreSt
 import Seki.Internal.Core.Scene (BorderColor (..), DesiredScene (..), OutputArea (..), SceneStyle (..), planScene)
 import Seki.Internal.Core.Scratchpad.Types (Scratchpad (..), validateScratchpads)
 import Seki.Internal.Core.StackSet (FloatGeom (..), OutputId (..), Screen (..), StackSet (..), WindowId (..), Workspace (..), integrate')
-import Seki.Internal.Core.State (CoreState (..), WorkspaceTagError, Workspaces (..), newCoreState)
+import Seki.Internal.Core.State (CoreState (..), WorkspaceTag, WorkspaceTagError, Workspaces (..), newCoreState)
 import Seki.Internal.Input (InputRule (..), SettingError, validateInputSetting)
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.RiverXkbBindingsV1 qualified as Xkb
@@ -208,12 +208,12 @@ data PolicyState i l = PolicyState
   }
 
 -- | Validate tags, binding identities and modifiers, border width, and premultiplied colors before connecting.
-newPolicy :: (Eq i) => PolicyConfig i l -> IO (Either (PolicyError i) (Policy i l))
+newPolicy :: (WorkspaceTag i) => PolicyConfig i l -> IO (Either (PolicyError i) (Policy i l))
 newPolicy config = traverse cells (initialPolicyState config)
  where
   cells st = Policy config <$> newIORef st <*> newExternalIngress <*> newIORef Nothing <*> newIORef False <*> newIORef (\_ _ _ -> pure ())
 
-initialPolicyState :: (Eq i) => PolicyConfig i l -> Either (PolicyError i) (PolicyState i l)
+initialPolicyState :: (WorkspaceTag i) => PolicyConfig i l -> Either (PolicyError i) (PolicyState i l)
 initialPolicyState config
   | Left message <- validateScratchpads (policyScratchpads config) = Left (PolicyInvalidScratchpads message)
   | Left e <- mapM_ validateInputSetting (concatMap ruleSettings (policyInputRules config)) = Left (PolicyInvalidInputSetting e)

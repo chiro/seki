@@ -149,7 +149,7 @@ data Config l = Config
   , terminal :: String
   -- ^ The shell command that Mod-Shift-Return launches in 'defaultKeys'.
   , workspaces :: [String]
-  -- ^ The workspace tags, in order. The list must be non-empty and hold no duplicate tags.
+  -- ^ The workspace tags, in order. The list must be non-empty, hold no duplicate tags, and contain no empty or NUL tags.
   , layoutHook :: l
   -- ^ The layout every workspace starts with.
   , keys :: Config l -> Bindings l
@@ -210,7 +210,12 @@ defaultKeys config =
   , key (Mods 0) 0x20 (Core.sendMessage NextLayout)
   , key (Mods 0) 0x6a (Core.windows StackSet.focusDown)
   , key (Mods 0) 0x6b (Core.windows StackSet.focusUp)
+  , key (Mods 0) 0xff09 (Core.windows StackSet.focusDown)
+  , key Shift 0xff09 (Core.windows StackSet.focusUp)
+  , key (Mods 0) 0x6d (Core.windows StackSet.focusMaster)
   , key (Mods 0) 0xff0d (Core.windows StackSet.swapMaster)
+  , key Shift 0x6a (Core.windows StackSet.swapDown)
+  , key Shift 0x6b (Core.windows StackSet.swapUp)
   , key (Mods 0) 0x68 (Core.sendMessage Shrink)
   , key (Mods 0) 0x6c (Core.sendMessage Expand)
   , key (Mods 0) 0x2c (Core.sendMessage (IncMasterN 1))

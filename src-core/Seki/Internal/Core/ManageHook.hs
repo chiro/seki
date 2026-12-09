@@ -118,6 +118,7 @@ composeAll = mconcat
 idHook :: (Monoid m) => m
 idHook = mempty
 
+-- | Lift a pure state transformation into a 'Query' returning an 'Endo', xmonad's @doF@.
 doF :: (s -> s) -> Query (Endo s)
 doF = pure . Endo
 

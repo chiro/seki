@@ -95,7 +95,7 @@ See the [CLI & Launcher Reference](../reference/cli.md) for details on delivery 
 
 ## Starting from the daily-use example
 
-[`test-public/PortedConfig.hs`](../../test-public/PortedConfig.hs) contains `dailyConfig`, a complete working configuration ported from xmonad. It configures Waybar, `swaybg`, `swayidle`/`swaylock`, `fcitx5`, an Alacritty scratchpad on `` Mod-` ``, keyboard/touchpad input rules, and extra xmonad-style bindings (`Mod-p`, `Mod-Shift-j`/`k`, `Mod-Tab`).
+[`test-public/PortedConfig.hs`](../../test-public/PortedConfig.hs) contains `dailyConfig`, a complete working configuration ported from xmonad. It configures Waybar, `swaybg`, `swayidle`/`swaylock`, `fcitx5`, an Alacritty scratchpad on `` Mod-` ``, keyboard/touchpad input rules, and a launcher binding (`Mod-p`).
 
 > **Note:** `dailyConfig` includes example commands (`waybar`, `swaybg`, `swayidle`, `swaylock`, `fcitx5`, `alacritty`, `wmenu-run`/`dmenu_run`, `amixer`, `brightnessctl`) plus a specific wallpaper path, touchpad name, and font size. Install the tools you want and edit those values in your copy.
 

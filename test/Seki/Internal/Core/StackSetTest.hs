@@ -130,6 +130,23 @@ tests =
             withCurrentWindow n x $ \w -> hiddenSpaces (focusWindow w x) === hiddenSpaces x
         , testProperty "focusWindow_identity" $ \(x :: T) ->
             forAll (arbitrary `suchThat` (not . (`member` x))) $ \w -> focusWindow w x === x
+        , testCase "focusWindow terminates unchanged when duplicate tags hide the target window" $ do
+            let w1 = WindowId 1
+                w2 = WindowId 2
+                dupNonEmpty =
+                  StackSet
+                    (Screen (Workspace (1 :: Int) () (Just (Stack w1 [] []))) (OutputId 1))
+                    []
+                    [Workspace 1 () (Just (Stack w2 [] []))]
+                    Map.empty
+                dupEmpty =
+                  StackSet
+                    (Screen (Workspace (1 :: Int) () Nothing) (OutputId 1))
+                    []
+                    [Workspace 1 () (Just (Stack w2 [] []))]
+                    Map.empty
+            focusWindow w2 dupNonEmpty @?= dupNonEmpty
+            focusWindow w2 dupEmpty @?= dupEmpty
         ]
     , testGroup
         "GreedyView"

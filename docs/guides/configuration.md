@@ -35,7 +35,7 @@ main = seki def
 Before connecting to river, seki validates your configuration and exits with an error if it finds:
 
 - duplicate key or pointer bindings, or locked/unknown modifier bits;
-- an empty `workspaces` list or duplicate workspace tags;
+- an empty `workspaces` list, duplicate workspace tags, or empty/NUL workspace tags;
 - negative `borderWidth`, or `BorderColor` channels whose RGB values exceed alpha (`BorderColor` uses unsigned 32-bit premultiplied RGBA);
 - invalid `inputRules` or `scratchpads` definitions.
 
@@ -146,7 +146,7 @@ manageHook = composeAll
   ]
 ```
 
-Available predicates and actions include `appId`, `title`, `isDialog`, `(=?)`, `(-->)`, `doFloat`, `doSink`, `doShift`, and `idHook`. See Haddock (`Seki`) for exact types.
+Available predicates and actions include `askWindow`, `appId`, `title`, `isDialog`, `(=?)`, `(-->)`, `doF`, `doFloat`, `doSink`, `doShift`, and `idHook`. See Haddock (`Seki`) for exact types.
 
 ### Floating and fullscreen actions
 

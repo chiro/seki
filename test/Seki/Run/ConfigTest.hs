@@ -51,16 +51,16 @@ tests lock =
         assertEqual "layout" (Choose CL tall (Choose CL (Mirror tall) Full)) (layoutHook def)
         assertEqual "border width" 2 (borderWidth (borders def))
         assertEqual "fixed group" True (bindingsUseFixedLayout def)
-        assertEqual "binding count" 37 (length (keys def def))
+        assertEqual "binding count" 42 (length (keys def def))
         policy <- prepareConfig def >>= either (assertFailure . show) pure
-        assertEqual "lowered fixed group" (replicate 37 (Just 0)) (map riverKeyBindingLayoutOverride (riverKeyBindings (policyRuntimeHandlers policy)))
+        assertEqual "lowered fixed group" (replicate 42 (Just 0)) (map riverKeyBindingLayoutOverride (riverKeyBindings (policyRuntimeHandlers policy)))
     , testCase "final overrides reach keys and wire binding identity" $ do
         let config = def{modMask = Mod1, terminal = "custom-terminal", workspaces = ["a", "b"], bindingsUseFixedLayout = False}
         assertEqual "terminal action" [Action.Spawn "custom-terminal"] (intents (press config Shift 0xff0d initial))
         policy <- prepareConfig config >>= either (assertFailure . show) pure
         let bindings = riverKeyBindings (policyRuntimeHandlers policy)
         assertEqual "all modifiers" [River.RiverSeatV1ModifiersFlags 9, River.RiverSeatV1ModifiersFlags 9] (map riverKeyBindingModifiers (take 2 bindings))
-        assertEqual "no fixed layout" (replicate 23 Nothing) (map riverKeyBindingLayoutOverride bindings)
+        assertEqual "no fixed layout" (replicate 28 Nothing) (map riverKeyBindingLayoutOverride bindings)
         assertEqual "overridden tags" "b" (currentTag (press config (Mods 0) 0x32 (stateWithTags ["a", "b"])))
     , testCase "every default action changes the intended core state" $ do
         assertEqual "spawn" [Action.Spawn "foot"] (intents (press def Shift 0xff0d initial))
@@ -69,7 +69,12 @@ tests lock =
         assertEqual "exit" [Action.ExitSession] (intents (press def Shift 0x71 initial))
         assertEqual "focus down" (Just (StackSet.WindowId 3)) (focused (press def (Mods 0) 0x6a initial))
         assertEqual "focus up" (Just (StackSet.WindowId 1)) (focused (press def (Mods 0) 0x6b initial))
+        assertEqual "tab focus down" (Just (StackSet.WindowId 3)) (focused (press def (Mods 0) 0xff09 initial))
+        assertEqual "shift-tab focus up" (Just (StackSet.WindowId 1)) (focused (press def Shift 0xff09 initial))
+        assertEqual "focus master" (Just (StackSet.WindowId 1)) (focused (press def (Mods 0) 0x6d initial))
         assertEqual "swap master" [2, 1, 3] (windowNumbers (press def (Mods 0) 0xff0d initial))
+        assertEqual "swap down" [1, 3, 2] (windowNumbers (press def Shift 0x6a initial))
+        assertEqual "swap up" [2, 1, 3] (windowNumbers (press def Shift 0x6b initial))
         assertEqual "shrink" (47 / 100) (ratio (press def (Mods 0) 0x68 initial))
         assertEqual "expand" (53 / 100) (ratio (press def (Mods 0) 0x6c initial))
         assertEqual "more masters" 2 (masters (press def (Mods 0) 0x2c initial))
@@ -156,12 +161,17 @@ tests lock =
         withProcessExclusive lock $
           bracket (lookupEnv "WAYLAND_DISPLAY") restore $ \_ -> do
             setEnv "WAYLAND_DISPLAY" "/this-wayland-display-does-not-exist"
+            patternValue <- either (fail . show) pure (compileDevicePattern (Text.pack "*"))
             mapM_
               invalid
               [ def{modMask = Mods 16}
               , def{modMask = Mods 0x100}
               , def{workspaces = []}
+              , def{workspaces = [""]}
+              , def{workspaces = ["1", "a\0b"]}
               , def{workspaces = ["same", "same"]}
+              , def{inputRules = [InputRule patternValue Nothing [MapRectangle (Just (InputRectangle 0 0 0 10))]]}
+              , def{inputRules = [InputRule patternValue Nothing [MapRectangle (Just (InputRectangle maxBound 0 1 1))]]}
               , def{borders = (borders def){borderWidth = -1}}
               , def{borders = (borders def){focusedBorderColor = BorderColor 2 0 0 1}}
               , def{keys = \_ -> [(KeyBinding Mod4 (Keysym 1), pure ()), (KeyBinding Mod4 (Keysym 1), pure ())]}

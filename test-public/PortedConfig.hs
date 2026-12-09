@@ -38,9 +38,8 @@ everything above and differs from xmonad.hs in these further ways:
 * alacritty runs at font size 13.33. On X11 it multiplied its configured size
   8 by 1.667, the scale it derives from the panel's 162 DPI. river's output
   scale is 1, so the port passes the scaled size.
-* Mod-p, Mod-Shift-j and k, Mod-Tab, and Mod-Shift-Tab are xmonad defaults
-  that 'defaultKeys' lacks. Mod-p runs @wmenu-run@, a Wayland dmenu, and falls
-  back to @dmenu_run@.
+* Mod-p is an xmonad default that 'defaultKeys' lacks. Mod-p runs @wmenu-run@,
+  a Wayland dmenu, and falls back to @dmenu_run@.
 * The keyboard and touchpad settings come from xorg.conf.d and xset and move
   into input rules. Compile the keymap file 'dailyConfig' is given from the
   X11 settings with @xkbcli compile-keymap --rules evdev --model pc105 --layout
@@ -111,8 +110,4 @@ dailyConfig keymap = do
       [ (KeyBinding (Mod4 .|. Shift) (Keysym 0x6c), spawn "swaylock")
       , (KeyBinding Mod4 (Keysym 0x60), toggleScratchpad "term")
       , (KeyBinding Mod4 (Keysym 0x70), spawn "wmenu-run || dmenu_run")
-      , (KeyBinding (Mod4 .|. Shift) (Keysym 0x6a), windows swapDown)
-      , (KeyBinding (Mod4 .|. Shift) (Keysym 0x6b), windows swapUp)
-      , (KeyBinding Mod4 (Keysym 0xff09), windows focusDown)
-      , (KeyBinding (Mod4 .|. Shift) (Keysym 0xff09), windows focusUp)
       ]

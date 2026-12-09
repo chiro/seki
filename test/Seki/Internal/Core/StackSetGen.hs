@@ -44,7 +44,7 @@ import Seki.Internal.Core.Layout (CLR (..), ChangeLayout (..), Choose (..), IncM
 import Seki.Internal.Core.ManageHook (noWindowProps)
 import Seki.Internal.Core.PointerOp (HEdge (..), OpId, OpInput (..), OpKind (..), OpOrigin (..), OpRequest (..), ResizeEdges (..), SeatId (..), SizeBounds (..), VEdge (..), firstOpId, nextOpId)
 import Seki.Internal.Core.StackSet
-import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Workspaces (..), addOutput, newCoreState, removeOutput)
+import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), WorkspaceTag, Workspaces (..), addOutput, newCoreState, removeOutput)
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Internal.Layout.Tall (Tall (..))
 import Test.QuickCheck (
@@ -94,7 +94,7 @@ instance Arbitrary T where
 {- | Attach @n@ distinct outputs to a fresh core state over the given tags. @n@
 must lie between 1 and the number of tags.
 -}
-attach :: (Eq i, Show i) => Int -> l -> [i] -> StackSet i l
+attach :: (WorkspaceTag i, Show i) => Int -> l -> [i] -> StackSet i l
 attach n l ts = case foldl (flip addOutput) initial (map (OutputId . fromIntegral) [1 .. n]) of
   AttachedState ss [] -> ss
   _ -> error "attach: every output must get a workspace"

@@ -30,7 +30,7 @@ module Seki.Internal.Input (
 ) where
 
 import Data.ByteString qualified as BS
-import Data.Int (Int32)
+import Data.Int (Int32, Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -76,7 +76,7 @@ data CurveType = CurveFallback | CurveMotion | CurveScroll deriving (Eq, Ord, Sh
 -- | A keyboard layout of the device's keymap, by 0-based index or by name.
 data LayoutSelection = LayoutByIndex Int32 | LayoutByName Text deriving (Eq, Show)
 
--- | A rectangle in global logical coordinates: x, y, width, and height.
+-- | A positive-area rectangle in global logical coordinates whose far edges fit in 'Int32': x, y, width, and height.
 data InputRectangle = InputRectangle Int32 Int32 Int32 Int32 deriving (Eq, Show)
 
 {- | A custom acceleration curve: the movement it applies to, the positive
@@ -269,7 +269,12 @@ validateInputSetting setting = case setting of
   RepeatInfo rate delay | rate < 0 || delay < 0 -> Left NegativeRepeat
   ScrollFactor factor | not (finite factor) || factor < 0 || factor > 8388607.99609375 || (factor > 0 && factor * 256 <= 0.5) -> Left InvalidScrollFactor
   MapOutput (Just name) | Text.null name || Text.any (== '\0') name -> Left EmptyOutputName
-  MapRectangle (Just (InputRectangle _ _ width height)) | width < 0 || height < 0 -> Left InvalidRectangle
+  MapRectangle (Just (InputRectangle x y width height))
+    | width <= 0
+        || height <= 0
+        || fromIntegral x + fromIntegral width > maxInt32
+        || fromIntegral y + fromIntegral height > maxInt32 ->
+        Left InvalidRectangle
   CalibrationMatrix values | length values /= 6 || any (not . finite) values -> Left InvalidMatrix
   AccelSpeed speed | not (finite speed) || speed < -1 || speed > 1 -> Left InvalidAccelSpeed
   Acceleration (AccelerationCurves curves) | null curves || length curves > 3 || any invalidCurve curves || length (map (\(AccelCurve kind _ _) -> kind) curves) /= length (unique (map (\(AccelCurve kind _ _) -> kind) curves)) -> Left InvalidCurve
@@ -280,5 +285,6 @@ validateInputSetting setting = case setting of
   _ -> Right ()
  where
   unique = foldr (\v acc -> if v `elem` acc then acc else v : acc) []
+  maxInt32 = fromIntegral (maxBound :: Int32) :: Int64
   finite value = not (isNaN value || isInfinite value)
   invalidCurve (AccelCurve _ step points) = not (finite step) || step <= 0 || length points < 2 || length points > 64 || any (\value -> not (finite value) || value < 0) points
