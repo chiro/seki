@@ -87,7 +87,10 @@ Default modifier: `Mod4` (Super).
 | `Mod-Shift-c` | Close focused window |
 | `Mod-Space` | Cycle layout (`Tall`, `Mirror Tall`, `Full`) |
 | `Mod-j` / `Mod-k` | Focus next / previous window |
+| `Mod-Tab` / `Mod-Shift-Tab` | Focus next / previous window |
+| `Mod-m` | Focus master window |
 | `Mod-Return` | Swap focused window with master |
+| `Mod-Shift-j` / `Mod-Shift-k` | Swap focused window with next / previous window |
 | `Mod-h` / `Mod-l` | Shrink / expand master area |
 | `Mod-,` / `Mod-.` | Increase / decrease master window count |
 | `Mod-t` | Push floating window back into tiling |

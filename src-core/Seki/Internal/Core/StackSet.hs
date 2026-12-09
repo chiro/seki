@@ -287,7 +287,15 @@ StackSet changes nothing.
 focusWindow :: (Eq i) => WindowId -> StackSet i l -> StackSet i l
 focusWindow w s
   | Just w == peek s = s
-  | otherwise = maybe s (\n -> until ((Just w ==) . peek) focusUp (view n s)) (findTag w s)
+  | otherwise = maybe s focusOn (findTag w s)
+ where
+  focusOn n =
+    let viewed = view n s
+     in go (length (index viewed)) viewed
+  go 0 _ = s
+  go remaining st
+    | Just w == peek st = st
+    | otherwise = go (remaining - 1) (focusUp st)
 
 -- | Swap the focused window with the one above it, wrapping at the top.
 swapUp :: StackSet i l -> StackSet i l

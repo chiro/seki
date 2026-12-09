@@ -33,7 +33,7 @@ import Seki.Internal.Core.StackSet (
   view,
  )
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), WorkspaceTagError (..), Workspaces (..), fromWorkspaces, newCoreState)
-import Seki.Internal.Input (InputRule (..), InputSetting (..), compileDevicePattern)
+import Seki.Internal.Input (InputRectangle (..), InputRule (..), InputSetting (..), SettingError (..), compileDevicePattern)
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Run.External qualified as External
@@ -141,9 +141,17 @@ testConfigErrors = do
       locked = RiverPointerBinding 0x110 (River.RiverSeatV1ModifiersFlags 16)
   assertError (PolicyPointerBindingConflict pointer) =<< newPolicy (config [1] []){policyPointerBindings = [(pointer, Move), (pointer, Move)]}
   assertError (PolicyInvalidPointerModifiers locked) =<< newPolicy (config [1] []){policyPointerBindings = [(locked, Move)]}
+  let stringConfig tags = PolicyConfig [] [] Full tags [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing (const (pure (Right ()))) (\_ -> pure ())
+  assertStringError (PolicyTagError (InvalidWorkspaceTag "")) =<< newPolicy (stringConfig [""])
+  assertStringError (PolicyTagError (InvalidWorkspaceTag "a\0b")) =<< newPolicy (stringConfig ["1", "a\0b"])
+  patternValue <- either (assertFailure . show) pure (compileDevicePattern "*")
+  assertError (PolicyInvalidInputSetting InvalidRectangle) =<< newPolicy (config [1] []){policyInputRules = [InputRule patternValue Nothing [MapRectangle (Just (InputRectangle 0 0 0 10))]]}
+  assertError (PolicyInvalidInputSetting InvalidRectangle) =<< newPolicy (config [1] []){policyInputRules = [InputRule patternValue Nothing [MapRectangle (Just (InputRectangle maxBound 0 1 1))]]}
  where
   assertError :: PolicyError Int -> Either (PolicyError Int) TestPolicy -> Assertion
   assertError expected = either (@?= expected) (const (assertFailure "expected a configuration error"))
+  assertStringError :: PolicyError String -> Either (PolicyError String) (Policy String Full) -> Assertion
+  assertStringError expected = either (@?= expected) (const (assertFailure "expected a configuration error"))
 
 testEventsAtManageStart :: Assertion
 testEventsAtManageStart =

@@ -55,6 +55,11 @@ tests =
           , (ScrollFactor (1 / 0), InvalidScrollFactor)
           , (ScrollFactor 8388608, InvalidScrollFactor)
           , (MapRectangle (Just (InputRectangle 0 0 (-1) 2)), InvalidRectangle)
+          , (MapRectangle (Just (InputRectangle 0 0 0 2)), InvalidRectangle)
+          , (MapRectangle (Just (InputRectangle 0 0 2 0)), InvalidRectangle)
+          , (MapRectangle (Just (InputRectangle (-100) 0 0 0)), InvalidRectangle)
+          , (MapRectangle (Just (InputRectangle maxBound 0 1 1)), InvalidRectangle)
+          , (MapRectangle (Just (InputRectangle 0 maxBound 1 1)), InvalidRectangle)
           , (MapOutput (Just ""), EmptyOutputName)
           , (CalibrationMatrix [1, 0], InvalidMatrix)
           , (CalibrationMatrix [1, 0, 0, 0, 1, 1 / 0], InvalidMatrix)
@@ -67,7 +72,16 @@ tests =
           ]
         mapM_
           (\setting -> assertEqual (show setting) (Right ()) (validateInputSetting setting))
-          [RepeatInfo 0 0, ScrollFactor 0, AccelSpeed (-1), AccelSpeed 1, CalibrationMatrix [1, 0, 0, 0, 1, 0], MapRectangle (Just (InputRectangle (-100) 0 0 0)), Acceleration (AccelerationCurves [AccelCurve CurveMotion 1 [0, 1]])]
+          [ RepeatInfo 0 0
+          , ScrollFactor 0
+          , AccelSpeed (-1)
+          , AccelSpeed 1
+          , CalibrationMatrix [1, 0, 0, 0, 1, 0]
+          , MapRectangle Nothing
+          , MapRectangle (Just (InputRectangle (-100) 0 1 1))
+          , MapRectangle (Just (InputRectangle (maxBound - 1) (maxBound - 1) 1 1))
+          , Acceleration (AccelerationCurves [AccelCurve CurveMotion 1 [0, 1]])
+          ]
     ]
  where
   patternOf source = either (assertFailure . show) pure (compileDevicePattern source)

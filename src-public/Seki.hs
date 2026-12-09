@@ -49,6 +49,7 @@ module Seki (
   resetScratchpad,
   ManageHook,
   Query,
+  askWindow,
   appId,
   title,
   isDialog,
@@ -56,6 +57,7 @@ module Seki (
   (-->),
   composeAll,
   idHook,
+  doF,
   doShift,
   doSink,
   doFloat,
@@ -89,7 +91,7 @@ import Seki.Core.StackSet (OutputId, Stack (..), StackSet, WindowId, focusDown, 
 import Seki.Input
 import Seki.Internal.Config (Action, Bindings, BorderColor (..), BorderConfig (..), Button (..), Config (..), KeyBinding (..), Keysym (..), ManageHook, Mods (..), PointerAction (..), PointerBinding (..), PointerBindings, StdLayouts, additionalKeys, def, defaultKeys, defaultManageHook, defaultPointerBindings, removeKeys, pattern Button1, pattern Button2, pattern Button3, pattern Control, pattern Mod1, pattern Mod3, pattern Mod4, pattern Mod5, pattern Shift)
 import Seki.Internal.Core.Action qualified as Core
-import Seki.Internal.Core.ManageHook (Query, appId, composeAll, idHook, isDialog, title, (-->), (=?))
+import Seki.Internal.Core.ManageHook (Query, appId, askWindow, composeAll, idHook, isDialog, title, (-->), (=?))
 import Seki.Internal.Core.ManageHook qualified as Core
 import Seki.Internal.Core.Scratchpad.Types (Scratchpad (..))
 import Seki.Layout.Full
@@ -135,6 +137,10 @@ spawnOnce = Core.spawnOnce
 -- | Ask river to close the focused window.
 kill :: Action l ()
 kill = Core.kill
+
+-- | Apply a pure 'StackSet' transformation to the state, as xmonad's @doF@ does.
+doF :: (StackSet String l -> StackSet String l) -> ManageHook l
+doF = Core.doF
 
 -- | Move the new window to the workspace with this tag, keeping focus where it was.
 doShift :: String -> ManageHook l

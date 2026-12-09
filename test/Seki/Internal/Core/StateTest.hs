@@ -48,6 +48,11 @@ tests =
         "construction"
         [ testCase "rejects an empty tag list" $
             newCoreState () ([] :: [Int]) @?= Left NoWorkspaceTags
+        , testCase "rejects empty or NUL workspace tags" $ do
+            newCoreState () [""] @?= Left (InvalidWorkspaceTag "")
+            newCoreState () ["1", ""] @?= Left (InvalidWorkspaceTag "")
+            newCoreState () ["1", "a\0b"] @?= Left (InvalidWorkspaceTag "a\0b")
+            newCoreState () ['\0'] @?= Left (InvalidWorkspaceTag '\0')
         , testCase "reports the first tag that repeats an earlier one" $
             newCoreState () "abcbca" @?= Left (DuplicateWorkspaceTag 'b')
         , testCase "starts headless on the first tag with the rest hidden" $

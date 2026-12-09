@@ -35,6 +35,7 @@ module Seki.Internal.Core.State (
   CoreState (..),
   Workspaces (..),
   HeadlessWorkspaces (..),
+  WorkspaceTag (..),
   WorkspaceTagError (..),
   newCoreState,
   fromWorkspaces,
@@ -54,10 +55,13 @@ module Seki.Internal.Core.State (
 ) where
 
 import Control.Monad (mfilter)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as Text
 import Seki.Internal.Core.PointerOp (OpId, OpInput (..), OpOrigin (..), OpRequest (..), PointerOp (..), SeatId, firstOpId, nextOpId, opBox)
 import Seki.Internal.Core.Scratchpad.Types (ScratchpadState (..))
 import Seki.Internal.Core.StackSet (
@@ -115,18 +119,35 @@ data HeadlessWorkspaces i l = HeadlessWorkspaces
   }
   deriving (Eq, Show)
 
+-- | Workspace tag types whose individual tag values can be validated.
+class (Eq i) => WorkspaceTag i where
+  validWorkspaceTag :: i -> Bool
+  validWorkspaceTag _ = True
+
+instance WorkspaceTag Int
+
+instance WorkspaceTag Char where
+  validWorkspaceTag c = c /= '\0'
+
+instance WorkspaceTag String where
+  validWorkspaceTag tag = not (null tag) && '\0' `notElem` tag
+
+instance WorkspaceTag Text where
+  validWorkspaceTag tag = not (Text.null tag) && not (Text.any (== '\0') tag)
+
 -- | Why a configured tag list was rejected.
-data WorkspaceTagError i = NoWorkspaceTags | DuplicateWorkspaceTag i
+data WorkspaceTagError i = NoWorkspaceTags | DuplicateWorkspaceTag i | InvalidWorkspaceTag i
   deriving (Eq, Show)
 
 {- | Validate the configured tags and start headless on the first one, with
 the rest hidden in order and every workspace empty.
 -}
-newCoreState :: (Eq i) => l -> [i] -> Either (WorkspaceTagError i) (CoreState i l)
+newCoreState :: (WorkspaceTag i) => l -> [i] -> Either (WorkspaceTagError i) (CoreState i l)
 newCoreState _ [] = Left NoWorkspaceTags
-newCoreState l tags@(t : ts) = case firstRepeat [] tags of
-  Just repeated -> Left (DuplicateWorkspaceTag repeated)
-  Nothing -> Right (fromWorkspaces (HeadlessState (HeadlessWorkspaces (empty t) (map empty ts) Map.empty)))
+newCoreState l tags@(t : ts)
+  | Just invalid <- find (not . validWorkspaceTag) tags = Left (InvalidWorkspaceTag invalid)
+  | Just repeated <- firstRepeat [] tags = Left (DuplicateWorkspaceTag repeated)
+  | otherwise = Right (fromWorkspaces (HeadlessState (HeadlessWorkspaces (empty t) (map empty ts) Map.empty)))
  where
   empty i = Workspace i l Nothing
   firstRepeat _ [] = Nothing
