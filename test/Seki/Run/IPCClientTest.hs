@@ -11,7 +11,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
 import Network.Socket (Family (AF_UNIX), ShutdownCmd (ShutdownSend), SocketType (Stream), close, defaultProtocol, shutdown, socketPair)
 import Network.Socket.ByteString (sendAll)
-import Seki.Run.IPCClient (Response (..), consume)
+import Seki.Run.IPCClient (Exchange (..), Response (..), consume)
 import Seki.Run.IPCSchema (maxLineBytes)
 import System.IO.Error (ioeGetErrorString)
 import System.Timeout (timeout)
@@ -19,8 +19,6 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
 data Peer = CloseAfter | StayOpen
-
-data Mode = OneShot | Subscription
 
 tests :: TestTree
 tests =
@@ -88,8 +86,8 @@ chunksOf n bytes
 {- | Run 'consume' against a stub server that writes each chunk in its own
 send, then either half-closes or keeps the socket open.
 -}
-replies :: Mode -> Peer -> [BS.ByteString] -> IO (Either String Bool, [Response])
-replies mode peerEnd chunks =
+replies :: Exchange -> Peer -> [BS.ByteString] -> IO (Either String Bool, [Response])
+replies exchange peerEnd chunks =
   bracket (socketPair AF_UNIX Stream defaultProtocol) (\(a, b) -> close a >> close b) $ \(client, server) -> do
     void . forkIO $ do
       mapM_ (sendAll server) chunks
@@ -97,8 +95,7 @@ replies mode peerEnd chunks =
         CloseAfter -> shutdown server ShutdownSend
         StayOpen -> pure ()
     seen <- newIORef []
-    let subscription = case mode of OneShot -> False; Subscription -> True
-    outcome <- timeout 5000000 (try @IOException (consume client subscription (\r -> modifyIORef' seen (r :))))
+    outcome <- timeout 5000000 (try @IOException (consume client exchange (\r -> modifyIORef' seen (r :))))
     emitted <- reverse <$> readIORef seen
     case outcome of
       Nothing -> assertFailure "consume did not return within 5s"
