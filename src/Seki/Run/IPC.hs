@@ -1,3 +1,4 @@
+{-# LANGUAGE CApiFFI #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -19,11 +20,13 @@ import Control.Exception (IOException, bracket, bracketOnError, finally, mask, o
 import Control.Monad (forever, unless, when)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bits ((.|.))
 import Data.ByteString qualified as BS
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as Text
-import Foreign.C.Error (Errno (..), eCONNREFUSED)
+import Foreign.C.Error (Errno (..), eCONNREFUSED, throwErrnoPathIfMinus1_)
+import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.IO.Exception (IOException (..))
 import Network.Socket
@@ -41,7 +44,7 @@ import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError)
 import System.Posix.Directory qualified as Posix
 import System.Posix.Files
-import System.Posix.IO (FdOption (CloseOnExec), setFdOption)
+import System.Posix.IO (FdOption (CloseOnExec), OpenFileFlags (..), OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd, setFdOption)
 import System.Posix.Process (getProcessID)
 import System.Posix.Types (Fd (..))
 import System.Posix.User (getEffectiveUserID)
@@ -53,8 +56,9 @@ ipcPath = do
   unless (isAbsolute root) (fail "XDG_RUNTIME_DIR must be absolute")
   pure (root </> "seki" </> "ipc.sock")
 
-{- | The Linux abstract guard serializes pathname inspection, stale replacement,
-and cleanup, including two servers in the same process.
+{- | An exclusive flock(2) on a lockfile in the owner-only directory serializes
+pathname inspection, stale replacement, and cleanup. The lock belongs to the
+open file description, so it also excludes a second server in the same process.
 -}
 withEndpoint :: FilePath -> (Socket -> IO a) -> IO a
 withEndpoint path body = do
@@ -67,8 +71,7 @@ withEndpoint path body = do
   status <- getSymbolicLinkStatus dir
   unless (isDirectory status && fileOwner status == uid) (fail "unsafe IPC directory")
   unless (fileMode status `intersectFileModes` 0o077 == 0) (fail "IPC directory must have mode 0700")
-  bracket (ownedSocket) close $ \guard -> do
-    bind guard (SockAddrUnix ('\0' : path))
+  bracket (lockEndpoint (path <> ".lock")) closeFd $ \_ -> do
     existing <- try @IOException (getSymbolicLinkStatus path)
     case existing of
       Left e | isDoesNotExistError e -> pure ()
@@ -240,6 +243,21 @@ reply ident result = object ["version" .= (1 :: Int), "id" .= ident, "result" .=
 
 failure :: Text.Text -> Text.Text -> String -> Value
 failure ident code message = object ["version" .= (1 :: Int), "id" .= ident, "error" .= object ["code" .= code, "message" .= Text.take 1024 (Text.pack message)]]
+
+lockEndpoint :: FilePath -> IO Fd
+lockEndpoint lockPath = do
+  fd@(Fd raw) <- openFd lockPath ReadWrite defaultFileFlags{creat = Just 0o600, cloexec = True, nofollow = True}
+  throwErrnoPathIfMinus1_ "flock" lockPath (cFlock raw (cLockEx .|. cLockNb)) `onException` closeFd fd
+  pure fd
+
+foreign import capi unsafe "sys/file.h flock"
+  cFlock :: CInt -> CInt -> IO CInt
+
+foreign import capi unsafe "sys/file.h value LOCK_EX"
+  cLockEx :: CInt
+
+foreign import capi unsafe "sys/file.h value LOCK_NB"
+  cLockNb :: CInt
 
 ownedSocket :: IO Socket
 ownedSocket = do

@@ -125,7 +125,7 @@ fallbackSession brokenLog = withSocketTempDirectory "seki-sessions" $ \dir -> do
   case calls of
     [("/opt/seki", ["--restore", file])] -> assertBool "the state file was in the state directory" (take (length dir) file == dir)
     other -> assertFailure ("expected one exec, got " <> show other)
-  listDirectory (dir </> "seki") >>= (@?= [])
+  listDirectory (dir </> "seki") >>= (@?= ["ipc.sock.lock"])
   lines' <- reverse <$> readIORef logged
   assertBool ("the fallback is logged: " <> show lines') ("restart: exec of /opt/seki failed (user error (exec refused in tests)); restoring in this process" `elem` lines')
   assertBool ("the restored session refuses its own restart: " <> show lines') ("restart refused: no executable path was recorded at startup" `elem` lines')
