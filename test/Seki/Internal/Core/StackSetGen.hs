@@ -27,6 +27,8 @@ module Seki.Internal.Core.StackSetGen (
   DefaultLayout,
   EventStep (..),
   EventHistory (..),
+  eventSteps,
+  historyWindow,
   historyStart,
 ) where
 
