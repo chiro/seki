@@ -86,10 +86,7 @@ profileEnvironment candidate =
     Just _ ->
       readCandidateResources candidate >>= \case
         Nothing -> pure Nothing
-        Just recorded -> do
-          let overrides = resourceVariables recorded
-          inherited <- filter ((`notElem` map fst overrides) . fst) <$> getEnvironment
-          pure (Just (overrides <> inherited))
+        Just recorded -> Just . withResourceEnvironment recorded <$> getEnvironment
 
 diagnostic :: String -> IO ()
 diagnostic message = void (try @IOException (hPutStrLn stderr message))

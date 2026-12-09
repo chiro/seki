@@ -38,7 +38,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Void (Void, absurd)
 import GHC.Clock (getMonotonicTimeNSec)
 import Seki.Internal.Core.Restore (RestoreError (..), RestoreState, decodeRestoreState, encodeRestoreState, restoreMagic)
-import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, privateDirectory, resourceVariables, validatedPath, validatedProfile, validatedResources)
+import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, privateDirectory, validatedPath, validatedProfile, validatedResources, withResourceEnvironment)
 import Seki.Wire.Transport (ConnectionDiscoveryError, ConnectionTarget, discoverConnectionTarget, resolveConnectionTarget)
 import System.Directory (findExecutable, getCurrentDirectory, removeFile, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
@@ -237,19 +237,19 @@ loadRestoreFile path =
 the exec failed, which 'Void' makes a type fact.
 -}
 execRestart :: Launch -> FilePath -> IO IOException
-execRestart launch = execOverriding launch []
+execRestart launch = execWithEnvironment launch id
 
-execOverriding :: Launch -> [(String, String)] -> FilePath -> IO IOException
-execOverriding launch overrides file = case launchTarget launch of
+execWithEnvironment :: Launch -> ([(String, String)] -> [(String, String)]) -> FilePath -> IO IOException
+execWithEnvironment launch transform file = case launchTarget launch of
   Left refusal -> pure (userError (describeRefusal refusal))
   Right target ->
     either id absurd
       <$> try @IOException
         ( do
-            inherited <- filter ((`notElem` "WAYLAND_SOCKET" : map fst overrides) . fst) <$> getEnvironment
+            inherited <- filter ((/= "WAYLAND_SOCKET") . fst) <$> getEnvironment
             hFlush stdout
             hFlush stderr
-            launchExec launch target ["--restore", file] (overrides <> inherited)
+            launchExec launch target ["--restore", file] (transform inherited)
         )
 
 {- | Reap children the previous process image left behind: launch shells that
@@ -267,7 +267,7 @@ reapInheritedChildren =
 execValidatedRestart :: Launch -> ValidatedTarget -> FilePath -> IO IOException
 execValidatedRestart launch target file = mask $ \restore -> do
   let profile = validatedProfile target
-      builtFrom = resourceVariables (validatedResources target)
+      nextEnvironment = withResourceEnvironment (validatedResources target)
   previous <- try @IOException (readSymbolicLink profile)
   case previous of
     Left err | not (isDoesNotExistError err) -> pure err
@@ -279,6 +279,6 @@ execValidatedRestart launch target file = mask $ \restore -> do
       case promoted of
         Left err -> pure err
         Right () -> do
-          failure <- restore (execOverriding launch{launchTarget = Right profile} builtFrom file) `onException` rollback
+          failure <- restore (execWithEnvironment launch{launchTarget = Right profile} nextEnvironment file) `onException` rollback
           rolledBack <- try @IOException rollback
           pure (either (\err -> userError (show failure <> "; profile rollback failed: " <> show err)) (const failure) rolledBack)

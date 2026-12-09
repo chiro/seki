@@ -524,9 +524,17 @@ tests lock =
                   , launchStateDir = Right directory
                   , launchExec = \_ _ env -> writeIORef handed env >> throwIO (userError "injected exec failure")
                   }
-          _ <- withVariables (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables started) (execValidatedRestart launch target (directory </> "saved"))
+          _ <-
+            withVariables
+              ( ("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki")
+                  : ("SEKI_CONFIG_DEFAULT", "/store/old/bin/seki-default")
+                  : ("SEKI_CONFIG_ARCHIVE", "/store/old/seki-0.1.0.0.tar.gz")
+                  : ("SEKI_CONFIG_CABAL_CONFIG", "/store/old/cabal.config")
+                  : resourceVariables started
+              )
+              (execValidatedRestart launch target (directory </> "saved"))
           env <- readIORef handed
-          sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name, name `notElem` ["SEKI_CONFIG_DEFAULT", "SEKI_CONFIG_ARCHIVE"]]
+          sort [variable | variable@(name, _) <- env, "SEKI_CONFIG_" `isPrefixOf` name]
             @?= sort (("SEKI_CONFIG_LAUNCHER", "/installed/bin/seki") : resourceVariables installed)
     , testCase "a checked replacement does not depend on the old executable still existing" $
         lockedFixture "exit 0" $ \(BuildContext resources _ config state) directory -> do

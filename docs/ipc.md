@@ -112,7 +112,7 @@ cleanup. A refused liveness probe permits stale socket replacement. A successful
 timed-out, or otherwise failed probe refuses replacement. Foreign regular files
 and symlinks are rejected. Cleanup removes only the inode this server bound.
 
-`seki-wire` depends on `aeson`, `stm`, and `deepseq`. The compiler that the
+`seki-wire` depends on `aeson` and `stm`. The compiler that the
 `config-delivery` product uses for user configurations provides them. The public
 Seki configuration is unchanged.
 The release shell includes Waybar and Python. The example invokes `sekictl` with a
