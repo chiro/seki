@@ -71,31 +71,34 @@ extra-source-files:
   protocol/wayland/wayland.xml
   protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml
 extra-doc-files:
-  docs/user-configuration.md
-  docs/scratchpads.md
-  docs/input.md
   README.md
   THIRD_PARTY_NOTICES.md
-  docs/ipc.md
-  docs/integration-testing.md
-  docs/latency.md
-  docs/latency-baseline/report.md
-  docs/latency-baseline/summary.json
-  docs/latency-baseline/manifest.json
-  docs/latency-baseline/profile-summary.json
-  docs/latency-m2/report.md
-  docs/latency-m2/summary.json
-  docs/latency-m2/manifest.json
-  docs/latency-m3/report.md
-  docs/latency-m3/notes.md
-  docs/latency-m3/summary.json
-  docs/latency-m3/manifest.json
-  docs/m1-plan.md
-  docs/m2-plan.md
-  docs/m3-plan.md
-  docs/reconciliation.md
-  docs/spec.md
-  docs/wire-protocol.md
+  docs/guides/getting-started.md
+  docs/guides/configuration.md
+  docs/guides/input.md
+  docs/guides/scratchpads.md
+  docs/guides/bar-and-ipc.md
+  docs/reference/cli.md
+  docs/reference/ipc.md
+  docs/internals/spec.md
+  docs/internals/wire-protocol.md
+  docs/internals/reconciliation.md
+  docs/internals/integration-testing.md
+  docs/internals/latency.md
+  docs/history/plans/m1-plan.md
+  docs/history/plans/m2-plan.md
+  docs/history/plans/m3-plan.md
+  docs/history/latency/baseline/report.md
+  docs/history/latency/baseline/summary.json
+  docs/history/latency/baseline/manifest.json
+  docs/history/latency/baseline/profile-summary.json
+  docs/history/latency/m2/report.md
+  docs/history/latency/m2/summary.json
+  docs/history/latency/m2/manifest.json
+  docs/history/latency/m3/report.md
+  docs/history/latency/m3/notes.md
+  docs/history/latency/m3/summary.json
+  docs/history/latency/m3/manifest.json
 
 common warnings
   default-language: GHC2021

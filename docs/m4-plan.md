@@ -13,7 +13,7 @@ The packages run in order from M4-01 to M4-08, one after another.
 One box is one unit of work. Every box names the evidence that checks it. A nested box is a sub-step of the box above it.
 Check a box only when its evidence exists, such as a file, a log line, a screenshot, a test run, or a SHA. The body is a how-to. The appendices explain and record.
 Package IDs name work packages, not GitHub PR numbers. Design gates are named M4-D01 to M4-D07 and are listed in [Appendix A](#appendix-a-prototype-evidence).
-Read current behavior in [the specification](spec.md), [the M3 plan](m3-plan.md), and [integration-testing.md](integration-testing.md).
+Read current behavior in [the specification](internals/spec.md), [the M3 plan](history/plans/m3-plan.md), and [integration-testing.md](internals/integration-testing.md).
 
 The program runs `skills/poteto-mode/playbooks/autopilot-stack.md` from the installed plugin.
 The operator merges every PR. Every owner stops at merge-ready. Work runs serially in one linear stack, because almost every package edits `src-public/Seki.hs`, `src-core/Seki/Internal/Config.hs`, `src/Seki/Run/Policy.hs`, and `seki.cabal`.
@@ -23,7 +23,7 @@ In this plan, "trunk" and "parent" both mean the head of the package before the 
 
 Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.
 
-Every new budget below is a proposed acceptance target, not a measurement. The existing budgets from [latency.md](latency.md) stay in force. They are pure p99 below 2 ms, manage and render sequence p99 below 10 ms, maximum stop-the-world pause below 10 ms, and M3 wake, IPC, and toggle p99 below 50 ms.
+Every new budget below is a proposed acceptance target, not a measurement. The existing budgets from [latency.md](internals/latency.md) stay in force. They are pure p99 below 2 ms, manage and render sequence p99 below 10 ms, maximum stop-the-world pause below 10 ms, and M3 wake, IPC, and toggle p99 below 50 ms.
 Every package uses one regression margin. Take the median, across rounds, of each revision's manage and render sequence p99. The head fails when its median exceeds the parent's by more than 0.2 ms. A ratio would flake, because five m3 nonmoving trials of one revision already span 0.2255 ms to 0.2961 ms.
 Compare revisions with the same compiler, compositor, workload, collector, and host.
 
@@ -39,7 +39,7 @@ Compare revisions with the same compiler, compositor, workload, collector, and h
   - [ ] `skills/swarm/SKILL.md`
   - [ ] `skills/poteto-mode/playbooks/opening-a-pr.md`
   - [ ] `skills/architect/SKILL.md`, `skills/how/SKILL.md`, `skills/tdd/SKILL.md`, `skills/deslop/SKILL.md`, and `skills/no-comments/SKILL.md`
-- [ ] Read [integration-testing.md](integration-testing.md) at program start. It is the driver for every live lane, because the repository has no project driver skill.
+- [ ] Read [integration-testing.md](internals/integration-testing.md) at program start. It is the driver for every live lane, because the repository has no project driver skill.
 - [ ] Arm the hourly audit tick as a real `/loop` in dynamic mode, which schedules its own wake-up rather than blocking on a sleep. Never leave the cadence to memory.
 - [ ] Use this tick prompt, verbatim. "Re-read the execution playbook from the installed plugin and the standing objective. Audit the operation against both and fix drift in this tick. Probe every active lane and judge progress by side effects only. Stand down a stuck lane and dispatch its replacement now. Then post a short status message to the operator in chat only when the audit found a tracked change that no earlier status message reported, such as a PR opened, a code-ready head, a round launched or closed, a verdict, a merge, a stuck agent and the action taken, a blocker added or cleared, or a decision only the operator can make. Name every such change and nothing else. Do not repeat a table, the merged list, or an unchanged blocker. If the audit found none, end the turn with no reply text. Either way, log this tick's row in your decision trail. The row names the items reported, or none."
 - [ ] On the operator's hold or stand-down, send every owner a zero-writes order at once.
@@ -639,7 +639,7 @@ The contrib set is a first cut chosen for a first release. It is two layouts, fo
 
 ## Appendix D. Links and reading list
 
-Read [spec.md](spec.md) sections 3.6 and 3.8 before M4-03 through M4-05, and section 5.2 before M4-02. Read [ipc.md](ipc.md) before M4-02 and M4-04. Read [latency.md](latency.md) before any perf gate. Read issue #90 before M4-02.
+Read [spec.md](internals/spec.md) sections 3.6 and 3.8 before M4-03 through M4-05, and section 5.2 before M4-02. Read [ipc.md](reference/ipc.md) before M4-02 and M4-04. Read [latency.md](internals/latency.md) before any perf gate. Read issue #90 before M4-02.
 
 M4-02, M4-03, M4-04, and M4-06 change core types or the launcher and get `skills/architect/SKILL.md` before code. M4-02 and M4-03 also get `skills/how/SKILL.md` first. Run `skills/interrogate/SKILL.md` on M4-02 and M4-03, where a wrong shape is costly to undo.
 

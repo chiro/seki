@@ -10,10 +10,10 @@ The review findings are tracked in [Open design issues](#9-open-design-issues).
 All seven are Verified against their required regressions, and every
 [exit criterion](#6-exit-criteria) is met. M1 is complete.
 
-The [README](../README.md#project-direction) describes the current public API.
-The [wire and runtime reference](wire-protocol.md) and
-[integration guide](integration-testing.md) describe the implementation through
-WP10. The [latency report](latency-baseline/report.md) retains historical
+The [README](../../../README.md#configuration) describes the current public API.
+The [wire and runtime reference](../../internals/wire-protocol.md) and
+[integration guide](../../internals/integration-testing.md) describe the implementation through
+WP10. The [latency report](../latency/baseline/report.md) retains historical
 latency and GC evidence. The [coverage ledger](#91-regression-coverage-and-closeout)
 links the regression evidence and records the closeout checks.
 
@@ -118,10 +118,10 @@ Property disposition for M1 is explicit:
   public floating actions, scene generation, and interactive movement to M2.
 
 The module header of
-[StackSetTest](../test/Seki/Internal/Core/StackSetTest.hs) records each
+[StackSetTest](../../../test/Seki/Internal/Core/StackSetTest.hs) records each
 replaced or excluded property, and the
-[TallTest](../test/Seki/Internal/Layout/TallTest.hs) and
-[FullTest](../test/Seki/Internal/Layout/FullTest.hs) headers record the layout
+[TallTest](../../../test/Seki/Internal/Layout/TallTest.hs) and
+[FullTest](../../../test/Seki/Internal/Layout/FullTest.hs) headers record the layout
 adaptations. Every other property is ported under its xmonad name. Of the 121
 `prop_*` definitions in xmonad 0.18.1's `tests/Properties`, 108 are ported by
 name and 12 are replaced or excluded. The remaining `prop_promote_reversible`
@@ -224,7 +224,7 @@ owns the ordering of callbacks and key actions.
 The implemented Cabal component graph is acyclic. The private `seki-wire`
 library depends on private `seki-core`, and the public `seki` library depends
 on both. The public library exposes the six modules listed in
-[the specification](spec.md#51-configuration--program-the-shape-of-the-public-api).
+[the specification](../../internals/spec.md#51-configuration--program-the-shape-of-the-public-api).
 Tests address internal libraries directly. Each shared core or wire
 implementation module belongs to its own private library.
 `test-public/ConfigMain.hs` checks a downstream-style import, and
@@ -418,7 +418,7 @@ settled for its new rectangle, show that selection at its last settled size
 and the desired top-left. A prototype on river 0.5.0 compared this with
 retaining the previous selection. Both rendered correctly with a deliberately
 delayed client. Showing the new selection keeps it aligned with StackSet
-focus. See [Scene reconciliation](reconciliation.md) for the experiment.
+focus. See [Scene reconciliation](../../internals/reconciliation.md) for the experiment.
 If the desired dimensions change while a proposal is in flight, retain only
 the latest desired rectangle, finish the current render sequence safely, and
 request another manage sequence with `manage_dirty` after sequence completion.
@@ -731,7 +731,7 @@ Performance measurements are a manual/release evidence gate, not a flaky
 wall-clock assertion in ordinary unit CI. Pure allocation/regression checks may
 still run in CI.
 
-Implementation and reproduction are documented in [latency.md](latency.md).
+Implementation and reproduction are documented in [latency.md](../../internals/latency.md).
 The opt-in `seki-latency` executable and `tools/latency/run.py` retain raw
 measurements and generate the repeated-trial report; collector selection remains
 an evidence gate.
@@ -1104,13 +1104,13 @@ last of them.
 
 | Decision | Regression evidence |
 |---|---|
-| M1-D01 | `testLayerFocus` in [ReconcileTest](../test/Seki/Run/ReconcileTest.hs) covers key-action reclaim, its border transition and the following `focus_none`, and exclusive focus ignoring both a click and a focus key. `testFamilies` in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) covers click reclaim, its focused border, the focus request resent after `focus_none`, and a new window leaving layer focus in place. The live `m1-layer-focus` scenario in [M1.hs](../integration/Seki/Integration/M1.hs) maps an on-demand layer surface on real river. It checks that a new window and a layout message keep keyboard input with the layer, and that a click and a focus key each return it to a window after river's `focus_none`. |
-| M1-D02 | "Full shows only a smaller focused commit and focus cycling hides it" in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) covers three windows under Full and focus cycling. "a custom layout omitting windows hides them" in [SceneTest](../test/Seki/Internal/Core/SceneTest.hs) covers a custom omitting layout. `testLayouts` in [ReconcileTest](../test/Seki/Run/ReconcileTest.hs) covers Tall → Full → Tall with no proposal to omitted windows. The live `m1-layout-cycle` scenario checks the same transitions in pixels. |
-| M1-D03 | [SceneTest](../test/Seki/Internal/Core/SceneTest.hs) covers a focused parent with a child and grandchild above unrelated shown windows, a focused child with an unrelated shown window, a parent on another workspace, a closed parent, and hidden relatives below every shown window. `testFamilies` in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) checks that a raise leaves the workspace stack order unchanged. |
-| M1-D04 | [TallTest](../test/Seki/Internal/Layout/TallTest.hs) covers one-pixel rectangles and extreme ratios through Mirror. "one-pixel Tall and Mirror Tall scenes omit every zero tile" and the generated scene property in [SceneTest](../test/Seki/Internal/Core/SceneTest.hs) cover omission and focus. The generated Full, Tall, and Mirror Tall traces in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) assert that no degenerate tile is proposed or shown, focus only a shown settled window, and end in recovery. `testSettlement` in [ReconcileTest](../test/Seki/Run/ReconcileTest.hs) covers `clear_focus` and the `manage_dirty` recovery path. |
-| M1-D05 | `testSingleTall` in [ReconcileTest](../test/Seki/Run/ReconcileTest.hs) covers a single Tall window. `testSettlement` covers Full's selected window over a usable area that an exclusive zone reduced to 100x80 on a 1000x1000 output, flagged in the same sequence as its first proposal. `testLayouts` covers both tiles of a Tall split. The live probe does not observe xdg tiled states. |
-| M1-D06 | "Full focuses a new child and hides it when its parent is refocused" in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) pins M1's tiled dialogs. M2 changes it deliberately when it floats dialogs. |
-| M1-D07 | [SceneTest](../test/Seki/Internal/Core/SceneTest.hs) checks the exact border inset of every placed window and degenerate tiles of at most `2b`. `testSettlement` and `testLayouts` in [ReconcileTest](../test/Seki/Run/ReconcileTest.hs) check the request-level content, border, and accepted oversized commit. `checkBorder` in [M1.hs](../integration/Seki/Integration/M1.hs) checks real border pixels outside the content of conforming clients in every M1 scenario. |
+| M1-D01 | `testLayerFocus` in [ReconcileTest](../../../test/Seki/Run/ReconcileTest.hs) covers key-action reclaim, its border transition and the following `focus_none`, and exclusive focus ignoring both a click and a focus key. `testFamilies` in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) covers click reclaim, its focused border, the focus request resent after `focus_none`, and a new window leaving layer focus in place. The live `m1-layer-focus` scenario in [M1.hs](../../../integration/Seki/Integration/M1.hs) maps an on-demand layer surface on real river. It checks that a new window and a layout message keep keyboard input with the layer, and that a click and a focus key each return it to a window after river's `focus_none`. |
+| M1-D02 | "Full shows only a smaller focused commit and focus cycling hides it" in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) covers three windows under Full and focus cycling. "a custom layout omitting windows hides them" in [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs) covers a custom omitting layout. `testLayouts` in [ReconcileTest](../../../test/Seki/Run/ReconcileTest.hs) covers Tall → Full → Tall with no proposal to omitted windows. The live `m1-layout-cycle` scenario checks the same transitions in pixels. |
+| M1-D03 | [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs) covers a focused parent with a child and grandchild above unrelated shown windows, a focused child with an unrelated shown window, a parent on another workspace, a closed parent, and hidden relatives below every shown window. `testFamilies` in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) checks that a raise leaves the workspace stack order unchanged. |
+| M1-D04 | [TallTest](../../../test/Seki/Internal/Layout/TallTest.hs) covers one-pixel rectangles and extreme ratios through Mirror. "one-pixel Tall and Mirror Tall scenes omit every zero tile" and the generated scene property in [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs) cover omission and focus. The generated Full, Tall, and Mirror Tall traces in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) assert that no degenerate tile is proposed or shown, focus only a shown settled window, and end in recovery. `testSettlement` in [ReconcileTest](../../../test/Seki/Run/ReconcileTest.hs) covers `clear_focus` and the `manage_dirty` recovery path. |
+| M1-D05 | `testSingleTall` in [ReconcileTest](../../../test/Seki/Run/ReconcileTest.hs) covers a single Tall window. `testSettlement` covers Full's selected window over a usable area that an exclusive zone reduced to 100x80 on a 1000x1000 output, flagged in the same sequence as its first proposal. `testLayouts` covers both tiles of a Tall split. The live probe does not observe xdg tiled states. |
+| M1-D06 | "Full focuses a new child and hides it when its parent is refocused" in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) pins M1's tiled dialogs. M2 changes it deliberately when it floats dialogs. |
+| M1-D07 | [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs) checks the exact border inset of every placed window and degenerate tiles of at most `2b`. `testSettlement` and `testLayouts` in [ReconcileTest](../../../test/Seki/Run/ReconcileTest.hs) check the request-level content, border, and accepted oversized commit. `checkBorder` in [M1.hs](../../../integration/Seki/Integration/M1.hs) checks real border pixels outside the content of conforming clients in every M1 scenario. |
 
 The StackSet invariant, hotplug history, and generated event-sequence
 properties run at 1000 QuickCheck cases in `cabal test all`. Unsupported client
@@ -1129,5 +1129,5 @@ The pinned command `nix develop --no-write-lock-file .#ci --command
 ci/run-integration.sh` passed in the CI `integration` job of
 [run 39114975118](https://github.com/chiro/seki/actions/runs/39114975118) on the same tree that
 [#14](https://github.com/chiro/seki/pull/14) merged. The historical
-[latency report](latency-baseline/report.md) remains the recorded latency evidence;
+[latency report](../latency/baseline/report.md) remains the recorded latency evidence;
 it does not certify a new host or toolchain.

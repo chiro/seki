@@ -4,11 +4,11 @@ The opt-in `seki-latency` diagnostic and the `tools/latency/run.py` runner
 measure manage/render sequence latency and GC behavior in repeated trials and
 generate a report. They do not change production configuration or the
 executable's RTS defaults. Three reviewed reports keep compact evidence. The
-M1 [reference report](latency-baseline/report.md) of 2026-10-18 and the M2
-[workload report](latency-m2/report.md) of 2026-10-25 alternate five trials
-per collector. The M3 [campaign report](latency-m3/report.md) interleaves five
+M1 [reference report](../history/latency/baseline/report.md) of 2026-10-18 and the M2
+[workload report](../history/latency/m2/report.md) of 2026-10-25 alternate five trials
+per collector. The M3 [campaign report](../history/latency/m3/report.md) interleaves five
 trunk and head m2 trials per collector and adds the m3 workload at head. Its
-hand-written [notes](latency-m3/notes.md) scope the noise floor and name the
+hand-written [notes](../history/latency/m3/notes.md) scope the noise floor and name the
 limiters.
 Ordinary unit CI does not enforce timing budgets.
 

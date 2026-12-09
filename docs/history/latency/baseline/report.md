@@ -67,7 +67,7 @@ failures or drops. The retained quantiles cover 61,002 sequence samples and
 assignment of compositor sequences to actions.
 
 See [summary.json](summary.json), [manifest.json](manifest.json), and the
-[reproduction manual](../latency.md). The summary includes raw-file SHA-256
+[reproduction manual](../../../internals/latency.md). The summary includes raw-file SHA-256
 fingerprints. Full raw samples, logs, RTS summaries, and the separate eventlog
 remain in ignored `artifacts/wp9/` in the measuring checkout. Repeating the
 runner recreates those artifacts; the compact summary alone cannot revalidate
