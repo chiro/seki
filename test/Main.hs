@@ -17,6 +17,7 @@ import Seki.Internal.Core.StateTest qualified as StateTest
 import Seki.Internal.InputTest qualified as InputTest
 import Seki.Internal.Layout.FullTest qualified as FullLayoutTest
 import Seki.Internal.Layout.TallTest qualified as TallTest
+import Seki.Run.BackdropTest qualified as BackdropTest
 import Seki.Run.BuildSessionTest qualified as BuildSessionTest
 import Seki.Run.ConfigTest qualified as ConfigTest
 import Seki.Run.ExternalTest qualified as ExternalTest
@@ -75,6 +76,7 @@ main =
             , InputTest.tests
             , IPCTest.tests
             , IPCClientTest.tests
+            , BackdropTest.tests
             , ExternalTest.tests
             , LatencyPureTest.tests
             , LatencyWorkloadTest.tests
