@@ -8,8 +8,8 @@ import subprocess
 def module(snapshot):
     focused = next((w for w in snapshot.get("workspaces", []) if w["focused"]), {})
     text = " ".join(str(value) for value in (
-        focused.get("tag", ""), focused.get("layout", ""),
-        snapshot.get("focused_title") or "")).strip()
+        focused.get("tag"), focused.get("layout"),
+        snapshot.get("focused_title")) if value).strip()
     keyboards = (snapshot.get("xkb") or {}).get("items", [])
     layouts = []
     for keyboard in sorted(keyboards, key=lambda k: (
