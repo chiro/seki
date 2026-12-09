@@ -26,6 +26,12 @@ class BarTest(unittest.TestCase):
                              'xkb': {'items': [{'name': 'kbd', 'state': {'layout_name': 'Japanese'}}]}})
         self.assertEqual(result['text'], '1 Tall | kbd: Japanese')
 
+    def test_missing_layout_leaves_no_placeholder_or_gap(self):
+        for layout in (None, ''):
+            result = bar.module({'workspaces': [{'focused': True, 'tag': '1', 'layout': layout}],
+                                 'focused_title': 'term'})
+            self.assertEqual(result['text'], '1 term')
+
 
 if __name__ == '__main__':
     unittest.main()
