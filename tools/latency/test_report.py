@@ -382,6 +382,12 @@ class ReportTest(unittest.TestCase):
         self.assertIn("m2 pure checksums differ across revisions", (self.path / "report.md").read_text())
 
 
+    def test_campaign_report_notes_library_hashes_cannot_confirm_sources(self):
+        self.campaign()
+        text = (self.path / "report.md").read_text()
+        self.assertIn("Linked library hashes check only that each revision's build stayed unchanged during the trials; "
+                      "they cannot confirm the source comparison, because shared libraries that depend on another local library embed their worktree path in `RUNPATH`.", text)
+
     def test_campaign_report_marks_a_failing_trial(self):
         driver = driver_for("m3")
         driver["endpoints"]["external_wake"] = [1_000_000, 70_000_000]
@@ -390,6 +396,7 @@ class ReportTest(unittest.TestCase):
         runner.report(self.path)
         text = (self.path / "report.md").read_text()
         self.assertIn("One revision ran", text)
+        self.assertNotIn("RUNPATH", text)
         self.assertIn("| FAIL |", text)
         self.assertIn("00-head-m3-normal external_wake_p99 = 70.0000 ms (budget < 50 ms)", text)
 
