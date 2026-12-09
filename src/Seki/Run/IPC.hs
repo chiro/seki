@@ -5,8 +5,9 @@
 module Seki.Run.IPC (
   withIPC,
   withIPCAt,
-  withIPCAtWithTimeout,
-  defaultReceiptTimeoutMicros,
+  withIPCAtWith,
+  IPCTimeouts (..),
+  defaultIPCTimeouts,
   ipcPath,
   unixSocketAddress,
   CommandResult (..),
@@ -127,14 +128,20 @@ withIPC logLine policy body = do
         then ioError setupError
         else logLine ("IPC unavailable: " <> show setupError <> "; continuing without IPC") >> body
 
-defaultReceiptTimeoutMicros :: Int
-defaultReceiptTimeoutMicros = 5000000
+-- | How long the server waits, in microseconds.
+newtype IPCTimeouts = IPCTimeouts
+  { sessionWaitMicros :: Int
+  -- ^ A command's application receipt from the session owner.
+  }
+
+defaultIPCTimeouts :: IPCTimeouts
+defaultIPCTimeouts = IPCTimeouts{sessionWaitMicros = 5000000}
 
 withIPCAt :: (Layout.LayoutClass l) => FilePath -> Policy String l -> IO a -> IO a
-withIPCAt = withIPCAtWithTimeout defaultReceiptTimeoutMicros
+withIPCAt = withIPCAtWith defaultIPCTimeouts
 
-withIPCAtWithTimeout :: (Layout.LayoutClass l) => Int -> FilePath -> Policy String l -> IO a -> IO a
-withIPCAtWithTimeout receiptTimeoutMicros path policy body =
+withIPCAtWith :: (Layout.LayoutClass l) => IPCTimeouts -> FilePath -> Policy String l -> IO a -> IO a
+withIPCAtWith timeouts path policy body =
   withEndpoint path $ \listener -> mask $ \restore -> do
     pid <- getProcessID
     tick <- getMonotonicTimeNSec
@@ -187,7 +194,7 @@ withIPCAtWithTimeout receiptTimeoutMicros path policy body =
               case if op == Recompile && not canBuild then Left "recompile unavailable: no installed build context" else command op of
                 Left message -> sendValue (failure ident "invalid_command" message)
                 Right action -> do
-                  answer <- submitCommandWithTimeout receiptTimeoutMicros (policyIngress policy) action
+                  answer <- submitCommandWithTimeout (sessionWaitMicros timeouts) (policyIngress policy) action
                   case answer of
                     CommandOverloaded -> sendValue (failure ident "overloaded" "command queue is full")
                     CommandClosed -> sendValue (failure ident "unavailable" "session ingress is closed")
@@ -247,7 +254,7 @@ data CommandResult = CommandOverloaded | CommandClosed | CommandTimedOut | Comma
   deriving (Eq, Show)
 
 submitCommand :: ExternalIngress (ExternalInput i l) -> Action.Action i l () -> IO CommandResult
-submitCommand = submitCommandWithTimeout defaultReceiptTimeoutMicros
+submitCommand = submitCommandWithTimeout (sessionWaitMicros defaultIPCTimeouts)
 
 submitCommandWithTimeout :: Int -> ExternalIngress (ExternalInput i l) -> Action.Action i l () -> IO CommandResult
 submitCommandWithTimeout receiptTimeoutMicros ingress action = do
