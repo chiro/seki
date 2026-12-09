@@ -18,19 +18,23 @@
         (haskellPackages.callCabal2nix "seki" ./. { })
         "--enable-optimization=2";
       configCompiler = haskellPackages.ghcWithPackages (p: with p; [
-        aeson binary bytestring containers deepseq directory filepath network
+        aeson binary bytestring containers directory filepath network
         process stm text transformers unix sekiPackage
       ]);
       configEnvironment = toolchainPkgs.writeShellApplication {
         name = "seki-config-env";
         runtimeInputs = [
           configCompiler cabal toolchainPkgs.stdenv.cc
-          toolchainPkgs.python3 toolchainPkgs.coreutils
+          toolchainPkgs.coreutils
         ];
         text = ''
           export GHC_ENVIRONMENT=-
           exec "$@"
         '';
+      };
+      configTemplates = builtins.path {
+        path = ./examples/config;
+        name = "seki-config-templates";
       };
       configLauncher = toolchainPkgs.writeShellScriptBin "seki" ''
         unset SEKI_CONFIG_CABAL_CONFIG
@@ -41,7 +45,7 @@
         export SEKI_CONFIG_GHC=${configCompiler}/bin/ghc
         export SEKI_CONFIG_CABAL=${cabal}/bin/cabal
         export SEKI_CONFIG_ENV=${configEnvironment}/bin/seki-config-env
-        export SEKI_CONFIG_TEMPLATES=${./examples/config}
+        export SEKI_CONFIG_TEMPLATES=${configTemplates}
         export SEKI_CONFIG_DEFAULT=${sekiPackage}/bin/seki-default
         exec ${sekiPackage}/bin/seki "$@"
       '';
@@ -58,7 +62,10 @@
       version = package: package.version or "unknown";
     in
     {
-      packages.${system}.config-delivery = configDelivery;
+      packages.${system} = {
+        default = configDelivery;
+        config-delivery = configDelivery;
+      };
 
       devShells.${system} = {
         unit = haskellPackages.shellFor {

@@ -1,6 +1,6 @@
 """Exercise the installed launcher from a config-delivery output with fresh state.
 
-Usage: seki-config-env python3 ci/check-product.py DELIVERY
+Usage: python3 ci/check-product.py DELIVERY
 """
 import hashlib
 import json
@@ -207,6 +207,7 @@ def prove(command, root, env, provisioned=False):
                 if provisioned:
                     assert proc_env["SEKI_CONFIG_LAUNCHER"] == str(installed / "bin/seki"), proc_env
                     assert proc_env["SEKI_CONFIG_GHC"] == older_compiler, proc_env
+                    assert "SEKI_CONFIG_DEFAULT" not in proc_env, proc_env
                 connection.close()
             finally:
                 process.kill()

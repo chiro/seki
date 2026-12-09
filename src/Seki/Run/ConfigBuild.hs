@@ -4,6 +4,7 @@ module Seki.Run.ConfigBuild (
   Resources (..),
   environmentResources,
   resourceVariables,
+  withResourceEnvironment,
   renderResources,
   parseResources,
   resource,
@@ -105,6 +106,16 @@ resourcesFrom variable = Resources <$> path "GHC" <*> path "CABAL" <*> path "ENV
 
 resourceVariables :: Resources -> [(String, FilePath)]
 resourceVariables resources = [("SEKI_CONFIG_" <> name, path resources) | (name, path) <- [("GHC", compiler), ("CABAL", cabal), ("ENV", environment), ("TEMPLATES", templates)]]
+
+{- | Replace inherited @SEKI_CONFIG_*@ variables with the given delivery's
+resources, keeping @SEKI_CONFIG_LAUNCHER@ so the next session can still query
+the installed launcher.
+-}
+withResourceEnvironment :: Resources -> [(String, String)] -> [(String, String)]
+withResourceEnvironment resources inherited =
+  resourceVariables resources <> filter (keep . fst) inherited
+ where
+  keep name = name == "SEKI_CONFIG_LAUNCHER" || not ("SEKI_CONFIG_" `List.isPrefixOf` name)
 
 renderResources :: Resources -> String
 renderResources = unlines . map (\(name, path) -> name <> "=" <> path) . resourceVariables

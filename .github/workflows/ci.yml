@@ -99,5 +99,4 @@ jobs:
       - name: Build, check, and start configurations with the installed launcher
         run: |
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
-            "$RUNNER_TEMP/seki-config-delivery/bin/seki-config-env" \
             python3 ci/check-product.py "$RUNNER_TEMP/seki-config-delivery"
