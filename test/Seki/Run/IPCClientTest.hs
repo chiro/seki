@@ -25,11 +25,11 @@ tests =
   testGroup
     "IPC client replies"
     [ testCase "one-shot result is printed as received" $
-        replies OneShot CloseAfter [line result] >>= (@?= (Right True, [Reply result]))
+        replies oneShot CloseAfter [line result] >>= (@?= (Right True, [Reply result]))
     , testCase "one-shot error reply is reported" $
-        replies OneShot CloseAfter [line failure] >>= (@?= (Right True, [ErrorReply failure]))
+        replies oneShot CloseAfter [line failure] >>= (@?= (Right True, [ErrorReply failure]))
     , testCase "one-shot stops at its first reply" $
-        replies OneShot StayOpen [line result <> line failure] >>= (@?= (Right True, [Reply result]))
+        replies oneShot StayOpen [line result <> line failure] >>= (@?= (Right True, [Reply result]))
     , testCase "subscription passes results and errors through until EOF" $
         replies Subscription CloseAfter [line result <> line failure <> line result]
           >>= (@?= (Right True, [Reply result, ErrorReply failure, Reply result]))
@@ -38,21 +38,24 @@ tests =
     , testCase "subscription EOF drops an unterminated trailing line" $
         replies Subscription CloseAfter [line result <> result] >>= (@?= (Right True, [Reply result]))
     , testCase "one-shot EOF before a reply is an error" $ do
-        replies OneShot CloseAfter [] >>= failsWith "disconnected before reply" []
-        replies OneShot CloseAfter [result] >>= failsWith "disconnected before reply" []
+        replies oneShot CloseAfter [] >>= failsWith "disconnected before reply" []
+        replies oneShot CloseAfter [result] >>= failsWith "disconnected before reply" []
+    , testCase "one-shot with no reply before its deadline is an error" $ do
+        replies (OneShot 200000) StayOpen [] >>= failsWith "no IPC reply within" []
+        replies (OneShot 200000) StayOpen [result] >>= failsWith "no IPC reply within" []
     , testCase "a reply fragmented across many reads is reassembled" $ do
         let long = sized 20000
-        replies OneShot CloseAfter (chunksOf 1000 (line long)) >>= (@?= (Right True, [Reply long]))
+        replies oneShot CloseAfter (chunksOf 1000 (line long)) >>= (@?= (Right True, [Reply long]))
     , testCase "a reply of exactly the line limit is accepted" $ do
         let limit = sized maxLineBytes
         BS.length limit @?= maxLineBytes
-        replies OneShot CloseAfter [line limit] >>= (@?= (Right True, [Reply limit]))
+        replies oneShot CloseAfter [line limit] >>= (@?= (Right True, [Reply limit]))
     , testCase "a terminated reply over the line limit is rejected" $
-        replies OneShot CloseAfter [line (sized (maxLineBytes + 1))] >>= failsWith "oversized IPC response" []
+        replies oneShot CloseAfter [line (sized (maxLineBytes + 1))] >>= failsWith "oversized IPC response" []
     , testCase "an unterminated reply over the line limit is rejected without waiting for EOF" $
         replies Subscription StayOpen [sized (maxLineBytes + 1)] >>= failsWith "oversized IPC response" []
     , testCase "malformed envelopes are rejected before printing" $ do
-        let malformed message body = replies OneShot CloseAfter [line body] >>= failsWith message []
+        let malformed message body = replies oneShot CloseAfter [line body] >>= failsWith message []
         malformed "invalid IPC response:" "{\"version\":1,"
         malformed "IPC response must be an object" "[]"
         malformed "invalid IPC response version or request ID" "{\"version\":2,\"id\":\"sekictl\",\"result\":{}}"
@@ -63,6 +66,9 @@ tests =
     , testCase "a malformed subscription reply ends the connection" $
         replies Subscription StayOpen [line result <> line "[]"] >>= failsWith "IPC response must be an object" [Reply result]
     ]
+
+oneShot :: Exchange
+oneShot = OneShot 2000000
 
 result, failure :: BS.ByteString
 result = "{\"version\":1,\"id\":\"sekictl\",\"result\":{\"focused\":\"\\u754c\"}}"

@@ -8,6 +8,7 @@ module Seki.Run.IPCClient (
   consume,
   initialReconnectDelayMicroseconds,
   maxReconnectDelayMicroseconds,
+  replyTimeoutMicroseconds,
   nextReconnectDelay,
 ) where
 
@@ -18,18 +19,26 @@ import Data.Aeson (Value (..), eitherDecodeStrict', toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as Char8
+import GHC.Clock (getMonotonicTimeNSec)
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import Seki.Run.IPC (ipcPath, unixSocketAddress)
 import Seki.Run.IPCSchema (Operation (Subscribe), Request (..), cliUsage, encodeLine, maxLineBytes, parseCLI)
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
 import System.IO (BufferMode (LineBuffering), hPutStrLn, hSetBuffering, stderr, stdout)
+import System.Timeout (timeout)
 
 initialReconnectDelayMicroseconds :: Int
 initialReconnectDelayMicroseconds = 50 * 1000
 
 maxReconnectDelayMicroseconds :: Int
 maxReconnectDelayMicroseconds = 1000 * 1000
+
+{- | Longer than the server's own 5 s waits, so its @unavailable@ reply
+normally arrives first.
+-}
+replyTimeoutMicroseconds :: Int
+replyTimeoutMicroseconds = 10 * 1000 * 1000
 
 nextReconnectDelay :: Int -> Int
 nextReconnectDelay delay =
@@ -41,7 +50,7 @@ runClient args = do
   if args == ["--help"] then putStrLn cliUsage >> exitSuccess else pure ()
   operation <- either (\message -> hPutStrLn stderr message >> exitWith (ExitFailure 64)) pure (parseCLI args)
   let subscription = operation == Subscribe
-      exchange = if subscription then Subscription else OneShot
+      exchange = if subscription then Subscription else OneShot replyTimeoutMicroseconds
   line <-
     either
       (\message -> hPutStrLn stderr message >> exitWith (ExitFailure 64))
@@ -76,20 +85,29 @@ data Response = Reply BS.ByteString | ErrorReply BS.ByteString
 
 -- | What a connection reads after its request.
 data Exchange
-  = -- | The first reply, then return.
-    OneShot
+  = -- | The first reply, within this many microseconds, then return.
+    OneShot Int
   | -- | Every reply until EOF.
     Subscription
 
 {- | Pass each framed reply to the handler. A one-shot request returns after
 its first reply; a subscription returns at EOF, reporting whether any reply
-arrived. Malformed or oversized replies, and EOF before a one-shot reply,
-raise an 'IOException'.
+arrived. Malformed or oversized replies, and EOF or the deadline before a
+one-shot reply, raise an 'IOException'.
 -}
 consume :: Socket -> Exchange -> (Response -> IO ()) -> IO Bool
-consume client exchange emit = go False BS.empty
+consume client exchange emit = do
+  receive <- case exchange of
+    Subscription -> pure (recv client)
+    OneShot micros -> do
+      deadline <- (+ fromIntegral micros * 1000) <$> getMonotonicTimeNSec
+      pure $ \size -> do
+        now <- getMonotonicTimeNSec
+        received <- if now >= deadline then pure Nothing else timeout (fromIntegral ((deadline - now) `div` 1000)) (recv client size)
+        maybe (fail ("no IPC reply within " <> show (micros `div` 1000) <> " ms; command application is unknown")) pure received
+  go receive False BS.empty
  where
-  go received pending = case BS.elemIndex 10 pending of
+  go receive received pending = case BS.elemIndex 10 pending of
     Just n -> do
       let (line, rest) = BS.splitAt n pending
       unless (n <= maxLineBytes) (fail "oversized IPC response")
@@ -103,14 +121,14 @@ consume client exchange emit = go False BS.empty
         Right _ -> fail "IPC response must be an object"
       emit response
       case exchange of
-        OneShot -> pure True
-        Subscription -> go True (BS.drop 1 rest)
+        OneShot _ -> pure True
+        Subscription -> go receive True (BS.drop 1 rest)
     Nothing
       | BS.length pending > maxLineBytes -> fail "oversized IPC response"
       | otherwise -> do
-          chunk <- recv client (min 4096 (maxLineBytes + 1 - BS.length pending))
+          chunk <- receive (min 4096 (maxLineBytes + 1 - BS.length pending))
           if BS.null chunk
             then case exchange of
-              OneShot -> fail "disconnected before reply; command application is unknown"
+              OneShot _ -> fail "disconnected before reply; command application is unknown"
               Subscription -> pure received
-            else go received (pending <> chunk)
+            else go receive received (pending <> chunk)
