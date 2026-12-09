@@ -11,7 +11,6 @@ cc -std=c11 -Wall -Wextra -Wpedantic -Werror \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
   -Icbits \
   cbits/seki_wayland_transport.c \
-  cbits/seki_keymap.c \
   test/cbits/test_cbits.c \
   -o "$scratch/test_cbits"
 

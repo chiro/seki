@@ -158,7 +158,7 @@ library seki-wire
     src-generated
   include-dirs:    cbits
   includes:        seki_wayland_transport.h
-  c-sources:       cbits/seki_wayland_transport.c cbits/seki_keymap.c
+  c-sources:       cbits/seki_wayland_transport.c
   cc-options:      -Wall -Wextra -Wpedantic
   exposed-modules:
     Seki.Protocol.CursorShapeV1
