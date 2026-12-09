@@ -4,6 +4,7 @@
 module Seki.Run.IPCClient (
   runClient,
   Response (..),
+  Exchange (..),
   consume,
   initialReconnectDelayMicroseconds,
   maxReconnectDelayMicroseconds,
@@ -40,6 +41,7 @@ runClient args = do
   if args == ["--help"] then putStrLn cliUsage >> exitSuccess else pure ()
   operation <- either (\message -> hPutStrLn stderr message >> exitWith (ExitFailure 64)) pure (parseCLI args)
   let subscription = operation == Subscribe
+      exchange = if subscription then Subscription else OneShot
   line <-
     either
       (\message -> hPutStrLn stderr message >> exitWith (ExitFailure 64))
@@ -50,7 +52,7 @@ runClient args = do
         bracket (socket AF_UNIX Stream defaultProtocol) close $ \client -> do
           connect client address
           sendAll client line
-          consume client subscription $ \case
+          consume client exchange $ \case
             Reply reply -> Char8.putStrLn reply
             ErrorReply reply -> Char8.hPutStrLn stderr reply >> unless subscription (exitWith (ExitFailure 1))
       run delay =
@@ -72,13 +74,20 @@ runClient args = do
 data Response = Reply BS.ByteString | ErrorReply BS.ByteString
   deriving (Eq, Show)
 
+-- | What a connection reads after its request.
+data Exchange
+  = -- | The first reply, then return.
+    OneShot
+  | -- | Every reply until EOF.
+    Subscription
+
 {- | Pass each framed reply to the handler. A one-shot request returns after
 its first reply; a subscription returns at EOF, reporting whether any reply
 arrived. Malformed or oversized replies, and EOF before a one-shot reply,
 raise an 'IOException'.
 -}
-consume :: Socket -> Bool -> (Response -> IO ()) -> IO Bool
-consume client subscription emit = go False BS.empty
+consume :: Socket -> Exchange -> (Response -> IO ()) -> IO Bool
+consume client exchange emit = go False BS.empty
  where
   go received pending = case BS.elemIndex 10 pending of
     Just n -> do
@@ -93,14 +102,15 @@ consume client subscription emit = go False BS.empty
           | otherwise -> fail "missing IPC response result"
         Right _ -> fail "IPC response must be an object"
       emit response
-      if subscription then go True (BS.drop 1 rest) else pure True
+      case exchange of
+        OneShot -> pure True
+        Subscription -> go True (BS.drop 1 rest)
     Nothing
       | BS.length pending > maxLineBytes -> fail "oversized IPC response"
       | otherwise -> do
           chunk <- recv client (min 4096 (maxLineBytes + 1 - BS.length pending))
           if BS.null chunk
-            then
-              if not subscription
-                then fail "disconnected before reply; command application is unknown"
-                else pure received
+            then case exchange of
+              OneShot -> fail "disconnected before reply; command application is unknown"
+              Subscription -> pure received
             else go received (pending <> chunk)
