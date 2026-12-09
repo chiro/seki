@@ -8,6 +8,7 @@ module Seki.Run.IPC (
   withIPCAtWithTimeout,
   defaultReceiptTimeoutMicros,
   ipcPath,
+  unixSocketAddress,
   CommandResult (..),
   submitCommand,
   submitCommandWithTimeout,
@@ -28,6 +29,8 @@ import Data.Text qualified as Text
 import Foreign.C.Error (Errno (..), eCONNREFUSED, throwErrnoPathIfMinus1_)
 import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Foreign qualified as Foreign
+import GHC.IO.Encoding (getFileSystemEncoding)
 import GHC.IO.Exception (IOException (..))
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
@@ -38,6 +41,7 @@ import Seki.Run.External
 import Seki.Run.IPCSchema
 import Seki.Run.Policy (ExternalInput (..), Policy, observePolicy, policyBuildStatus, policyCanBuild, policyIngress, policyScratchpadNames, policyTagsOf)
 import Seki.Run.Snapshot (projectSnapshot)
+import Seki.Wire.Transport (maxUnixSocketPathBytes)
 import System.Directory (removeFile)
 import System.Environment (getEnv)
 import System.FilePath (isAbsolute, takeDirectory, (</>))
@@ -62,6 +66,7 @@ open file description, so it also excludes a second server in the same process.
 -}
 withEndpoint :: FilePath -> (Socket -> IO a) -> IO a
 withEndpoint path body = do
+  address <- unixSocketAddress path
   let dir = takeDirectory path
   uid <- getEffectiveUserID
   made <- try @IOException (Posix.createDirectory dir 0o700)
@@ -79,13 +84,13 @@ withEndpoint path body = do
       Right old -> do
         unless (isSocket old && fileOwner old == uid) (fail "unsafe IPC endpoint")
         alive <- bracket (ownedSocket) close $ \probe ->
-          timeout 1000000 (try @IOException (connect probe (SockAddrUnix path)))
+          timeout 1000000 (try @IOException (connect probe address))
         case alive of
           Just (Left e) | isDoesNotExistError e -> pure ()
           Just (Left e) | ioeRefused e -> removeFile path
           _ -> fail "IPC endpoint is active or cannot be checked"
     bracket (ownedSocket) close $ \listener -> do
-      bind listener (SockAddrUnix path)
+      bind listener address
       owned <- getSymbolicLinkStatus path
       let cleanup = do
             now <- try @IOException (getSymbolicLinkStatus path)
@@ -95,6 +100,20 @@ withEndpoint path body = do
       (setFileMode path 0o600 >> listen listener 32 >> body listener) `finally` cleanup
  where
   ioeRefused e = fmap Errno (ioe_errno e) == Just eCONNREFUSED
+
+{- | The address of a pathname socket. network writes each 'Char' of an address
+as one byte, so the path is encoded first and its bytes passed as 'Char's. A
+path that does not fit @sun_path@ raises an 'IOException'; network would call
+'error' instead.
+-}
+unixSocketAddress :: FilePath -> IO SockAddr
+unixSocketAddress path = do
+  encoding <- getFileSystemEncoding
+  bytes <- Foreign.withCStringLen encoding path BS.packCStringLen
+  when (BS.elem 0 bytes) (fail ("socket path contains NUL: " <> show path))
+  when (BS.length bytes > maxUnixSocketPathBytes) $
+    fail ("socket path is " <> show (BS.length bytes) <> " bytes, over the " <> show maxUnixSocketPathBytes <> "-byte limit: " <> show path)
+  pure (SockAddrUnix (map (toEnum . fromIntegral) (BS.unpack bytes)))
 
 withIPC :: (Layout.LayoutClass l) => (String -> IO ()) -> Policy String l -> IO a -> IO a
 withIPC logLine policy body = do
