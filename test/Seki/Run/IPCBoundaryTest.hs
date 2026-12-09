@@ -2,7 +2,7 @@
 
 module Seki.Run.IPCBoundaryTest (tests, fdLeakTests) where
 
-import Control.Concurrent (forkFinally, killThread, threadDelay)
+import Control.Concurrent (forkFinally, forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Concurrent.STM (atomically, takeTMVar, tryTakeTMVar)
 import Control.Exception (IOException, SomeException, bracket, finally, try)
@@ -178,6 +178,20 @@ fdLeakTests lock =
             try @IOException (withIPC (const (pure ())) policy (modifyIORef' calls (+ 1) >> ioError (userError "WM body failed")))
         assertBool "body exception propagates" (either (const True) (const False) result)
         readIORef calls >>= assertEqual "body ran only once" 1
+    , testCase "a request line dripped past its read deadline closes the connection" $ assertNoFdLeak $ temporary $ \path -> do
+        policy <- fresh
+        withIPCAtWith defaultIPCTimeouts{requestReadMicros = 300000} path policy $
+          bracket (openClient path) close $ \client ->
+            bracket (forkIO (drip client)) killThread $ \_ -> do
+              ended <- timeout 1500000 (try @IOException (recv client 1))
+              assertBool "server closed the slow request" (case ended of Just (Left _) -> True; Just (Right bytes) -> BS.null bytes; Nothing -> False)
+    , testCase "a snapshot before the first manage sequence is answered within the session wait" $ assertNoFdLeak $ temporary $ \path -> do
+        policy <- fresh
+        withIPCAtWith defaultIPCTimeouts{sessionWaitMicros = 100000} path policy $
+          bracket (openClient path) close $ \client -> do
+            sendAll client "{\"version\":1,\"id\":\"early\",\"op\":\"snapshot\"}\n"
+            reply <- line client
+            assertBool ("no snapshot yet is reported: " <> show reply) ("\"unavailable\"" `BS.isInfixOf` reply)
     , testCase "a timed-out receipt leaves later commands available" $ assertNoFdLeak $ temporary $ \path -> do
         policy <- fresh
         (clearWake, awaitWake) <- wakeOf policy
@@ -282,6 +296,10 @@ refuses path = do
   policy <- fresh
   result <- try @IOException (withIPCAt path policy (pure ()))
   assertBool "startup refused" (either (const True) (const False) result)
+
+-- | Send an unterminated request one byte every 100 ms until the server hangs up.
+drip :: Socket -> IO ()
+drip client = mapM_ (\byte -> sendAll client (BS.singleton byte) >> threadDelay 100000) (BS.unpack (BS.replicate 64 32))
 
 reap :: ProcessHandle -> IO ()
 reap child = getProcessExitCode child >>= maybe (threadDelay 1000 >> reap child) (const (pure ()))
