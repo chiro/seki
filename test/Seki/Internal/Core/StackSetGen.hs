@@ -268,29 +268,38 @@ data EventHistory = EventHistory
 instance Arbitrary EventHistory where
   arbitrary = do
     numWs <- chooseInt (1, 5)
-    let window = WindowId . fromIntegral <$> chooseInt (1, 8)
-        output' = OutputId . fromIntegral <$> chooseInt (1, 4)
-        tag' = chooseInt (1, numWs)
-        labelled name f x = EventStep (name ++ " " ++ show x) (f x)
-    steps <-
-      listOf $
-        frequency
-          [ (4, labelled "WindowCreated" (`WindowCreated` noWindowProps) <$> window)
-          , (2, labelled "WindowClosed" WindowClosed <$> window)
-          , (2, labelled "OutputCreated" OutputCreated <$> output')
-          , (1, labelled "OutputRemoved" OutputRemoved <$> output')
-          , (1, labelled "WindowInteraction" WindowInteraction <$> window)
-          , (1, labelled "OutputInteraction" OutputInteraction <$> output')
-          , (3, labelled "FullscreenRequested" FullscreenRequested <$> window)
-          , (1, labelled "ExitFullscreenRequested" ExitFullscreenRequested <$> window)
-          , (2, pure (EventStep "RunAction (withFocused float)" (RunAction (Action.withFocused Action.float))))
-          , (3, labelled "StartOp" StartOp <$> opRequest window)
-          , (6, labelled "OpInput" (uncurry (OpInput seat)) <$> ((,) <$> opTag <*> opInput))
-          , (1, labelled "SeatRemoved" SeatRemoved <$> elements [seat, SeatId 2])
-          , (4, (\(d, a) -> EventStep ("RunAction (" ++ d ++ ")") (RunAction a)) <$> (tag' >>= elements . defaultActions))
-          ]
+    steps <- listOf (frequency (eventSteps numWs))
     pure (EventHistory [1 .. numWs] steps)
   shrink (EventHistory ts steps) = EventHistory ts <$> shrinkList (const []) steps
+
+-- | Generated windows, from the pool every history draws from.
+historyWindow :: Gen WindowId
+historyWindow = WindowId . fromIntegral <$> chooseInt (1, 8)
+
+{- | The weighted events of a history over @numWs@ tags, for histories that
+add events of their own.
+-}
+eventSteps :: Int -> [(Int, Gen EventStep)]
+eventSteps numWs =
+  [ (4, labelled "WindowCreated" (`WindowCreated` noWindowProps) <$> window)
+  , (2, labelled "WindowClosed" WindowClosed <$> window)
+  , (2, labelled "OutputCreated" OutputCreated <$> output')
+  , (1, labelled "OutputRemoved" OutputRemoved <$> output')
+  , (1, labelled "WindowInteraction" WindowInteraction <$> window)
+  , (1, labelled "OutputInteraction" OutputInteraction <$> output')
+  , (3, labelled "FullscreenRequested" FullscreenRequested <$> window)
+  , (1, labelled "ExitFullscreenRequested" ExitFullscreenRequested <$> window)
+  , (2, pure (EventStep "RunAction (withFocused float)" (RunAction (Action.withFocused Action.float))))
+  , (3, labelled "StartOp" StartOp <$> opRequest window)
+  , (6, labelled "OpInput" (uncurry (OpInput seat)) <$> ((,) <$> opTag <*> opInput))
+  , (1, labelled "SeatRemoved" SeatRemoved <$> elements [seat, SeatId 2])
+  , (4, (\(d, a) -> EventStep ("RunAction (" ++ d ++ ")") (RunAction a)) <$> (tag' >>= elements . defaultActions))
+  ]
+ where
+  window = historyWindow
+  output' = OutputId . fromIntegral <$> chooseInt (1, 4)
+  tag' = chooseInt (1, numWs)
+  labelled name f x = EventStep (name ++ " " ++ show x) (f x)
 
 seat :: SeatId
 seat = SeatId 1
