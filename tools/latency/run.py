@@ -252,6 +252,8 @@ def revision_section(manifest, checksums):
             lines.append(f"Latency driver sources under {compared(driver)} are identical across the revisions.")
         if runtime["identical"]:
             lines.append("This report claims no speedup or regression.")
+        lines.append("Linked library hashes check only that each revision's build stayed unchanged during the trials; "
+                     "they cannot confirm the source comparison, because shared libraries that depend on another local library embed their worktree path in `RUNPATH`.")
     for workload, by_revision in checksums.items():
         if len(by_revision) > 1:
             same = len(set(by_revision.values())) == 1

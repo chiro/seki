@@ -58,7 +58,13 @@ two revisions differ, but it can make two runs differ. Keep build settings out
 of it when you collect a report. The runner also refuses a binary that loads a
 seki library from outside its worktree. It records each revision's commit,
 binary hash, and the hash of every linked seki library, and checks those
-hashes again after the last trial.
+hashes again after the last trial. Those library hashes verify only that a
+revision's build stayed unchanged during the trials; they cannot confirm the
+source comparison across worktrees, because any shared library that depends on
+another local library (such as `seki-wire` on `seki-core`, or
+`layer-surface-fixture` on `seki-wire`) embeds its worktree path in ELF
+`RUNPATH`, which also shifts `.plt` and PLT call displacements when the path
+lengths differ.
 
 Before any trial, the runner runs a one-event pure probe of each requested
 workload on each binary. A binary that rejects the workload name skips that
