@@ -60,7 +60,7 @@ import Seki.Wire.Connection.Buffer (
   pollFrame,
  )
 import Seki.Wire.Connection.Event (
-  EventPreparationError,
+  EventPreparationError (..),
   PreparedEvent,
   finalizeDecodedEvent,
   finalizeDeleteIdEvent,
@@ -80,7 +80,7 @@ import Seki.Wire.Connection.ObjectTable (
   ObjectLifecycle (..),
   ObjectLimit,
   ObjectTable,
-  ObjectTableError,
+  ObjectTableError (..),
   lookupObjectInfo,
   newObjectTable,
   objectId,
@@ -148,6 +148,11 @@ data RegisteredEventRoute
       (Opcode -> Maybe (EventDecoder OwnedFd event))
       (Interface interface -> PreparedEvent interface OwnedFd event -> event -> ObjectTable -> Either ConnectionError EventTransition)
       (Object interface -> event -> IO ())
+  | forall interface event.
+    RetiredEventRoute
+      (Interface interface)
+      (Object interface)
+      (Opcode -> Maybe (EventDecoder OwnedFd event))
 
 -- | Metadata for an event whose typed handler completed successfully.
 data DispatchedEvent = DispatchedEvent
@@ -306,8 +311,13 @@ registerRoute interface object (EventRoute decoder finalize handler) =
   RegisteredEventRoute interface object decoder finalize handler
 
 installRoute :: Map Word32 RegisteredEventRoute -> RegisteredEventRoute -> Map Word32 RegisteredEventRoute
-installRoute routes registered@(RegisteredEventRoute _ object _ _ _) =
-  Map.insert (objectIdValue (objectId object)) registered routes
+installRoute routes registered =
+  Map.insert (registeredRouteId registered) registered routes
+
+registeredRouteId :: RegisteredEventRoute -> Word32
+registeredRouteId route = case route of
+  RegisteredEventRoute _ object _ _ _ -> objectIdValue (objectId object)
+  RetiredEventRoute _ object _ -> objectIdValue (objectId object)
 
 requireServerObjectRoutes ::
   PreparedEvent interface fd event ->
@@ -583,8 +593,19 @@ dispatchFrame connection frame =
         open@(ConnectionOpen connectionData) ->
           case Map.lookup (objectIdValue (rawFrameSender frame)) (connectionEventRoutes connectionData) of
             Nothing ->
-              let errorValue = ConnectionEventRouteMissing (rawFrameSender frame)
+              let errorValue = case lookupObjectInfo (rawFrameSender frame) (connectionObjects connectionData) of
+                    Just info
+                      | objectInfoLifecycle info == ObjectDestroyedByEvent ->
+                          ConnectionEventError (EventObjectError (ObjectNotActive (rawFrameSender frame)))
+                    _ -> ConnectionEventRouteMissing (rawFrameSender frame)
                in pure (ConnectionFailed errorValue, DispatchFailImmediate errorValue)
+            Just (RetiredEventRoute interface object decoder) ->
+              case prepareDroppedEvent interface object decoder frame (connectionObjects connectionData) of
+                Left eventError ->
+                  let errorValue = ConnectionEventError eventError
+                   in pure (ConnectionFailed errorValue, DispatchFailImmediate errorValue)
+                Right prepared ->
+                  pure (open, DispatchDecodeDropped prepared)
             Just (RegisteredEventRoute interface object decoder finalize handler)
               | Right info <- validateObjectHandle interface object (connectionObjects connectionData)
               , objectInfoLifecycle info == ObjectRetired ->
@@ -755,14 +776,25 @@ handleConnectionException connection exception = mask_ $ do
   closeConnectionResources connection
   rethrowOrReturn recordedError exception
 
--- | Keep a destroyed object's route until @delete_id@, so that its late events can be dropped.
+{- | Keep a request-retired object's decoder (dropping its handler closure) so
+late in-flight events can be decoded and discarded, and drop routes for
+server-destroyed or evicted objects immediately.
+-}
 pruneRoutes :: ObjectTable -> Map Word32 RegisteredEventRoute -> Map Word32 RegisteredEventRoute
-pruneRoutes table = Map.filter routeIsCurrent
+pruneRoutes table = Map.mapMaybe retainRoute
  where
-  routeIsCurrent (RegisteredEventRoute interface object _ _ _) =
-    case validateObjectHandle interface object table of
-      Left _ -> False
-      Right _ -> True
+  retainRoute route = case route of
+    RegisteredEventRoute interface object decoder _ _ ->
+      case validateObjectHandle interface object table of
+        Left _ -> Nothing
+        Right info -> case objectInfoLifecycle info of
+          ObjectActive -> Just route
+          ObjectRetired -> Just (RetiredEventRoute interface object decoder)
+          ObjectDestroyedByEvent -> Nothing
+    RetiredEventRoute interface object _ ->
+      case validateObjectHandle interface object table of
+        Right info | objectInfoLifecycle info == ObjectRetired -> Just route
+        _ -> Nothing
 
 firstConnectionBufferError :: Either ReceiveBufferError value -> Either ConnectionError value
 firstConnectionBufferError = either (Left . ConnectionReceiveBufferError) Right

@@ -57,6 +57,7 @@ tests =
     , testCase "rejects invalid delete_id events" testInvalidDeleteId
     , testCase "tracks the separate server ID namespace" testServerObjects
     , testCase "retires a destroyed server object until the server reuses its ID" testServerObjectRetirement
+    , testCase "bounds retired server tombstones under monotonic server ID churn" testServerObjectRetirementBound
     , testCase "rejects mismatched descriptors" testInterfaceMismatch
     , testCase "closes the table idempotently" testClose
     , QuickCheck.testProperty "matches an allocate/destroy/reuse model" propObjectLifecycleModel
@@ -114,7 +115,9 @@ testDestructorEvent = do
   (table0, _) <- expectRight (newObjectTable defaultObjectLimit displayInterface)
   (table1, callback) <- expectRight (allocateClientObject alphaInterface 1 table0)
   table2 <- expectRight (destroyObjectByEvent callback table1)
+  assertEqual "destructor event lifecycle" (Just ObjectDestroyedByEvent) (objectInfoLifecycle <$> lookupObjectInfo (objectId callback) table2)
   assertEqual "destructor event tombstone" 1 (retiredObjectCount table2)
+  expectLeft (ObjectNotActive (objectId callback)) (validateObject alphaInterface callback table2)
   table3 <- expectRight (acknowledgeDeleteId 2 table2)
   assertEqual "tombstone removed" 1 (objectCount table3)
 
@@ -160,6 +163,31 @@ testServerObjectRetirement = do
   assertBool "retired handle no longer validates" (not (isRight (validateObject alphaInterface serverObject table3)))
   assertBool "reused handle is valid" (isRight (validateObject betaInterface reused table3))
   assertEqual "reuse replaces the retired entry" (objectCount table2) (objectCount table3)
+
+testServerObjectRetirementBound :: Assertion
+testServerObjectRetirementBound = do
+  limit <- expectRight (makeObjectLimit 4)
+  (table0, _) <- expectRight (newObjectTable limit displayInterface)
+  let ids = map (\offset -> requireObjectId (serverObjectIdMinimum + offset)) [0 .. 19]
+      churn table sid = do
+        (tableWithObj, obj) <- expectRight (registerServerObject sid alphaInterface 1 table)
+        expectRight (destroyObjectByRequest obj tableWithObj)
+  finalTable <- foldl (\ioTable sid -> ioTable >>= (`churn` sid)) (pure table0) ids
+  assertEqual "retired server count bounded by limit" 4 (retiredObjectCount finalTable)
+  assertEqual "display plus bounded retired server entries" 5 (objectCount finalTable)
+  mapM_
+    (\sid -> assertEqual "oldest retired server ID evicted" Nothing (lookupObjectInfo sid finalTable))
+    (take 16 ids)
+  mapM_
+    (\sid -> assertEqual "newest retired server ID retained" (Just ObjectRetired) (objectInfoLifecycle <$> lookupObjectInfo sid finalTable))
+    (drop 16 ids)
+  -- Active objects can still fill the full ObjectLimit alongside retired server entries.
+  (t1, _) <- expectRight (allocateClientObject alphaInterface 1 finalTable)
+  (t2, _) <- expectRight (allocateClientObject alphaInterface 1 t1)
+  (t3, _) <- expectRight (allocateClientObject alphaInterface 1 t2)
+  expectLeft (ObjectLimitExceeded 4) (allocateClientObject alphaInterface 1 t3)
+  -- Reusing a retired server ID respects the active ObjectLimit.
+  expectLeft (ObjectLimitExceeded 4) (registerServerObject (last ids) betaInterface 1 t3)
 
 testInterfaceMismatch :: Assertion
 testInterfaceMismatch = do

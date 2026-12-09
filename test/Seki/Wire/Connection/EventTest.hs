@@ -12,6 +12,7 @@ import Seki.Wire.Connection.Event (
   EventPreparationError (..),
   finalizeDecodedEvent,
   finalizeDeleteIdEvent,
+  prepareDroppedEvent,
   prepareEvent,
   preparedEventArguments,
   preparedEventDestructor,
@@ -23,6 +24,7 @@ import Seki.Wire.Connection.ObjectTable (
   Object,
   ObjectLifecycle (..),
   ObjectTable,
+  ObjectTableError (..),
   allocateClientObject,
   defaultObjectLimit,
   destroyObjectByRequest,
@@ -82,7 +84,10 @@ testDestructorFinalization = do
     Done (Wayland.WlCallbackDone 1) remaining [] -> assertEqual "complete payload" ByteString.empty remaining
     result -> assertFailure ("unexpected decode result: " <> show result)
   finalized <- expectRight (finalizeDecodedEvent Wayland.wlCallbackInterface prepared table)
-  assertEqual "retired after decode" (Just ObjectRetired) (objectInfoLifecycle <$> lookupObjectInfo (objectId callback) finalized)
+  assertEqual "destroyed by event after decode" (Just ObjectDestroyedByEvent) (objectInfoLifecycle <$> lookupObjectInfo (objectId callback) finalized)
+  expectLeft
+    (EventObjectError (ObjectNotActive (objectId callback)))
+    (prepareDroppedEvent Wayland.wlCallbackInterface callback decodeCallbackEvent frame finalized)
 
 testSenderMismatch :: Assertion
 testSenderMismatch = do
