@@ -131,9 +131,9 @@ withIPC logLine policy body = do
 -- | How long the server waits, in microseconds.
 data IPCTimeouts = IPCTimeouts
   { sessionWaitMicros :: Int
-  -- ^ A command's application receipt from the session owner.
+  -- ^ A command's application receipt, or the first snapshot, from the session owner.
   , requestReadMicros :: Int
-  -- ^ Reading a request from the client.
+  -- ^ One whole request line from the client.
   }
 
 defaultIPCTimeouts :: IPCTimeouts
@@ -176,17 +176,23 @@ withIPCAtWith timeouts path policy body =
           observePolicy policy (\_ _ _ -> pure ())
     restore body `finally` cleanup
  where
-  serve client latest session = readRequests BS.empty
+  serve client latest session = nextRequest BS.empty
    where
-    readRequests pending = case BS.elemIndex 10 pending of
+    nextRequest pending = do
+      start <- getMonotonicTimeNSec
+      readRequests (start + fromIntegral (requestReadMicros timeouts) * 1000) pending
+    readRequests deadline pending = case BS.elemIndex 10 pending of
       Just n -> do
         let (line, rest) = BS.splitAt n pending
         case decodeRequest line of
           Left err -> do
             sendValue (failure (errorRequestId err) "invalid_request" (errorMessage err))
-            unless (errorClosesConnection err) (readRequests (BS.drop 1 rest))
+            unless (errorClosesConnection err) (nextRequest (BS.drop 1 rest))
           Right (Request ident op) -> case op of
-            Snapshot -> readSnapshot >>= sendSnapshot ident >> readRequests (BS.drop 1 rest)
+            Snapshot -> do
+              ready <- timeout (sessionWaitMicros timeouts) readSnapshot
+              maybe (sendValue (failure ident "unavailable" "no snapshot yet: the session has not finished its first manage sequence")) (sendSnapshot ident) ready
+              nextRequest (BS.drop 1 rest)
             Subscribe -> bracket watchDisconnect stopWatcher $ \(_, ended) -> do
               (revision, snapshot) <- atomically (disconnected ended `orElse` (readTVar latest >>= maybe retry pure))
               sendSnapshot ident (revision, snapshot)
@@ -202,13 +208,17 @@ withIPCAtWith timeouts path policy body =
                     CommandClosed -> sendValue (failure ident "unavailable" "session ingress is closed")
                     CommandTimedOut -> sendValue (failure ident "unavailable" "command receipt timed out; application is unknown")
                     CommandApplied revision -> sendValue (reply ident (object ["session" .= session, "revision" .= revision]))
-              readRequests (BS.drop 1 rest)
+              nextRequest (BS.drop 1 rest)
       Nothing
         | BS.length pending > maxLineBytes -> pure ()
         | otherwise -> do
-            received <- timeout (requestReadMicros timeouts) (recv client (min 4096 (maxLineBytes + 1 - BS.length pending)))
+            now <- getMonotonicTimeNSec
+            received <-
+              if now >= deadline
+                then pure Nothing
+                else timeout (fromIntegral ((deadline - now) `div` 1000)) (recv client (min 4096 (maxLineBytes + 1 - BS.length pending)))
             chunk <- maybe (fail "IPC client read timeout") pure received
-            unless (BS.null chunk) (readRequests (pending <> chunk))
+            unless (BS.null chunk) (readRequests deadline (pending <> chunk))
     readSnapshot = atomically (readTVar latest >>= maybe retry pure)
     watchDisconnect = do
       ended <- newEmptyTMVarIO
