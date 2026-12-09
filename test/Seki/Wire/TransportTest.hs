@@ -29,7 +29,7 @@ import Network.Socket (
   withFdSocket,
  )
 import Network.Socket.ByteString (recv)
-import Seki.TestSupport (ProcessLock, assertNoFdLeak, orderedTestGroup, withProcessExclusive)
+import Seki.TestSupport (ProcessLock, assertNoFdLeak, orderedTestGroup, withProcessExclusive, withSocketTempDirectory)
 import Seki.Wire.Transport (
   AncillaryError (..),
   ConnectionDiscoveryError (..),
@@ -53,7 +53,6 @@ import Seki.Wire.Transport (
  )
 import Seki.Wire.Transport.Syscall (RawReceiveError (..), RawReceiveResult (..), receiveRaw, sendRaw)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
-import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.IO (FdOption (CloseOnExec), closeFd, createPipe, dup, queryFdOption)
 import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Posix.Types (Fd (..))
@@ -210,7 +209,7 @@ testOpenInheritedSocket =
 
 testOpenSocketPath :: IO ()
 testOpenSocketPath =
-  withSystemTempDirectory "seki-transport" $ \temporaryDirectory ->
+  withSocketTempDirectory "seki-transport" $ \temporaryDirectory ->
     bracket (socket AF_UNIX Stream defaultProtocol) close $ \listener -> do
       let socketPath = temporaryDirectory <> "/wayland-test"
       bind listener (SockAddrUnix socketPath)
@@ -222,7 +221,7 @@ testOpenSocketPath =
 
 testSocketPathNotInherited :: IO ()
 testSocketPathNotInherited =
-  withSystemTempDirectory "seki-transport" $ \temporaryDirectory ->
+  withSocketTempDirectory "seki-transport" $ \temporaryDirectory ->
     bracket (socket AF_UNIX Stream defaultProtocol) close $ \listener -> do
       let socketPath = temporaryDirectory <> "/wayland-test"
       bind listener (SockAddrUnix socketPath)

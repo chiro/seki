@@ -19,14 +19,13 @@ import Seki.Run.IPC (withIPCAt)
 import Seki.Run.MockRiver (FrameReader, encodedPayload, event, expectMockSuccess, handshake, newFrameReader, openRuntimePair, readUntil, receiveFrame, receiveLayerShellOutputRequest, receiveNewIdRequest, requests, requireObjectId, runMock, sendFrames)
 import Seki.Run.Policy (PolicyConfig (..), newPolicy)
 import Seki.Run.Restart (Launch (..), RestartRefusal (..))
-import Seki.TestSupport (ProcessLock, withProcessExclusive)
+import Seki.TestSupport (ProcessLock, withProcessExclusive, withSocketTempDirectory)
 import Seki.Wire.Arguments (putInt, putNewId, putString, putUint)
 import Seki.Wire.Transport (ConnectionTarget (..), ReceivedChunk (..), Transport, closeTransport, receiveChunk)
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..))
 import System.Directory (createDirectoryIfMissing, listDirectory)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (setFileMode)
 import System.Posix.Types (Fd (..))
 import Test.Tasty (TestTree, testGroup)
@@ -80,7 +79,7 @@ testFallback :: Assertion
 testFallback = fallbackSession False
 
 fallbackSession :: Bool -> Assertion
-fallbackSession brokenLog = withSystemTempDirectory "seki-sessions" $ \dir -> do
+fallbackSession brokenLog = withSocketTempDirectory "seki-sessions" $ \dir -> do
   (first, firstPeer) <- openRuntimePair
   (second, secondPeer) <- openRuntimePair
   logged <- newIORef []
@@ -132,7 +131,7 @@ fallbackSession brokenLog = withSystemTempDirectory "seki-sessions" $ \dir -> do
   assertBool ("the restored session refuses its own restart: " <> show lines') ("restart refused: no executable path was recorded at startup" `elem` lines')
 
 testUnavailableRetry :: Assertion
-testUnavailableRetry = withSystemTempDirectory "seki-retry-ipc" $ \dir -> do
+testUnavailableRetry = withSocketTempDirectory "seki-retry-ipc" $ \dir -> do
   (first, firstPeer) <- openRuntimePair
   (second, secondPeer) <- openRuntimePair
   logged <- newIORef []
@@ -160,7 +159,7 @@ testUnavailableRetry = withSystemTempDirectory "seki-retry-ipc" $ \dir -> do
     assertBool "occupied IPC endpoint is diagnosed" (any ((== "IPC unavailable") . take 15) lines')
 
 testUnknownVersion :: Assertion
-testUnknownVersion = withSystemTempDirectory "seki-sessions" $ \dir -> withSystemTempDirectory "seki-runtime" $ \runtime -> do
+testUnknownVersion = withSocketTempDirectory "seki-sessions" $ \dir -> withSocketTempDirectory "seki-runtime" $ \runtime -> do
   (target, peer) <- openRuntimePair
   let file = dir </> "restore.state"
       fd = case target of
@@ -181,7 +180,7 @@ testUnknownVersion = withSystemTempDirectory "seki-sessions" $ \dir -> withSyste
   listDirectory dir >>= (@?= [])
 
 testStartupBuildHandover :: Assertion
-testStartupBuildHandover = withSystemTempDirectory "seki-startup-build" $ \dir -> do
+testStartupBuildHandover = withSocketTempDirectory "seki-startup-build" $ \dir -> do
   let templatesDir = dir </> "templates"
       configHome = dir </> "config"
       stateHome = dir </> "state"

@@ -8,6 +8,7 @@ module Seki.TestSupport (
   defaultQuickCheckTests,
   assertNoFdLeak,
   orderedTestGroup,
+  withSocketTempDirectory,
 ) where
 
 import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, writeTVar)
@@ -18,6 +19,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import System.Directory (getSymbolicLinkTarget, listDirectory)
 import System.FilePath ((</>))
+import System.IO.Temp (withTempDirectory)
 import System.Mem (performGC)
 import Test.Tasty (DependencyType, TestName, TestTree)
 #if MIN_VERSION_tasty(1,5,4)
@@ -66,6 +68,12 @@ still override, including to Tasty's built-in default of 100.
 -}
 defaultQuickCheckTests :: Int -> TestTree -> TestTree
 defaultQuickCheckTests n = Runners.PlusTestOptions (singleOption (QuickCheckTests n) <>)
+
+{- | A temporary directory for Unix socket fixtures. It lives under @/tmp@,
+not @$TMPDIR@, because a socket path longer than 107 bytes cannot be bound.
+-}
+withSocketTempDirectory :: String -> (FilePath -> IO a) -> IO a
+withSocketTempDirectory = withTempDirectory "/tmp"
 
 orderedTestGroup :: TestName -> DependencyType -> [TestTree] -> TestTree
 #if MIN_VERSION_tasty(1,5,4)

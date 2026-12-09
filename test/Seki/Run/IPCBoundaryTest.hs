@@ -19,11 +19,10 @@ import Seki.Run.Inventory (emptyRiverInventory)
 import Seki.Run.ManageWake
 import Seki.Run.Policy (ExternalInput (..), Policy, newPolicy, policyIngress, policyRuntimeHandlers)
 import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
-import Seki.TestSupport (ProcessLock, assertNoFdLeak, orderedTestGroup, withProcessExclusive)
+import Seki.TestSupport (ProcessLock, assertNoFdLeak, orderedTestGroup, withProcessExclusive, withSocketTempDirectory)
 import System.Directory (doesPathExist, getSymbolicLinkTarget, removeFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath (takeDirectory, (</>))
-import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Directory qualified as Posix
 import System.Posix.Files (createSymbolicLink, fileID, getSymbolicLinkStatus, setFileMode)
 import System.Process (ProcessHandle, createProcess, getProcessExitCode, proc, terminateProcess)
@@ -91,7 +90,7 @@ fdLeakTests lock =
           fileID before @?= fileID after
     , testCase "unsafe directory modes and read-only directory refuse startup" $
         assertNoFdLeak $
-          withSystemTempDirectory "seki-ipc-modes" $ \root -> do
+          withSocketTempDirectory "seki-ipc-modes" $ \root -> do
             let dir = root </> "seki"
                 path = dir </> "ipc.sock"
             Posix.createDirectory dir 0o755
@@ -240,7 +239,7 @@ fresh :: IO (Policy String StdLayouts)
 fresh = newPolicy (policyConfigOf def) >>= either (assertFailure . show) pure
 
 temporary :: (FilePath -> IO a) -> IO a
-temporary body = withSystemTempDirectory "seki-ipc-boundary" $ \root -> do
+temporary body = withSocketTempDirectory "seki-ipc-boundary" $ \root -> do
   let dir = root </> "seki"
   Posix.createDirectory dir 0o700
   body (dir </> "ipc.sock")
