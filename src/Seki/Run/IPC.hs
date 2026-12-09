@@ -252,6 +252,7 @@ withIPCAtWith timeouts path policy body =
     ScratchpadReset name | Text.unpack name `elem` policyScratchpadNames policy -> Right (Action.resetScratchpad (Text.unpack name))
     ScratchpadReset _ -> Left "unknown scratchpad"
     Workspace tag | Text.unpack tag `elem` policyTagsOf policy -> Right (Action.windows (StackSet.view (Text.unpack tag)))
+    Workspace _ -> Left "unknown workspace"
     Spawn text -> Right (Action.spawn (Text.unpack text))
     Layout op -> Right $ case op of
       Next -> Action.sendMessage Layout.NextLayout
@@ -259,7 +260,8 @@ withIPCAtWith timeouts path policy body =
       Expand -> Action.sendMessage Layout.Expand
       IncMaster -> Action.sendMessage (Layout.IncMasterN 1)
       DecMaster -> Action.sendMessage (Layout.IncMasterN (-1))
-    _ -> Left "unknown workspace"
+    Snapshot -> Left "snapshot is a query, not a command"
+    Subscribe -> Left "subscribe is a query, not a command"
 
 -- | Admission and application are separate outcomes for one command handler.
 data CommandResult = CommandOverloaded | CommandClosed | CommandTimedOut | CommandApplied Integer
