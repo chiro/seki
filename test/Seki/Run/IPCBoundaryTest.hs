@@ -39,6 +39,18 @@ tests lock =
         policy <- fresh
         withIPCAt path policy (doesPathExist path >>= assertBool "bound endpoint exists")
         doesPathExist path >>= assertEqual "own endpoint removed" False
+    , testCase "a squatted abstract socket name does not block startup" $ temporary $ \path ->
+        bracket (socket AF_UNIX Stream defaultProtocol) close $ \squatter -> do
+          bind squatter (SockAddrUnix ('\0' : path))
+          policy <- fresh
+          withIPCAt path policy (doesPathExist path >>= assertBool "endpoint bound")
+    , testCase "a second server on a running endpoint is refused" $ temporary $ \path -> do
+        policy <- fresh
+        withIPCAt path policy $ do
+          before <- getSymbolicLinkStatus path
+          refuses path
+          after <- getSymbolicLinkStatus path
+          fileID after @?= fileID before
     , testCase "subscriber input is not mistaken for EOF" $ temporary $ \path -> do
         policy <- fresh
         withIPCAt path policy $ do
