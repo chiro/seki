@@ -14,7 +14,7 @@ import Network.Socket.ByteString (recv, sendAll)
 import Seki.Internal.Config (StdLayouts, def)
 import Seki.Run.Config (policyConfigOf)
 import Seki.Run.External qualified as External
-import Seki.Run.IPC (withIPC, withIPCAt, withIPCAtWithTimeout)
+import Seki.Run.IPC (IPCTimeouts (..), defaultIPCTimeouts, withIPC, withIPCAt, withIPCAtWith)
 import Seki.Run.Inventory (emptyRiverInventory)
 import Seki.Run.ManageWake
 import Seki.Run.Policy (ExternalInput (..), Policy, newPolicy, policyIngress, policyRuntimeHandlers)
@@ -111,22 +111,25 @@ fdLeakTests lock =
             refuses path `finally` setFileMode dir 0o700
     , testCase "an endpoint path over the sun_path limit refuses startup" $ assertNoFdLeak $ temporary $ \path ->
         refuses (takeDirectory path </> replicate 120 'x')
-    , testCase "optional IPC under a long XDG_RUNTIME_DIR runs the body and logs" $ assertNoFdLeak $ withProcessExclusive lock $
-        withSocketTempDirectory "seki-ipc-long" $ \root -> do
-          let runtime = root </> replicate 100 'r'
-          Posix.createDirectory runtime 0o700
-          policy <- fresh
-          logs <- newIORef []
-          result <- withRuntime (Just runtime) (try @SomeException (withIPC (\message -> modifyIORef' logs (<> [message])) policy (pure "ran")))
-          either (assertFailure . ("startup crashed: " <>) . show) (assertEqual "WM body ran" ("ran" :: String)) result
-          readIORef logs >>= assertBool "setup failure is diagnosed" . any (\message -> take 15 message == "IPC unavailable")
-    , testCase "an endpoint under a non-ASCII directory binds that exact path" $ assertNoFdLeak $
-        withSocketTempDirectory "seki-ipc-utf8" $ \root -> do
-          let dir = root </> "séki-ü"
-              path = dir </> "ipc.sock"
-          Posix.createDirectory dir 0o700
-          policy <- fresh
-          withIPCAt path policy (doesPathExist path >>= assertBool "endpoint bound at the requested path")
+    , testCase "optional IPC under a long XDG_RUNTIME_DIR runs the body and logs" $
+        assertNoFdLeak $
+          withProcessExclusive lock $
+            withSocketTempDirectory "seki-ipc-long" $ \root -> do
+              let runtime = root </> replicate 100 'r'
+              Posix.createDirectory runtime 0o700
+              policy <- fresh
+              logs <- newIORef []
+              result <- withRuntime (Just runtime) (try @SomeException (withIPC (\message -> modifyIORef' logs (<> [message])) policy (pure "ran")))
+              either (assertFailure . ("startup crashed: " <>) . show) (assertEqual "WM body ran" ("ran" :: String)) result
+              readIORef logs >>= assertBool "setup failure is diagnosed" . any (\message -> take 15 message == "IPC unavailable")
+    , testCase "an endpoint under a non-ASCII directory binds that exact path" $
+        assertNoFdLeak $
+          withSocketTempDirectory "seki-ipc-utf8" $ \root -> do
+            let dir = root </> "séki-ü"
+                path = dir </> "ipc.sock"
+            Posix.createDirectory dir 0o700
+            policy <- fresh
+            withIPCAt path policy (doesPathExist path >>= assertBool "endpoint bound at the requested path")
     , testCase "session cancellation closes connected client sockets" $ assertNoFdLeak $ withProcessExclusive lock $ temporary $ \path -> do
         policy <- fresh
         ready <- newEmptyMVar
@@ -178,7 +181,7 @@ fdLeakTests lock =
     , testCase "a timed-out receipt leaves later commands available" $ assertNoFdLeak $ temporary $ \path -> do
         policy <- fresh
         (clearWake, awaitWake) <- wakeOf policy
-        withIPCAtWithTimeout 50000 path policy $ bracket (openClient path) close $ \client -> do
+        withIPCAtWith defaultIPCTimeouts{sessionWaitMicros = 50000} path policy $ bracket (openClient path) close $ \client -> do
           clearWake
           sendAll client "{\"version\":1,\"id\":\"held\",\"op\":\"layout\",\"action\":\"next\"}\n"
           awaitWake >>= assertEqual "first command admitted" (Just ())
