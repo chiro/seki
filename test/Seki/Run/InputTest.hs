@@ -27,11 +27,11 @@ import Seki.Wire.Connection.ObjectTable
 import Seki.Wire.Transport (OwnedFd, closeOwnedFd, withOwnedFd)
 import System.Directory (createDirectory, getSymbolicLinkTarget, listDirectory, removeFile, removePathForcibly)
 import System.FilePath ((</>))
-import System.IO (hClose, hPutStr, openTempFile)
+import System.IO (SeekMode (RelativeSeek), hClose, hPutStr, openTempFile)
 import System.IO.Temp (createTempDirectory, withSystemTempDirectory)
-import System.Posix.Files (createNamedPipe, createSymbolicLink, fileSize, getFdStatus)
+import System.Posix.Files (createNamedPipe, createSymbolicLink, fileSize, getFdStatus, setFdSize)
 import System.Posix.IO (FdOption (CloseOnExec), queryFdOption)
-import System.Posix.IO.ByteString (fdRead, fdWrite)
+import System.Posix.IO.ByteString (fdRead, fdSeek, fdWrite)
 import System.Timeout (timeout)
 import Test.QuickCheck (Gen, Property, arbitrary, chooseInt, elements, forAll, frequency, ioProperty, listOf, oneof, (===))
 import Test.Tasty (DependencyType (AllFinish), TestTree, testGroup, withResource)
@@ -244,10 +244,16 @@ fdLeakTests =
                   writeFile path "changed"
                   cloexec <- withOwnedFd fd (`queryFdOption` CloseOnExec)
                   assertEqual "snapshot has FD_CLOEXEC" (Right True) cloexec
+                  offset <- withOwnedFd fd (\raw -> fdSeek raw RelativeSeek 0)
+                  assertEqual "snapshot cursor starts at 0" (Right 0) offset
                   bytes <- withOwnedFd fd (\raw -> fdRead raw 100)
                   assertEqual "source mutation cannot change sealed snapshot" (Right "xkb_keymap {};\0") bytes
                   rejected <- withOwnedFd fd (\raw -> try @IOException (fdWrite raw "mutation"))
                   assertBool "snapshot sealed against writes" (case rejected of Right (Left _) -> True; _ -> False)
+                  shrunk <- withOwnedFd fd (\raw -> try @IOException (setFdSize raw 0))
+                  assertBool "snapshot sealed against shrinking" (case shrunk of Right (Left _) -> True; _ -> False)
+                  grown <- withOwnedFd fd (\raw -> try @IOException (setFdSize raw 1024))
+                  assertBool "snapshot sealed against growing" (case grown of Right (Left _) -> True; _ -> False)
                   assertBool "close once" =<< closeOwnedFd fd
                   assertBool "second close no ownership" . not =<< closeOwnedFd fd
                 Nothing -> assertFailure "valid keymap rejected"
@@ -388,9 +394,9 @@ fdLeakTests =
               BS.writeFile path (BS.replicate (chunkSize - 1) 97 <> BS.singleton 0xc3)
               loadKeymapOnce path >>= assertRejected "truncated 2-byte at exact 16 KiB"
       , defaultQuickCheckTests 200 $
-          QuickCheck.testProperty "seki_keymap_snapshot matches Data.Text.Encoding.decodeUtf8'" (propKeymapMatchesDecodeUtf8 qcDir)
+          QuickCheck.testProperty "loadKeymap matches Data.Text.Encoding.decodeUtf8'" (propKeymapMatchesDecodeUtf8 qcDir)
       , defaultQuickCheckTests 100 $
-          QuickCheck.testProperty "seki_keymap_snapshot matches decodeUtf8' across >16 KiB chunk boundaries" (propKeymapChunkBoundaryMatchesDecodeUtf8 qcDir)
+          QuickCheck.testProperty "loadKeymap matches decodeUtf8' across >16 KiB chunk boundaries" (propKeymapChunkBoundaryMatchesDecodeUtf8 qcDir)
       ]
 
 keymapLimit :: Int

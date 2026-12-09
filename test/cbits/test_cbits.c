@@ -5,20 +5,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <unistd.h>
-
-extern int seki_keymap_snapshot(const char *path);
-
-#define KEYMAP_LIMIT (4 * 1024 * 1024)
-#define KEYMAP_CHUNK_SIZE 16384
 
 static int g_failures = 0;
 
@@ -63,13 +55,13 @@ static int count_open_fds(void)
     return count;
 }
 
-typedef void (*test_fn)(const char *tmpdir);
+typedef void (*test_fn)(void);
 
-static void run_test(const char *name, test_fn fn, const char *tmpdir)
+static void run_test(const char *name, test_fn fn)
 {
     int before_failures = g_failures;
     int before_fds = count_open_fds();
-    fn(tmpdir);
+    fn();
     int after_fds = count_open_fds();
     if (before_fds != after_fds) {
         fprintf(stderr,
@@ -98,47 +90,6 @@ static void write_all(int fd, const unsigned char *data, size_t len)
     }
 }
 
-static void write_file_bytes(const char *path, const unsigned char *data, size_t len)
-{
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) {
-        perror("open write_file_bytes");
-        exit(2);
-    }
-    write_all(fd, data, len);
-    close(fd);
-}
-
-static unsigned char *read_all_fd(int fd, size_t *out_len)
-{
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
-        perror("fstat");
-        exit(2);
-    }
-    size_t total = (size_t)st.st_size;
-    unsigned char *buf = malloc(total > 0 ? total : 1);
-    if (buf == NULL) {
-        perror("malloc");
-        exit(2);
-    }
-    size_t offset = 0;
-    while (offset < total) {
-        ssize_t n = read(fd, buf + offset, total - offset);
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            perror("read_all_fd");
-            free(buf);
-            exit(2);
-        }
-        offset += (size_t)n;
-    }
-    *out_len = total;
-    return buf;
-}
-
 static void assert_cloexec_set(int fd)
 {
     int flags = fcntl(fd, F_GETFD);
@@ -148,9 +99,8 @@ static void assert_cloexec_set(int fd)
 
 /* ---- Transport tests ---- */
 
-static void test_transport_invalid_args(const char *tmpdir)
+static void test_transport_invalid_args(void)
 {
-    (void)tmpdir;
     int sv[2];
     CHECK_EQ_INT(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), "socketpair");
 
@@ -210,9 +160,8 @@ static void test_transport_invalid_args(const char *tmpdir)
     close(sv[1]);
 }
 
-static void test_transport_bytes_and_fds_cloexec(const char *tmpdir)
+static void test_transport_bytes_and_fds_cloexec(void)
 {
-    (void)tmpdir;
     int sv[2];
     CHECK_EQ_INT(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), "socketpair");
 
@@ -262,9 +211,8 @@ static void test_transport_bytes_and_fds_cloexec(const char *tmpdir)
     close(sv[1]);
 }
 
-static void test_transport_too_many_fds(const char *tmpdir)
+static void test_transport_too_many_fds(void)
 {
-    (void)tmpdir;
     int sv[2];
     CHECK_EQ_INT(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), "socketpair");
 
@@ -316,9 +264,8 @@ static void test_transport_too_many_fds(const char *tmpdir)
     close(sv[1]);
 }
 
-static void test_transport_control_truncated(const char *tmpdir)
+static void test_transport_control_truncated(void)
 {
-    (void)tmpdir;
     int sv[2];
     CHECK_EQ_INT(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), "socketpair");
 
@@ -357,9 +304,8 @@ static void test_transport_control_truncated(const char *tmpdir)
     close(sv[1]);
 }
 
-static void test_transport_unsupported_control(const char *tmpdir)
+static void test_transport_unsupported_control(void)
 {
-    (void)tmpdir;
     int sv[2];
     CHECK_EQ_INT(0, socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), "socketpair");
 
@@ -399,9 +345,8 @@ static void test_transport_unsupported_control(const char *tmpdir)
     close(sv[1]);
 }
 
-static void test_transport_data_truncated(const char *tmpdir)
+static void test_transport_data_truncated(void)
 {
-    (void)tmpdir;
     int sv[2];
     CHECK_EQ_INT(0, socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv), "seqpacket socketpair");
 
@@ -427,335 +372,14 @@ static void test_transport_data_truncated(const char *tmpdir)
     close(sv[1]);
 }
 
-/* ---- Keymap tests ---- */
-
-static void test_keymap_valid_seals_and_cloexec(const char *tmpdir)
-{
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/valid.xkb", tmpdir);
-    const unsigned char content[] = "xkb_keymap { /* \xc3\xa9 \xe3\x81\x82 \xf0\x9f\x98\x80 */ };";
-    size_t content_len = sizeof(content) - 1;
-    write_file_bytes(path, content, content_len);
-
-    int fd = seki_keymap_snapshot(path);
-    CHECK(fd >= 0, "valid keymap accepted");
-    assert_cloexec_set(fd);
-
-    int seals = fcntl(fd, F_GET_SEALS);
-    int expected_seals = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
-    CHECK(seals >= 0, "fcntl(F_GET_SEALS) succeeded");
-    CHECK_EQ_INT(expected_seals, seals & expected_seals, "all expected memfd seals applied");
-
-    CHECK_EQ_INT(0, lseek(fd, 0, SEEK_CUR), "offset reset to 0");
-
-    /* Mutating source must not affect snapshot */
-    const unsigned char mutated[] = "mutated";
-    write_file_bytes(path, mutated, sizeof(mutated) - 1);
-
-    /* Snapshot must reject writes */
-    ssize_t wn = write(fd, "x", 1);
-    CHECK_EQ_INT(-1, wn, "sealed snapshot rejects writes");
-
-    size_t snap_len = 0;
-    unsigned char *snap = read_all_fd(fd, &snap_len);
-    CHECK_EQ_INT((long long)(content_len + 1), (long long)snap_len, "snapshot appends NUL");
-    CHECK_EQ_INT(0, memcmp(snap, content, content_len), "snapshot bytes match original");
-    CHECK_EQ_INT(0, snap[content_len], "snapshot ends with NUL");
-
-    free(snap);
-    close(fd);
-    unlink(path);
-}
-
-static void test_keymap_nul_and_size_boundaries(const char *tmpdir)
-{
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/boundary.xkb", tmpdir);
-
-    /* Single NUL byte */
-    const unsigned char single_nul[1] = {0};
-    write_file_bytes(path, single_nul, 1);
-    int fd = seki_keymap_snapshot(path);
-    CHECK(fd >= 0, "single NUL byte accepted");
-    size_t snap_len = 0;
-    unsigned char *snap = read_all_fd(fd, &snap_len);
-    CHECK_EQ_INT(1, snap_len, "single NUL snapshot length is 1");
-    CHECK_EQ_INT(0, snap[0], "single NUL snapshot byte is 0");
-    free(snap);
-    close(fd);
-
-    /* Double NUL rejected */
-    const unsigned char double_nul[2] = {0, 0};
-    write_file_bytes(path, double_nul, 2);
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(path), "double NUL rejected");
-
-    /* Embedded NUL rejected */
-    const unsigned char embedded_nul[3] = {'a', 0, 'b'};
-    write_file_bytes(path, embedded_nul, 3);
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(path), "embedded NUL rejected");
-
-    /* Trailing NUL at exact 4 MiB limit */
-    unsigned char *limit_buf = malloc(KEYMAP_LIMIT + 1);
-    CHECK(limit_buf != NULL, "malloc 4 MiB + 1");
-    memset(limit_buf, 'A', KEYMAP_LIMIT + 1);
-    limit_buf[KEYMAP_LIMIT - 1] = '\0';
-    write_file_bytes(path, limit_buf, KEYMAP_LIMIT);
-    fd = seki_keymap_snapshot(path);
-    CHECK(fd >= 0, "4 MiB with trailing NUL accepted");
-    snap = read_all_fd(fd, &snap_len);
-    CHECK_EQ_INT(KEYMAP_LIMIT, snap_len, "4 MiB with trailing NUL keeps exact 4 MiB size");
-    CHECK_EQ_INT(0, snap[KEYMAP_LIMIT - 1], "4 MiB snapshot ends with NUL");
-    free(snap);
-    close(fd);
-
-    /* Exact 4 MiB without trailing NUL gets one appended */
-    limit_buf[KEYMAP_LIMIT - 1] = 'A';
-    write_file_bytes(path, limit_buf, KEYMAP_LIMIT);
-    fd = seki_keymap_snapshot(path);
-    CHECK(fd >= 0, "4 MiB without trailing NUL accepted");
-    snap = read_all_fd(fd, &snap_len);
-    CHECK_EQ_INT(KEYMAP_LIMIT + 1, snap_len, "4 MiB without NUL appends NUL");
-    CHECK_EQ_INT(0, snap[KEYMAP_LIMIT], "4 MiB + 1 snapshot ends with NUL");
-    free(snap);
-    close(fd);
-
-    /* 4 MiB + 1 ending with NUL rejected */
-    limit_buf[KEYMAP_LIMIT] = '\0';
-    write_file_bytes(path, limit_buf, KEYMAP_LIMIT + 1);
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(path), "4 MiB + 1 with trailing NUL rejected");
-
-    free(limit_buf);
-    unlink(path);
-}
-
-static void test_keymap_non_regular_and_symlinks(const char *tmpdir)
-{
-    char regular[PATH_MAX], fifo[PATH_MAX], subdir[PATH_MAX];
-    char sym_reg[PATH_MAX], sym_fifo[PATH_MAX], sym_dir[PATH_MAX], sym_dev[PATH_MAX], sym_dangling[PATH_MAX];
-    char missing[PATH_MAX];
-
-    snprintf(regular, sizeof(regular), "%s/reg.xkb", tmpdir);
-    snprintf(fifo, sizeof(fifo), "%s/pipe.fifo", tmpdir);
-    snprintf(subdir, sizeof(subdir), "%s/subdir", tmpdir);
-    snprintf(sym_reg, sizeof(sym_reg), "%s/sym-reg", tmpdir);
-    snprintf(sym_fifo, sizeof(sym_fifo), "%s/sym-fifo", tmpdir);
-    snprintf(sym_dir, sizeof(sym_dir), "%s/sym-dir", tmpdir);
-    snprintf(sym_dev, sizeof(sym_dev), "%s/sym-dev", tmpdir);
-    snprintf(sym_dangling, sizeof(sym_dangling), "%s/sym-dangling", tmpdir);
-    snprintf(missing, sizeof(missing), "%s/does-not-exist", tmpdir);
-
-    const unsigned char content[] = "ok";
-    write_file_bytes(regular, content, 2);
-    CHECK_EQ_INT(0, mkfifo(fifo, 0600), "mkfifo");
-    CHECK_EQ_INT(0, mkdir(subdir, 0700), "mkdir");
-    CHECK_EQ_INT(0, symlink(regular, sym_reg), "symlink regular");
-    CHECK_EQ_INT(0, symlink(fifo, sym_fifo), "symlink fifo");
-    CHECK_EQ_INT(0, symlink(subdir, sym_dir), "symlink dir");
-    CHECK_EQ_INT(0, symlink("/dev/null", sym_dev), "symlink /dev/null");
-    CHECK_EQ_INT(0, symlink(missing, sym_dangling), "symlink dangling");
-
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(missing), "missing file rejected");
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(subdir), "directory rejected");
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(fifo), "FIFO rejected");
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(sym_fifo), "symlink to FIFO rejected");
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(sym_dir), "symlink to directory rejected");
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(sym_dev), "symlink to /dev/null rejected");
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(sym_dangling), "dangling symlink rejected");
-
-    int fd = seki_keymap_snapshot(sym_reg);
-    CHECK(fd >= 0, "symlink to valid regular file accepted");
-    close(fd);
-
-    unlink(sym_dangling);
-    unlink(sym_dev);
-    unlink(sym_dir);
-    unlink(sym_fifo);
-    unlink(sym_reg);
-    rmdir(subdir);
-    unlink(fifo);
-    unlink(regular);
-}
-
-static void test_keymap_utf8_overlong_and_surrogates(const char *tmpdir)
-{
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/utf8.xkb", tmpdir);
-
-    const struct {
-        const unsigned char bytes[4];
-        size_t len;
-        int expect_valid;
-        const char *label;
-    } cases[] = {
-        /* Overlong 2-byte */
-        {{0xc0, 0x80}, 2, 0, "overlong 2-byte NUL"},
-        {{0xc1, 0xbf}, 2, 0, "overlong 2-byte 0x7f"},
-        /* Overlong 3-byte */
-        {{0xe0, 0x80, 0x80}, 3, 0, "overlong 3-byte min"},
-        {{0xe0, 0x9f, 0xbf}, 3, 0, "overlong 3-byte max"},
-        /* Overlong 4-byte */
-        {{0xf0, 0x80, 0x80, 0x80}, 4, 0, "overlong 4-byte min"},
-        {{0xf0, 0x8f, 0xbf, 0xbf}, 4, 0, "overlong 4-byte max"},
-        /* Valid boundaries */
-        {{0xc2, 0x80}, 2, 1, "valid U+0080"},
-        {{0xdf, 0xbf}, 2, 1, "valid U+07FF"},
-        {{0xe0, 0xa0, 0x80}, 3, 1, "valid U+0800"},
-        {{0xed, 0x9f, 0xbf}, 3, 1, "valid U+D7FF"},
-        {{0xee, 0x80, 0x80}, 3, 1, "valid U+E000"},
-        {{0xef, 0xbf, 0xbf}, 3, 1, "valid U+FFFF"},
-        {{0xf0, 0x90, 0x80, 0x80}, 4, 1, "valid U+10000"},
-        {{0xf4, 0x8f, 0xbf, 0xbf}, 4, 1, "valid U+10FFFF"},
-        /* Above U+10FFFF and invalid leads */
-        {{0xf4, 0x90, 0x80, 0x80}, 4, 0, "invalid U+110000"},
-        {{0xf5, 0x80, 0x80, 0x80}, 4, 0, "invalid lead 0xF5"},
-        {{0x80}, 1, 0, "stray continuation 0x80"},
-        {{0xbf}, 1, 0, "stray continuation 0xBF"},
-        {{0xff}, 1, 0, "invalid byte 0xFF"},
-        /* Truncated sequences */
-        {{0xc2}, 1, 0, "truncated 2-byte"},
-        {{0xe0, 0xa0}, 2, 0, "truncated 3-byte"},
-        {{0xf0, 0x90, 0x80}, 3, 0, "truncated 4-byte"},
-    };
-
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        write_file_bytes(path, cases[i].bytes, cases[i].len);
-        int fd = seki_keymap_snapshot(path);
-        if (cases[i].expect_valid) {
-            CHECK(fd >= 0, cases[i].label);
-            close(fd);
-        } else {
-            if (fd >= 0) {
-                close(fd);
-            }
-            CHECK_EQ_INT(-1, fd, cases[i].label);
-        }
-    }
-
-    /* Full surrogate range U+D800..U+DFFF (all 2048 codepoints) */
-    for (uint32_t cp = 0xd800; cp <= 0xdfff; ++cp) {
-        unsigned char seq[3];
-        seq[0] = (unsigned char)(0xe0 | (cp >> 12));
-        seq[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3f));
-        seq[2] = (unsigned char)(0x80 | (cp & 0x3f));
-        write_file_bytes(path, seq, 3);
-        int fd = seki_keymap_snapshot(path);
-        if (fd >= 0) {
-            close(fd);
-            fprintf(stderr, "FAIL surrogate U+%04X was accepted\n", cp);
-            ++g_failures;
-            unlink(path);
-            return;
-        }
-    }
-
-    unlink(path);
-}
-
-static void test_keymap_chunk_boundary_splits(const char *tmpdir)
-{
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/chunk.xkb", tmpdir);
-
-    const struct {
-        const unsigned char seq[4];
-        size_t len;
-        int expect_valid;
-        const char *label;
-    } sequences[] = {
-        /* Valid 2-, 3-, 4-byte sequences */
-        {{0xc3, 0xa9}, 2, 1, "valid 2-byte split across 16 KiB"},
-        {{0xe3, 0x81, 0x82}, 3, 1, "valid 3-byte split across 16 KiB"},
-        {{0xf0, 0x9f, 0x98, 0x80}, 4, 1, "valid 4-byte split across 16 KiB"},
-        /* Invalid sequences split across 16 KiB */
-        {{0xe0, 0x80, 0x80}, 3, 0, "overlong 3-byte split across 16 KiB"},
-        {{0xf0, 0x80, 0x80, 0x80}, 4, 0, "overlong 4-byte split across 16 KiB"},
-        {{0xed, 0xa0, 0x80}, 3, 0, "surrogate U+D800 split across 16 KiB"},
-        {{0xed, 0xbf, 0xbf}, 3, 0, "surrogate U+DFFF split across 16 KiB"},
-        {{0xf4, 0x90, 0x80, 0x80}, 4, 0, "above U+10FFFF split across 16 KiB"},
-        {{0xc3, 0x20}, 2, 0, "bad continuation 2-byte split across 16 KiB"},
-        {{0xe3, 0x81, 0x20}, 3, 0, "bad continuation 3-byte split across 16 KiB"},
-        {{0xf0, 0x9f, 0x98, 0x20}, 4, 0, "bad continuation 4-byte split across 16 KiB"},
-    };
-
-    const size_t suffix_len = 32;
-    unsigned char *buf = malloc(KEYMAP_CHUNK_SIZE + 64);
-    CHECK(buf != NULL, "malloc chunk buffer");
-
-    for (size_t s = 0; s < sizeof(sequences) / sizeof(sequences[0]); ++s) {
-        size_t seq_len = sequences[s].len;
-        /* Split at every possible offset across the 16384-byte buffer boundary */
-        for (size_t before_boundary = 1; before_boundary < seq_len; ++before_boundary) {
-            size_t prefix_len = KEYMAP_CHUNK_SIZE - before_boundary;
-            size_t total_len = prefix_len + seq_len + suffix_len;
-            memset(buf, 'a', prefix_len);
-            memcpy(buf + prefix_len, sequences[s].seq, seq_len);
-            memset(buf + prefix_len + seq_len, 'z', suffix_len);
-
-            write_file_bytes(path, buf, total_len);
-            int fd = seki_keymap_snapshot(path);
-            if (sequences[s].expect_valid) {
-                if (fd < 0) {
-                    fprintf(stderr, "FAIL %s (before_boundary=%zu) rejected\n",
-                            sequences[s].label, before_boundary);
-                    ++g_failures;
-                    free(buf);
-                    unlink(path);
-                    return;
-                }
-                size_t snap_len = 0;
-                unsigned char *snap = read_all_fd(fd, &snap_len);
-                int ok = (snap_len == total_len + 1) &&
-                         (memcmp(snap, buf, total_len) == 0) &&
-                         (snap[total_len] == 0);
-                free(snap);
-                close(fd);
-                CHECK(ok, "chunk-split valid snapshot contents match");
-            } else {
-                if (fd >= 0) {
-                    close(fd);
-                    fprintf(stderr, "FAIL %s (before_boundary=%zu) accepted\n",
-                            sequences[s].label, before_boundary);
-                    ++g_failures;
-                    free(buf);
-                    unlink(path);
-                    return;
-                }
-            }
-        }
-    }
-
-    /* Truncated multi-byte sequence ending right at 16 KiB boundary */
-    memset(buf, 'a', KEYMAP_CHUNK_SIZE - 1);
-    buf[KEYMAP_CHUNK_SIZE - 1] = 0xc3;
-    write_file_bytes(path, buf, KEYMAP_CHUNK_SIZE);
-    CHECK_EQ_INT(-1, seki_keymap_snapshot(path), "truncated 2-byte at exact 16 KiB rejected");
-
-    free(buf);
-    unlink(path);
-}
-
 int main(void)
 {
-    char tmpdir[] = "/tmp/seki-cbits-test-XXXXXX";
-    if (mkdtemp(tmpdir) == NULL) {
-        perror("mkdtemp");
-        return 2;
-    }
-
-    run_test("transport_invalid_args", test_transport_invalid_args, tmpdir);
-    run_test("transport_bytes_and_fds_cloexec", test_transport_bytes_and_fds_cloexec, tmpdir);
-    run_test("transport_too_many_fds", test_transport_too_many_fds, tmpdir);
-    run_test("transport_control_truncated", test_transport_control_truncated, tmpdir);
-    run_test("transport_unsupported_control", test_transport_unsupported_control, tmpdir);
-    run_test("transport_data_truncated", test_transport_data_truncated, tmpdir);
-
-    run_test("keymap_valid_seals_and_cloexec", test_keymap_valid_seals_and_cloexec, tmpdir);
-    run_test("keymap_nul_and_size_boundaries", test_keymap_nul_and_size_boundaries, tmpdir);
-    run_test("keymap_non_regular_and_symlinks", test_keymap_non_regular_and_symlinks, tmpdir);
-    run_test("keymap_utf8_overlong_and_surrogates", test_keymap_utf8_overlong_and_surrogates, tmpdir);
-    run_test("keymap_chunk_boundary_splits", test_keymap_chunk_boundary_splits, tmpdir);
-
-    rmdir(tmpdir);
+    run_test("transport_invalid_args", test_transport_invalid_args);
+    run_test("transport_bytes_and_fds_cloexec", test_transport_bytes_and_fds_cloexec);
+    run_test("transport_too_many_fds", test_transport_too_many_fds);
+    run_test("transport_control_truncated", test_transport_control_truncated);
+    run_test("transport_unsupported_control", test_transport_unsupported_control);
+    run_test("transport_data_truncated", test_transport_data_truncated);
 
     if (g_failures != 0) {
         fprintf(stderr, "cbits test harness: %d failure(s)\n", g_failures);
