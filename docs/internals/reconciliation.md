@@ -144,7 +144,7 @@ keyboard event in the surviving client verified focus recovery. Its local runner
 was `artifacts/wp6/prototype/live.py`; captures are in the adjacent
 `policy-live` directory.
 
-Pointer op traces in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs)
+Pointer op traces in [ReconcileTraceTest](../../test/Seki/Run/ReconcileTraceTest.hs)
 check a binding drag, a left-edge resize under a smaller commit, and an op
 swap across two sequences; a generated trace checks that `op_start_pointer`
 and `op_end`, and `inform_resize_start` and `inform_resize_end`, alternate.

@@ -91,7 +91,7 @@ opaque bytes; libinput Double validation belongs in its adapter. Input and libin
 XKB `done` requires v2 and scrolllock requests/events require v3.
 Integration-only sources
 include wlr-layer-shell, xdg-shell, and the image-capture protocols. See
-[`protocol/SOURCES.md`](../protocol/SOURCES.md) for the current pins.
+[`protocol/SOURCES.md`](../../protocol/SOURCES.md) for the current pins.
 Cross-protocol interface and enum references are resolved across all XML
 documents given to the scanner.
 
@@ -772,7 +772,7 @@ time zone, map iteration order, and generation time. Generated files contain:
 - retained protocol documentation.
 
 No timestamp is emitted. During ordinary tests,
-[`test/Seki/Scanner/GenerateTest.hs`](../test/Seki/Scanner/GenerateTest.hs)
+[`test/Seki/Scanner/GenerateTest.hs`](../../test/Seki/Scanner/GenerateTest.hs)
 generates text in memory and compares it with every committed runtime and
 fixture binding. CI runs these tests; it does not regenerate files followed
 by a Git diff.
@@ -808,7 +808,7 @@ test-public/                  downstream-style public API compile fixture
 integration/                  real-river scenarios
 ```
 
-This list shows component roots, not every module. [`seki.cabal`](../seki.cabal)
+This list shows component roots, not every module. [`seki.cabal`](../../seki.cabal)
 is authoritative for component source directories and module lists. The public
 library exposes six modules from `src-public`. `seki-core`, `seki-wire`, the
 scanner, and the layer-surface fixture are private components.

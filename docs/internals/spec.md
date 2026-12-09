@@ -109,7 +109,7 @@ focus/output IDs. The reconciler derives visibility, decorations, and borders
 from the scene, style, and inventory. A tile shows the client's actual dimensions
 at the desired top-left, cropped or tolerated by its layout's size policy
 (M2-D04). See the
-[implemented scene contract](m1-plan.md#35-desired-scene).
+[implemented scene contract](../history/plans/m1-plan.md#35-desired-scene).
 
 Split the core into three stages. ① and ② are pure; only ③ does IO.
 
@@ -295,11 +295,11 @@ urgent color.
 
 `def` provides nine tags and `Tall ||| Mirror Tall ||| Full`. A type-changing
 layout override also replaces the fields whose types name the layout, as the
-[README](../README.md) shows. The executable is a program that
-imports only `Seki` and runs `seki def`. See the [README](../README.md) for the
+[README](../../README.md) shows. The executable is a program that
+imports only `Seki` and runs `seki def`. See the [README](../../README.md) for the
 implemented configuration and default keys.
 
-As in xmonad, there is no configuration file. The user writes a Haskell program importing this library. The [current example](../README.md#project-direction) uses only exported fields. The following example adds a `manageHook` that floats a mixer and every dialog:
+As in xmonad, there is no configuration file. The user writes a Haskell program importing this library. The [current example](../../README.md#configuration) uses only exported fields. The following example adds a `manageHook` that floats a mixer and every dialog:
 
 ```haskell
 import Seki
@@ -447,7 +447,7 @@ another WM implementation uses the existing M2 stop/exec mechanism.
 
 - The WM speaks JSON Lines over `$XDG_RUNTIME_DIR/seki/ipc.sock` (a UNIX domain socket).
   - **Subscribe (push)**: a state snapshot is broadcast on every state change. Contents: per-output workspace list (occupied / visible / focused / urgent), layout name, focused window title, submap name, xkb layout name (from active_layout in 3.9). The equivalent of xmonad's logHook + xmonad-log.
-  - [IMPLEMENTED M3] [IPC version 1](ipc.md) is the shipped contract. Its workspace entries have no urgent flag, because automatic client urgency is unavailable and deferred (6.2). It has no submap name, because submaps belong to M4 onwards.
+  - [IMPLEMENTED M3] [IPC version 1](../reference/ipc.md) is the shipped contract. Its workspace entries have no urgent flag, because automatic client urgency is unavailable and deferred (6.2). It has no submap name, because submaps belong to M4 onwards.
   - **Command (pull)**: operations from outside (`workspace 3`, `spawn ...`, `scratchpad term`, etc.). Received → manage_dirty → the `Action` runs inside a manage sequence, riding the re-entry path from 4.3.
 - A bundled CLI, `sekictl`, makes this scriptable (our replacement for riverctl).
 - Waybar is supported for now through a custom module (subscribing to the socket). Standard protocols such as ext-workspace need compositor-side implementation, so they are out of scope for v1; we will consider following along once river supports them.
@@ -478,9 +478,9 @@ another WM implementation uses the existing M2 stop/exec mechanism.
 | Milestone | Status | Contents | Acceptance criteria |
 |---|---|---|---|
 | M0 Validation | **Complete** | Haskell wire protocol implementation without libwayland; own XML code generator; connection and window/output event handling; Full placement; terminal and close bindings; Japanese input and Xwayland validation | Completed on nested river, including exact fcitx5/Mozc input and the real-river release suite |
-| M1 Core | **Complete** | StackSet port + QuickCheck properties, Tall / Mirror / Full / `\|\|\|`, greedyView, focus movement, swapMaster, borders, non_exclusive_area, the two-phase monads (ManageM/RenderM) | Tiling operations follow the intended xmonad semantics. Sequence latency and GC pauses meet the documented seki budgets; see the [M1 implementation plan](m1-plan.md) |
-| M2 Practical | **Complete** | Floating (mod+drag), ManageHook, startupHook and `spawnOnce`, fullscreen, restart + state restoration, Crop/Tolerate | The main parts of my own xmonad.hs can be ported, and the M1 latency budgets hold with floats, fullscreen, and `Crop` in the workload; see the [M2 implementation plan](m2-plan.md) |
-| M3 Daily use | **Complete** | Bar IPC + `sekictl`, scratchpad, inputRules, `--recompile` / `--check`, documentation and configuration skeleton. Automatic client urgency is unavailable, because river has no supported client signal for it. The maintainer deferred it from M3 on 2026-11-03 | **Full migration from xmonad; used for daily work.** The maintainer recorded full migration on 2026-11-10; see the acceptance record in the [M3 implementation plan](m3-plan.md) |
+| M1 Core | **Complete** | StackSet port + QuickCheck properties, Tall / Mirror / Full / `\|\|\|`, greedyView, focus movement, swapMaster, borders, non_exclusive_area, the two-phase monads (ManageM/RenderM) | Tiling operations follow the intended xmonad semantics. Sequence latency and GC pauses meet the documented seki budgets; see the [M1 implementation plan](../history/plans/m1-plan.md) |
+| M2 Practical | **Complete** | Floating (mod+drag), ManageHook, startupHook and `spawnOnce`, fullscreen, restart + state restoration, Crop/Tolerate | The main parts of my own xmonad.hs can be ported, and the M1 latency budgets hold with floats, fullscreen, and `Crop` in the workload; see the [M2 implementation plan](../history/plans/m2-plan.md) |
+| M3 Daily use | **Complete** | Bar IPC + `sekictl`, scratchpad, inputRules, `--recompile` / `--check`, documentation and configuration skeleton. Automatic client urgency is unavailable, because river has no supported client signal for it. The maintainer deferred it from M3 on 2026-11-03 | **Full migration from xmonad; used for daily work.** The maintainer recorded full migration on 2026-11-10; see the acceptance record in the [M3 implementation plan](../history/plans/m3-plan.md) |
 | M4 onwards | Planned | Submaps, binding repeat, focus-follows-mouse, prompt (shell surface + shm drawing), the contrib-equivalent extension set, IndependentScreens, further protocol integrations | — |
 
 ### 6.3 Resolved Questions and Follow-up

@@ -22,9 +22,9 @@ Execution was authorized on 2026-10-31. Unresolved design gates still apply. The
 One box is one unit of work. Every box names the evidence that checks it.
 Check a box only when its evidence exists in a test log, capture, report, or commit.
 Package IDs name work packages, not GitHub PR numbers. The [coverage ledger](#record-package-coverage) maps each package to its PRs.
-Module paths and scenario names below were proposals when the plan was written. The code and [integration-testing.md](integration-testing.md) have the shipped names.
+Module paths and scenario names below were proposals when the plan was written. The code and [integration-testing.md](../../internals/integration-testing.md) have the shipped names.
 The coverage ledger is the authoritative status for M3-01 to M3-06. Their per-box checklists, and the recurring boxes in the program checklist, were not back-filled after those packages merged.
-Read current behavior in [the specification](spec.md) and [the M2 plan](m2-plan.md).
+Read current behavior in [the specification](../../internals/spec.md) and [the M2 plan](m2-plan.md).
 
 Execution follows `skills/poteto-mode/playbooks/autopilot-stack.md` from the installed plugin.
 The operator merges every PR. Owners stop at merge-ready. Start implementation only on an explicit go.
@@ -39,7 +39,7 @@ Treat all new limits and response budgets below as proposed acceptance targets, 
 Each 100 ms command target below is a ceiling. M3-D02 measures the idle `manage_dirty` round trip.
 Set each package's target from that measurement before its perf gate runs, and record the chosen value with the reason.
 Existing budgets remain pure p99 below 2 ms, manage and render sequence p99 below 10 ms,
-and maximum observed stop-the-world pause below 10 ms, as defined in [latency.md](latency.md).
+and maximum observed stop-the-world pause below 10 ms, as defined in [latency.md](../../internals/latency.md).
 Use the same compiler, compositor, workload, collector, and host for revision comparisons.
 
 ## Program checklist
@@ -74,7 +74,7 @@ Use the same compiler, compositor, workload, collector, and host for revision co
 
 ### Boot recipe, for every live lane
 
-- [ ] Check out the exact recorded head in an isolated worktree. Use [integration-testing.md](integration-testing.md) as the current CLI driver. No project driver skill is installed.
+- [ ] Check out the exact recorded head in an isolated worktree. Use [integration-testing.md](../../internals/integration-testing.md) as the current CLI driver. No project driver skill is installed.
 - [ ] Run `nix develop --no-write-lock-file .#ci --command ci/run-integration.sh` for the release gate. For a focused future scenario, set `SEKI_INTEGRATION_SCENARIOS` to the package's registered scenario name first.
 - [ ] Add each new scenario to `integration/Seki/Integration/M3.hs`, `integration/Main.hs`, and `ci/expected-integration-manifest.txt` in the same PR. The full release manifest must include all existing scenarios.
 - [ ] Drive commands through the built `sekictl`, bindings through `wtype`, pointer actions through the existing native probe, and client changes through the fixture. Read inventory and traces only as diagnostics.
@@ -465,8 +465,8 @@ The shipped lanes are `m2-reference-config` for lane 1 and the `m3-daily-*` scen
 
 **Verify, perf.**
 
-- [x] Metric. Unchanged M2 latency distributions and a separately identified M3 command-to-outcome distribution. [The M3 report](latency-m3/report.md) gives the m2 distributions at trunk and head and the m3 endpoint distributions in a separate table.
-- [x] Probe. Use `python3 tools/latency/run.py` with workload m2 at both revisions and the new M3 workload only where supported. Record five interleaved trunk/head trial pairs per collector on the same host. Validate observed work and keep raw manifests. #72 ran 30 trials, five for each workload, revision, and collector, interleaved on one host. The report checks the observed work, and its manifest and summary are committed. The raw trial directories stayed on the run host, as [the campaign notes](latency-m3/notes.md) say.
+- [x] Metric. Unchanged M2 latency distributions and a separately identified M3 command-to-outcome distribution. [The M3 report](../latency/m3/report.md) gives the m2 distributions at trunk and head and the m3 endpoint distributions in a separate table.
+- [x] Probe. Use `python3 tools/latency/run.py` with workload m2 at both revisions and the new M3 workload only where supported. Record five interleaved trunk/head trial pairs per collector on the same host. Validate observed work and keep raw manifests. #72 ran 30 trials, five for each workload, revision, and collector, interleaved on one host. The report checks the observed work, and its manifest and summary are committed. The raw trial directories stayed on the run host, as [the campaign notes](../latency/m3/notes.md) say.
 - [x] Baseline. Record trunk metrics first with SHA, toolchain, host, workload, collector, and raw samples. Record unsupported trunk features explicitly. Trunk `3c30373` ran the first trial. The report records the compiler, host, workload, and collector, and it records that trunk does not run m3.
 - [x] Rule. Every measured trial must meet pure p99 below 2 ms, manage/render p99 below 10 ms, and maximum observed stop-the-world pause below 10 ms. Keep M3 command targets from earlier packages. Report no ratio between M2 and M3 workloads. Record any host/toolchain change instead of comparing it to the old retained reports. All 30 trials met every budget, and the worst stop-the-world pause was 6.3 ms. Every m3 endpoint with a target stayed below its 50 ms p99 target. The report gives no ratio between m2 and m3 and draws no comparison with the M2 report.
 
@@ -566,8 +566,8 @@ command, observation, and artifact path. Do not turn an unrun check into a passe
 | M3-D02 | Verified for M3-01 | Direct worker `manage_dirty` wakes idle river under the non-threaded RTS. The queue retains one dispatcher and policy owner, with capacity 256 and batch size 32. The initial round-trip probe used coarse polling and established feasibility, not precise wire latency. M3-01 selected a 50 ms enqueue-to-observed-policy p99 ceiling before production measurement. Independent checks at `5dc5da1` cover waiter cancellation, owned-wake failure, saturation with focus/resize, shutdown, and stale sessions. The root verdict stayed on the maintainer's host and is not in the repository. | M3-01 |
 | M3-D03 | Verified; lane 9 passed the physical acceptance on 2026-11-10 | At `44c24e9`, pinned river v0.5.0 input XMLs, source-level v1 compatibility, capped v1/v2/v3 discovery, facet/generation retirement and real XKB/generic controls pass independent checks. Custom curves with 64 points pass native transient configuration checks. Actual river 0.4.5 execution and physical libinput application are not claimed. | M3-03 |
 | M3-D04 | Verified for the declared source-archive plus pinned Nix dependency path | Exact public candidate --check, fresh Cabal cache/store, warm repeat, installed archive/compiler/default/product delivery, threaded skeleton and stable profile handover proved. Changed-image state, pixels, input, PID, and argv0, and recovery from a failed exec and from serialization, were independently verified. First closure acquisition requires Nix network/trust; no secure-index repair or cold-Nix claim. | M3-06 |
-| M3-D05 | Decided in M3-04 | Exercise scratchpad launch-pending, hide/show, duplicate matches, workspace moves, restart, and changed definitions. Confirm storage and manageHook precedence with executable proof before freezing the API. Decision: a definition's first matching window becomes its owner and bypasses the user `manageHook`, and hidden pads stay outside workspace navigation. [Scratchpads](scratchpads.md) documents the shipped storage, precedence, and restore rules. The `m3-scratchpad-*` release scenarios exercise pending launches, hide and show, duplicates, workspace moves, restart, and changed definitions. | M3-04 |
-| M3-D06 | Decided in M3-02 | Exercise IPC command acceptance versus application and displayed state, slow readers, reconnect, and title-only updates. Confirm revision and error semantics from observed traces. Decision: a receipt means the reducer applied the command and carries that revision, not a displayed frame, and a subscriber may skip intermediate revisions. [IPC](ipc.md) documents the shipped receipt, revision, and error contract. The `m3-ipc-*` release scenarios exercise receipts, slow readers, reconnect, and title-only updates. | M3-02 |
+| M3-D05 | Decided in M3-04 | Exercise scratchpad launch-pending, hide/show, duplicate matches, workspace moves, restart, and changed definitions. Confirm storage and manageHook precedence with executable proof before freezing the API. Decision: a definition's first matching window becomes its owner and bypasses the user `manageHook`, and hidden pads stay outside workspace navigation. [Scratchpads](../../guides/scratchpads.md) documents the shipped storage, precedence, and restore rules. The `m3-scratchpad-*` release scenarios exercise pending launches, hide and show, duplicates, workspace moves, restart, and changed definitions. | M3-04 |
+| M3-D06 | Decided in M3-02 | Exercise IPC command acceptance versus application and displayed state, slow readers, reconnect, and title-only updates. Confirm revision and error semantics from observed traces. Decision: a receipt means the reducer applied the command and carries that revision, not a displayed frame, and a subscriber may skip intermediate revisions. [IPC](../../reference/ipc.md) documents the shipped receipt, revision, and error contract. The `m3-ipc-*` release scenarios exercise receipts, slow readers, reconnect, and title-only updates. | M3-02 |
 | M3-D07 | Decided by operator 2026-11-01 | Retain one active seki IPC owner per runtime directory for M3. A second seki sharing `$XDG_RUNTIME_DIR/seki/ipc.sock` exits at IPC startup; `sekictl` targets the existing endpoint. Concurrent-session discovery is outside M3. Existing isolated test sessions use private runtime directories. | M3-02 |
 
 The proposed IPC limits, rule precedence, scratchpad behavior, and response targets in the
@@ -615,20 +615,20 @@ Synthetic urgency events prove reducer policy only. They do not establish a clie
 
 ## Appendix D. Links and reading list
 
-Start with [spec sections 3.9, 5.2, 5.3, and 6.2](spec.md),
-[the M2 closeout](m2-plan.md), [the real-river harness](integration-testing.md),
-[wire-protocol conventions](wire-protocol.md), [reconciliation](reconciliation.md),
-and [latency methodology](latency.md).
+Start with [spec sections 3.9, 5.2, 5.3, and 6.2](../../internals/spec.md),
+[the M2 closeout](m2-plan.md), [the real-river harness](../../internals/integration-testing.md),
+[wire-protocol conventions](../../internals/wire-protocol.md), [reconciliation](../../internals/reconciliation.md),
+and [latency methodology](../../internals/latency.md).
 
-Read runtime ownership in [Runtime.hs](../src/Seki/Run/Runtime.hs),
-[the nonblocking transport](../src/Seki/Wire/Transport.hs),
-[policy drain and reconciliation](../src/Seki/Run/Policy.hs),
-[configuration parsing](../src/Seki/Run/Config.hs), and
-[restart execution](../src/Seki/Run/Restart.hs).
-Read [core actions](../src-core/Seki/Internal/Core/Action.hs),
-[core state](../src-core/Seki/Internal/Core/State.hs),
-[restore state](../src-core/Seki/Internal/Core/Restore.hs), and
-[public configuration](../src-core/Seki/Internal/Config.hs) before proposing new public signatures.
+Read runtime ownership in [Runtime.hs](../../../src/Seki/Run/Runtime.hs),
+[the nonblocking transport](../../../src/Seki/Wire/Transport.hs),
+[policy drain and reconciliation](../../../src/Seki/Run/Policy.hs),
+[configuration parsing](../../../src/Seki/Run/Config.hs), and
+[restart execution](../../../src/Seki/Run/Restart.hs).
+Read [core actions](../../../src-core/Seki/Internal/Core/Action.hs),
+[core state](../../../src-core/Seki/Internal/Core/State.hs),
+[restore state](../../../src-core/Seki/Internal/Core/Restore.hs), and
+[public configuration](../../../src-core/Seki/Internal/Config.hs) before proposing new public signatures.
 
 Use `skills/how/SKILL.md` for each affected subsystem and `skills/architect/SKILL.md`
 before implementation changes cross public or runtime boundaries.

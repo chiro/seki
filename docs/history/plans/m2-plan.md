@@ -394,7 +394,7 @@ each action and what the output must show, and every action waits for the
 keyboard owner and committed sizes it predicts. Pictures are checked only
 outside the measured interval. Five alternating trial pairs met every budget,
 with medians of 0.06 ms pure p99, 0.17 ms manage p99, 0.24 ms render p99, and
-a 2.2 ms largest stop-the-world pause; see the [M2 report](latency-m2/report.md).
+a 2.2 ms largest stop-the-world pause; see the [M2 report](../latency/m2/report.md).
 The probe now counts only live buffers against its limit of 128, since the
 m2 workload resizes every tile 225 times per run, which exhausted the old
 lifetime limit within 120 actions. The pure workload
@@ -505,7 +505,7 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
   equals its stored geometry plus the output origin.
 - **Verified (WP4):** "M2-D01: a float's content rectangle is its stored
   geometry plus the output origin" in
-  [SceneTest](../test/Seki/Internal/Core/SceneTest.hs). The `FloatGeom`
+  [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs). The `FloatGeom`
   comment in `StackSet.hs` and spec 3.5 now describe the output-relative
   content box. A float with no stored box is `ClientSized`, proposed 0 × 0
   and centered at its committed size; the committed size never becomes
@@ -534,10 +534,10 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
 - **Verified (WP4):** "M2-D02: a floating dialog stacks over its tiled parent,
   focused or not" and "M2-D02: focus moving to a tile leaves two overlapping
   floats in their order" in
-  [SceneTest](../test/Seki/Internal/Core/SceneTest.hs), the raise-order
+  [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs), the raise-order
   reducer tests and generated property in
-  [EventTest](../test/Seki/Internal/Core/EventTest.hs), the M1-D06 trace in
-  [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs), and the
+  [EventTest](../../../test/Seki/Internal/Core/EventTest.hs), the M1-D06 trace in
+  [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs), and the
   real-river scenario `m2-float-dialog`. The raise order is
   `coreRaiseOrder :: [WindowId]`, bottom to top. Floating families follow
   the raise order of their most recently raised member.
@@ -611,13 +611,13 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
   not.
 - **Verified (WP6):** "M2-D03: exiting fullscreen with a proposal pending
   proposes the tile again and settles to it" in
-  [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs), and "M2-D03:
+  [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs), and "M2-D03:
   a focus change on the same output exits fullscreen while a workspace switch
-  does not" in [EventTest](../test/Seki/Internal/Core/EventTest.hs). The
+  does not" in [EventTest](../../../test/Seki/Internal/Core/EventTest.hs). The
   generated property "the fullscreen set holds only managed windows that
   focus their own workspace" checks the invariant. "M2-D03: a fullscreen
   tile keeps its slot and covers its workspace's output above both tiers" in
-  [SceneTest](../test/Seki/Internal/Core/SceneTest.hs) checks placement and
+  [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs) checks placement and
   stacking. The output-removal and hidden-workspace traces, and the
   real-river scenario `m2-fullscreen`, check the rest. The set is
   `coreFullscreen :: Set WindowId`. A hidden workspace's member is placed
@@ -653,7 +653,7 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
   inside the tile at every render under `Crop`, and that `Tolerate` sends no
   clip box and keeps the committed size.
 - **Verified (WP7):** the generated Full, Tall, and Mirror Tall traces in
-  [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) generate commit
+  [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) generate commit
   sizes above and below each proposal and delayed `dimensions` events. They
   assert that every render showing a `Crop` tile has a clip box equal to the
   tile's content box in effect at the tile's top-left, so no committed
@@ -690,9 +690,9 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
 - **Verified (WP5):** "M2-D05: a client request on a tiled window is ignored
   and the window stays tiled" and "M2-D05: a client request on a float starts
   the op without changing focus" in
-  [EventTest](../test/Seki/Internal/Core/EventTest.hs). The left-edge resize
+  [EventTest](../../../test/Seki/Internal/Core/EventTest.hs). The left-edge resize
   and op swap traces in
-  [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) drive the same
+  [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) drive the same
   op from `pointer_resize_requested` and `pointer_move_requested` through the
   policy. Spec 3.5 and the 4.2 rows describe the op. River's handling of a
   client op is recorded in M2-D07.
@@ -736,14 +736,14 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
   gone windows are dropped, and new windows place normally", "any saved state
   restores over any inventory to a valid core", and the unknown-output,
   headless, dropped-tag, layout-fallback, and no-identifier cases in
-  [RestoreTest](../test/Seki/Internal/Core/RestoreTest.hs); the restart
+  [RestoreTest](../../../test/Seki/Internal/Core/RestoreTest.hs); the restart
   check and state-file cases in
-  [RestartTest](../test/Seki/Run/RestartTest.hs); "a refused restart logs
+  [RestartTest](../../../test/Seki/Run/RestartTest.hs); "a refused restart logs
   why and sends no stop" and "a restore keeps saved windows in their tile and
   places the rest by the manage hook" in
-  [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs); "a failed
+  [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs); "a failed
   exec reconnects on the socket path and restores in the same process" and
-  the unknown-version run in [SessionsTest](../test/Seki/Run/SessionsTest.hs);
+  the unknown-version run in [SessionsTest](../../../test/Seki/Run/SessionsTest.hs);
   and the real-river scenarios `m2-restart` and `m2-restart-fallback`.
 
 ### M2-D07. Pointer operation lifecycle on river
@@ -796,10 +796,10 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
 - **Verified (WP5):** the spike outcomes above; the spike code was deleted
   after the run. "a binding press with no motion, whose release repeats a zero
   delta, leaves a tile tiled" and "a release after the window closed changes
-  nothing" in [EventTest](../test/Seki/Internal/Core/EventTest.hs), "an op
+  nothing" in [EventTest](../../../test/Seki/Internal/Core/EventTest.hs), "an op
   that replaces another starts in the sequence after the one that ends it" in
-  [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs), the hover
-  test in [RuntimeTest](../test/Seki/Run/RuntimeTest.hs), and the real-river
+  [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs), the hover
+  test in [RuntimeTest](../../../test/Seki/Run/RuntimeTest.hs), and the real-river
   scenario `m2-pointer-drag`.
 - **Correction (2026-10-26, issue #24):** a client-drawn title bar drag
   follows every motion until the release on river 0.5.0. The real-river
@@ -871,8 +871,8 @@ Status lifecycle and rules follow [M1 section 9](m1-plan.md#9-open-design-issues
 - **Verified (WP8):** "M2-D08: answers a render sequence that comes before
   the first manage sequence" and "a manage plan that asks to stop sends stop
   once after manage_finish, then destroy on finished" in
-  [RuntimeTest](../test/Seki/Run/RuntimeTest.hs); the fallback trace in
-  [SessionsTest](../test/Seki/Run/SessionsTest.hs), which sends the closes
+  [RuntimeTest](../../../test/Seki/Run/RuntimeTest.hs); the fallback trace in
+  [SessionsTest](../../../test/Seki/Run/SessionsTest.hs), which sends the closes
   river sends; and `m2-restart`, whose fullscreen window covers workspace 2
   again after the restart. The spike code was deleted after the run.
 
@@ -884,14 +884,14 @@ M2-D02, M2-D03, and M2-D04 on real river.
 
 | Decision | Regression evidence |
 |---|---|
-| M2-D01 | "M2-D01: a float's content rectangle is its stored geometry plus the output origin" and the generated property "every float lies inside its output with its border, and no float reaches a layout" in [SceneTest](../test/Seki/Internal/Core/SceneTest.hs). The `m2-float-dialog` scenario in [M2.hs](../integration/Seki/Integration/M2.hs) checks a client-sized dialog centered at its own size, and `m2-pointer-drag` checks that a drag moves the stored content box by exact pixels. |
-| M2-D02 | "M2-D02: a floating dialog stacks over its tiled parent, focused or not" and "M2-D02: focus moving to a tile leaves two overlapping floats in their order" in [SceneTest](../test/Seki/Internal/Core/SceneTest.hs). The raise-order reducer tests and the generated property "the raise order holds each float once, with a focused float on top" in [EventTest](../test/Seki/Internal/Core/EventTest.hs). The M1-D06 trace "Full focuses a new child and hides it when its parent is refocused" in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) now keeps the dialog shown. `m2-float-dialog` checks it in pixels, and the M2 [latency workload](latency.md) checks the final order of two overlapping dialogs after it raised them 24 times. |
-| M2-D03 | "M2-D03: exiting fullscreen with a proposal pending proposes the tile again and settles to it" and the output-removal and hidden-workspace traces in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs). "M2-D03: a focus change on the same output exits fullscreen while a workspace switch does not" and the generated property "the fullscreen set holds only managed windows that focus their own workspace" in [EventTest](../test/Seki/Internal/Core/EventTest.hs). "M2-D03: a fullscreen tile keeps its slot and covers its workspace's output above both tiers" in [SceneTest](../test/Seki/Internal/Core/SceneTest.hs). The `m2-fullscreen` and `m2-restart` scenarios, and the latency workload's 90 client fullscreen entries per trial, each confirmed by the committed size, with exits by focus, by request, and across a workspace switch. |
-| M2-D04 | The generated Full, Tall, and Mirror Tall traces, "M2-D04: generated Tolerate traces never clip, keep the committed size, and propose within the hints", and "M2-D04: a Crop tile's clip box is untouched while fullscreen and fits its new tile after exit" in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs). "M2-D04: each workspace's tiles take its layout's size policy, and floats and fullscreen windows take none" in [SceneTest](../test/Seki/Internal/Core/SceneTest.hs). `m2-size-policy` checks both policies in pixels, and the latency workload resizes all six `Crop` tiles 225 times per trial. |
-| M2-D05 | "M2-D05: a client request on a tiled window is ignored and the window stays tiled" and "M2-D05: a client request on a float starts the op without changing focus" in [EventTest](../test/Seki/Internal/Core/EventTest.hs). The left-edge resize and op swap traces in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs) drive the op from client requests through the policy. |
-| M2-D06 | "a saved state decodes from its encoding", "a saved generated core decodes from its encoding", "survivors keep their place, gone windows are dropped, and new windows place normally", and "any saved state restores over any inventory to a valid core" in [RestoreTest](../test/Seki/Internal/Core/RestoreTest.hs). The restart check and state-file cases in [RestartTest](../test/Seki/Run/RestartTest.hs). "a refused restart logs why and sends no stop" and "a restore keeps saved windows in their tile and places the rest by the manage hook" in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs). "a failed exec reconnects on the socket path and restores in the same process" and the unknown-version run in [SessionsTest](../test/Seki/Run/SessionsTest.hs). The scenarios `m2-restart`, `m2-restart-fallback`, and `m2-reference-config` in [Restart.hs](../integration/Seki/Integration/Restart.hs) and [Reference.hs](../integration/Seki/Integration/Reference.hs). |
-| M2-D07 | "a binding press with no motion, whose release repeats a zero delta, leaves a tile tiled" and "a release after the window closed changes nothing" in [EventTest](../test/Seki/Internal/Core/EventTest.hs). "an op that replaces another starts in the sequence after the one that ends it" and the generated property "generated pointer traces never repeat an op start or a resize start without the end between" in [ReconcileTraceTest](../test/Seki/Run/ReconcileTraceTest.hs). The hover test in [RuntimeTest](../test/Seki/Run/RuntimeTest.hs) and the `m2-pointer-drag` scenario. |
-| M2-D08 | "M2-D08: answers a render sequence that comes before the first manage sequence" and "a manage plan that asks to stop sends stop once after manage_finish, then destroy on finished" in [RuntimeTest](../test/Seki/Run/RuntimeTest.hs). The fallback trace in [SessionsTest](../test/Seki/Run/SessionsTest.hs), which sends the closes river sends. `m2-restart`, whose fullscreen window covers workspace 2 again after the restart. |
+| M2-D01 | "M2-D01: a float's content rectangle is its stored geometry plus the output origin" and the generated property "every float lies inside its output with its border, and no float reaches a layout" in [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs). The `m2-float-dialog` scenario in [M2.hs](../../../integration/Seki/Integration/M2.hs) checks a client-sized dialog centered at its own size, and `m2-pointer-drag` checks that a drag moves the stored content box by exact pixels. |
+| M2-D02 | "M2-D02: a floating dialog stacks over its tiled parent, focused or not" and "M2-D02: focus moving to a tile leaves two overlapping floats in their order" in [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs). The raise-order reducer tests and the generated property "the raise order holds each float once, with a focused float on top" in [EventTest](../../../test/Seki/Internal/Core/EventTest.hs). The M1-D06 trace "Full focuses a new child and hides it when its parent is refocused" in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) now keeps the dialog shown. `m2-float-dialog` checks it in pixels, and the M2 [latency workload](../../internals/latency.md) checks the final order of two overlapping dialogs after it raised them 24 times. |
+| M2-D03 | "M2-D03: exiting fullscreen with a proposal pending proposes the tile again and settles to it" and the output-removal and hidden-workspace traces in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs). "M2-D03: a focus change on the same output exits fullscreen while a workspace switch does not" and the generated property "the fullscreen set holds only managed windows that focus their own workspace" in [EventTest](../../../test/Seki/Internal/Core/EventTest.hs). "M2-D03: a fullscreen tile keeps its slot and covers its workspace's output above both tiers" in [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs). The `m2-fullscreen` and `m2-restart` scenarios, and the latency workload's 90 client fullscreen entries per trial, each confirmed by the committed size, with exits by focus, by request, and across a workspace switch. |
+| M2-D04 | The generated Full, Tall, and Mirror Tall traces, "M2-D04: generated Tolerate traces never clip, keep the committed size, and propose within the hints", and "M2-D04: a Crop tile's clip box is untouched while fullscreen and fits its new tile after exit" in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs). "M2-D04: each workspace's tiles take its layout's size policy, and floats and fullscreen windows take none" in [SceneTest](../../../test/Seki/Internal/Core/SceneTest.hs). `m2-size-policy` checks both policies in pixels, and the latency workload resizes all six `Crop` tiles 225 times per trial. |
+| M2-D05 | "M2-D05: a client request on a tiled window is ignored and the window stays tiled" and "M2-D05: a client request on a float starts the op without changing focus" in [EventTest](../../../test/Seki/Internal/Core/EventTest.hs). The left-edge resize and op swap traces in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs) drive the op from client requests through the policy. |
+| M2-D06 | "a saved state decodes from its encoding", "a saved generated core decodes from its encoding", "survivors keep their place, gone windows are dropped, and new windows place normally", and "any saved state restores over any inventory to a valid core" in [RestoreTest](../../../test/Seki/Internal/Core/RestoreTest.hs). The restart check and state-file cases in [RestartTest](../../../test/Seki/Run/RestartTest.hs). "a refused restart logs why and sends no stop" and "a restore keeps saved windows in their tile and places the rest by the manage hook" in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs). "a failed exec reconnects on the socket path and restores in the same process" and the unknown-version run in [SessionsTest](../../../test/Seki/Run/SessionsTest.hs). The scenarios `m2-restart`, `m2-restart-fallback`, and `m2-reference-config` in [Restart.hs](../../../integration/Seki/Integration/Restart.hs) and [Reference.hs](../../../integration/Seki/Integration/Reference.hs). |
+| M2-D07 | "a binding press with no motion, whose release repeats a zero delta, leaves a tile tiled" and "a release after the window closed changes nothing" in [EventTest](../../../test/Seki/Internal/Core/EventTest.hs). "an op that replaces another starts in the sequence after the one that ends it" and the generated property "generated pointer traces never repeat an op start or a resize start without the end between" in [ReconcileTraceTest](../../../test/Seki/Run/ReconcileTraceTest.hs). The hover test in [RuntimeTest](../../../test/Seki/Run/RuntimeTest.hs) and the `m2-pointer-drag` scenario. |
+| M2-D08 | "M2-D08: answers a render sequence that comes before the first manage sequence" and "a manage plan that asks to stop sends stop once after manage_finish, then destroy on finished" in [RuntimeTest](../../../test/Seki/Run/RuntimeTest.hs). The fallback trace in [SessionsTest](../../../test/Seki/Run/SessionsTest.hs), which sends the closes river sends. `m2-restart`, whose fullscreen window covers workspace 2 again after the restart. |
 
 The ManageHook properties, the StackSet floating properties, the float scene
 property, and the hotplug float property run at 1000 QuickCheck cases in
@@ -923,7 +923,7 @@ system river 0.5.0, through `-w ghc-9.6.7 --offline`:
 - `WLR_RENDERER=pixman ci/run-integration.sh` passes all 14 M1 and 10 M2
   scenarios and verifies the complete manifest; and
 - five alternating trial pairs of the m2 latency workload meet every budget,
-  as the [M2 report](latency-m2/report.md) records.
+  as the [M2 report](../latency/m2/report.md) records.
 
 These local runs did not use the pinned GHC 9.6.6 Nix environment. CI's
 `integration` job runs the pinned command
