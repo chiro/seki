@@ -42,6 +42,7 @@ tests =
         decodeInt (show emptyState) @?= Left RestoreUnreadable
     , testCase "a known version with an unreadable body is unreadable" $
         decodeInt "seki-restore 1\nnot a state" @?= Left RestoreUnreadable
+    , testCase "a populated v1 file migrates every field" testPopulatedV1
     , testProperty "survivors keep their place, gone windows are dropped, and new windows place normally" (checkCoverage propKeepsSurvivors)
     , testProperty "any saved state restores over any inventory to a valid core" $
         forAll restoreStates $ \saved -> forAll liveInventories $ \inv ->
@@ -271,3 +272,35 @@ testInvalidFloatBox = do
   notes @?= [FloatBoxInvalid (WindowKey (Text.pack "a"))]
   coreFloating (coreWorkspaces st) @?= Map.fromList [(WindowId 5, ClientSized), (WindowId 6, box)]
   coreRaiseOrder st @?= [WindowId 6, WindowId 5]
+
+{- | A @seki-restore 1@ file as v1 wrote it: derived 'show', so non-ASCII
+window keys are escaped. Migration keeps every field and adds no scratchpads.
+-}
+testPopulatedV1 :: Assertion
+testPopulatedV1 =
+  decodeRestoreState v1 @?= Right expected
+ where
+  v1 =
+    concat
+      [ "seki-restore 1\n"
+      , "RestoreState {savedWorkspaces = ["
+      , "SavedWorkspace {savedTag = \"web\", savedOutput = Just (OutputKey 42), savedLayout = \"Tall 1 (3 % 100) (1 % 2)\", "
+      , "savedStack = Just (Stack {focus = WindowKey \"\\12354-term\", up = [WindowKey \"b\"], down = [WindowKey \"c\",WindowKey \"d\"]})},"
+      , "SavedWorkspace {savedTag = \"2\", savedOutput = Nothing, savedLayout = \"Full\", savedStack = Nothing}], "
+      , "savedFloats = [(WindowKey \"d\",SavedFloatAt (-10) 20 640 480),(WindowKey \"\\26085\\26412\",SavedClientSized)], "
+      , "savedFullscreen = fromList [WindowKey \"c\",WindowKey \"\\26085\\26412\"], "
+      , "savedSpawnedOnce = fromList [\"foot\",\"waybar -c \\\"x\\\"\"]}"
+      ]
+  expected :: RestoreState String
+  expected =
+    RestoreState
+      { savedWorkspaces =
+          [ SavedWorkspace "web" (Just (OutputKey 42)) "Tall 1 (3 % 100) (1 % 2)" (Just (Stack (windowKey "\x3042-term") [windowKey "b"] [windowKey "c", windowKey "d"]))
+          , SavedWorkspace "2" Nothing "Full" Nothing
+          ]
+      , savedFloats = [(windowKey "d", SavedFloatAt (-10) 20 640 480), (windowKey "\x65e5\x672c", SavedClientSized)]
+      , savedFullscreen = Set.fromList [windowKey "c", windowKey "\x65e5\x672c"]
+      , savedSpawnedOnce = Set.fromList ["foot", "waybar -c \"x\""]
+      , savedScratchpads = []
+      }
+  windowKey = WindowKey . Text.pack
