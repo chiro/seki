@@ -74,12 +74,12 @@ sekictl layout {next|shrink|expand|inc-master|dec-master}
 | `0` | Success |
 | `1` | Server returned an `error` reply |
 | `64` | CLI usage error or request exceeds 65,536-byte line limit |
-| `69` | Transport error, unexpected disconnect, or invalid response |
+| `69` | Transport error, unexpected disconnect, invalid response, or no reply within 10 s |
 
 ### Reconnect & retry policy
 
 - `sekictl subscribe` writes server error replies and disconnect diagnostics to stderr, keeps reading across non-fatal errors (such as `snapshot_too_large`), and reconnects on disconnect with exponential backoff starting at **50 ms** and capped at **1 s** (resetting to 50 ms after any connection that receives a valid reply).
-- All other commands make **one attempt** and never automatically replay after an ambiguous disconnect.
+- All other commands make **one attempt** and never automatically replay after an ambiguous disconnect. They wait at most **10 s** for the reply. That is longer than the server's own 5 s waits, so the server's `unavailable` reply normally arrives first. If the deadline passes, the command's application is unknown.
 
 ## Subprocess & diagnostic limits
 

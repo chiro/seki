@@ -9,7 +9,8 @@ For practical `sekictl` usage and Waybar setup, see [Status Bars & IPC](../guide
 - **Path**: `$XDG_RUNTIME_DIR/seki/ipc.sock`
 - **Permissions**: The `$XDG_RUNTIME_DIR/seki` directory belongs to the effective user with mode `0700`. Clients run with that user's authority, including executing shell commands via `spawn`.
 - **Single owner per runtime directory**: Only one IPC server binds the path per `$XDG_RUNTIME_DIR`. If setup fails (for example, another owner is active), seki logs the error and continues window management without IPC. Use a separate `XDG_RUNTIME_DIR` for isolated test sessions.
-- **Startup guard**: A Linux abstract socket guard serializes server startup and cleanup. Stale sockets are replaced only after a connection-refused liveness probe; successful, timed-out, or errored probes refuse replacement, and foreign regular files or symlinks are rejected. Cleanup removes only the inode bound by this server.
+- **Path length**: The encoded path must fit in 107 bytes. A longer `$XDG_RUNTIME_DIR` makes IPC setup fail, so seki logs the error and runs without IPC, and `sekictl` exits `69`.
+- **Startup guard**: An exclusive `flock(2)` on `$XDG_RUNTIME_DIR/seki/ipc.sock.lock` serializes server startup and cleanup. Only the directory's owner can open the lockfile, and it stays in place after the server exits. Stale sockets are replaced only after a connection-refused liveness probe; successful, timed-out, or errored probes refuse replacement, and foreign regular files or symlinks are rejected. Cleanup removes only the inode bound by this server.
 
 ## Framing and requests
 
@@ -60,7 +61,7 @@ Every reply contains `version`, `id`, and either `result` or `error` (`{code, me
 | `invalid_request` | Schema error, unknown `op`, unsupported `version`, unknown layout `action`, or empty `spawn` command | Yes |
 | `invalid_command` | Unknown workspace tag, unknown scratchpad name, or `recompile` in a direct runtime without installed build resources | Yes |
 | `overloaded` | Session ingress queue is full | Yes |
-| `unavailable` | Session ingress is closed, or command timed out waiting for its application receipt (application outcome is unknown) | Yes |
+| `unavailable` | Session ingress is closed, a command timed out waiting for its application receipt (application outcome is unknown), or a `snapshot` request arrived before the session finished its first manage sequence | Yes |
 | `snapshot_too_large` | Encoded snapshot exceeds 65,536 bytes (returned instead of a partial snapshot; retains subscription's `id`) | Yes |
 
 ## Subscription semantics
@@ -167,8 +168,9 @@ See [CLI & Launcher Reference](cli.md#recompile-and-handover-lifecycle) for buil
 | Max concurrent connections | 32 | Each command connection handles one request/reply at a time; a disconnected handler awaiting its receipt retains its slot until completion or session stop. |
 | Session ingress queue | 256 inputs | Shared across external producers; returns `overloaded` when full. |
 | Ingress drain per manage sequence | 32 inputs | Prevents starvation of compositor events. |
-| Client read timeout | 60 s | Slow clients never block policy dispatch. |
+| Client read timeout | 60 s per request line | Counted from when the server starts waiting for the line, not per read, so a client that sends one byte at a time still hits it. Slow clients never block policy dispatch. |
 | Client write timeout | 5 s | Failed writes abandon replies without cancelling admitted work. |
 | Command application receipt timeout | 5 s | Returns `unavailable` (application unknown); does not undo or replay the command. |
+| First snapshot wait | 5 s | A `snapshot` request before the first manage sequence returns `unavailable` after this wait. |
 
 The runtime owns a single wake worker: ingress callbacks coalesce into one pending flag without blocking on Wayland transport. Normal stop closes ingress and drains any in-flight wake before `stop`/`destroy`; session abort cancels and joins the wake worker before closing the Wayland connection.
