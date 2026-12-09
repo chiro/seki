@@ -129,13 +129,15 @@ withIPC logLine policy body = do
         else logLine ("IPC unavailable: " <> show setupError <> "; continuing without IPC") >> body
 
 -- | How long the server waits, in microseconds.
-newtype IPCTimeouts = IPCTimeouts
+data IPCTimeouts = IPCTimeouts
   { sessionWaitMicros :: Int
   -- ^ A command's application receipt from the session owner.
+  , requestReadMicros :: Int
+  -- ^ Reading a request from the client.
   }
 
 defaultIPCTimeouts :: IPCTimeouts
-defaultIPCTimeouts = IPCTimeouts{sessionWaitMicros = 5000000}
+defaultIPCTimeouts = IPCTimeouts{sessionWaitMicros = 5000000, requestReadMicros = 60000000}
 
 withIPCAt :: (Layout.LayoutClass l) => FilePath -> Policy String l -> IO a -> IO a
 withIPCAt = withIPCAtWith defaultIPCTimeouts
@@ -204,7 +206,7 @@ withIPCAtWith timeouts path policy body =
       Nothing
         | BS.length pending > maxLineBytes -> pure ()
         | otherwise -> do
-            received <- timeout 60000000 (recv client (min 4096 (maxLineBytes + 1 - BS.length pending)))
+            received <- timeout (requestReadMicros timeouts) (recv client (min 4096 (maxLineBytes + 1 - BS.length pending)))
             chunk <- maybe (fail "IPC client read timeout") pure received
             unless (BS.null chunk) (readRequests (pending <> chunk))
     readSnapshot = atomically (readTVar latest >>= maybe retry pure)
