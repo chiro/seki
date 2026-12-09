@@ -21,6 +21,7 @@ import Seki.Run.BuildSessionTest qualified as BuildSessionTest
 import Seki.Run.ConfigTest qualified as ConfigTest
 import Seki.Run.ExternalTest qualified as ExternalTest
 import Seki.Run.IPCBoundaryTest qualified as IPCBoundaryTest
+import Seki.Run.IPCClientTest qualified as IPCClientTest
 import Seki.Run.IPCTest qualified as IPCTest
 import Seki.Run.InputTest qualified as RuntimeInputTest
 import Seki.Run.InventoryTest qualified as InventoryTest
@@ -73,6 +74,7 @@ main =
             , ScratchpadTest.tests
             , InputTest.tests
             , IPCTest.tests
+            , IPCClientTest.tests
             , ExternalTest.tests
             , LatencyPureTest.tests
             , LatencyWorkloadTest.tests
