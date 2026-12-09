@@ -3,6 +3,8 @@
 
 module Seki.Run.IPCClient (
   runClient,
+  Response (..),
+  consume,
   initialReconnectDelayMicroseconds,
   maxReconnectDelayMicroseconds,
   nextReconnectDelay,
@@ -48,7 +50,9 @@ runClient args = do
         bracket (socket AF_UNIX Stream defaultProtocol) close $ \client -> do
           connect client (SockAddrUnix path)
           sendAll client line
-          consume client subscription False BS.empty
+          consume client subscription $ \case
+            Reply reply -> Char8.putStrLn reply
+            ErrorReply reply -> Char8.hPutStrLn stderr reply >> unless subscription (exitWith (ExitFailure 1))
       run delay =
         try @IOException attempt >>= \case
           Right _ | not subscription -> pure ()
@@ -64,30 +68,39 @@ runClient args = do
               else exitWith (ExitFailure 69)
   run initialReconnectDelayMicroseconds
 
-consume :: Socket -> Bool -> Bool -> BS.ByteString -> IO Bool
-consume client subscription received pending = case BS.elemIndex 10 pending of
-  Just n -> do
-    let (line, rest) = BS.splitAt n pending
-    unless (n <= maxLineBytes) (fail "oversized IPC response")
-    case eitherDecodeStrict' line of
-      Left message -> fail ("invalid IPC response: " <> message)
-      Right (Object value)
-        | KeyMap.lookup "version" value /= Just (Number 1) || KeyMap.lookup "id" value /= Just (String "sekictl") -> fail "invalid IPC response version or request ID"
-        | KeyMap.member "error" value -> do
-            Char8.hPutStrLn stderr line
-            if subscription then consume client True True (BS.drop 1 rest) else exitWith (ExitFailure 1)
-        | Just Object{} <- KeyMap.lookup "result" value -> do
-            Char8.putStrLn line
-            if subscription then consume client True True (BS.drop 1 rest) else pure True
-        | otherwise -> fail "missing IPC response result"
-      Right _ -> fail "IPC response must be an object"
-  Nothing
-    | BS.length pending > maxLineBytes -> fail "oversized IPC response"
-    | otherwise -> do
-        chunk <- recv client (min 4096 (maxLineBytes + 1 - BS.length pending))
-        if BS.null chunk
-          then
-            if not subscription
-              then fail "disconnected before reply; command application is unknown"
-              else pure received
-          else consume client subscription received (pending <> chunk)
+-- | One reply line, kept byte for byte as the server sent it.
+data Response = Reply BS.ByteString | ErrorReply BS.ByteString
+  deriving (Eq, Show)
+
+{- | Pass each framed reply to the handler. A one-shot request returns after
+its first reply; a subscription returns at EOF, reporting whether any reply
+arrived. Malformed or oversized replies, and EOF before a one-shot reply,
+raise an 'IOException'.
+-}
+consume :: Socket -> Bool -> (Response -> IO ()) -> IO Bool
+consume client subscription emit = go False BS.empty
+ where
+  go received pending = case BS.elemIndex 10 pending of
+    Just n -> do
+      let (line, rest) = BS.splitAt n pending
+      unless (n <= maxLineBytes) (fail "oversized IPC response")
+      response <- case eitherDecodeStrict' line of
+        Left message -> fail ("invalid IPC response: " <> message)
+        Right (Object value)
+          | KeyMap.lookup "version" value /= Just (Number 1) || KeyMap.lookup "id" value /= Just (String "sekictl") -> fail "invalid IPC response version or request ID"
+          | KeyMap.member "error" value -> pure (ErrorReply line)
+          | Just Object{} <- KeyMap.lookup "result" value -> pure (Reply line)
+          | otherwise -> fail "missing IPC response result"
+        Right _ -> fail "IPC response must be an object"
+      emit response
+      if subscription then go True (BS.drop 1 rest) else pure True
+    Nothing
+      | BS.length pending > maxLineBytes -> fail "oversized IPC response"
+      | otherwise -> do
+          chunk <- recv client (min 4096 (maxLineBytes + 1 - BS.length pending))
+          if BS.null chunk
+            then
+              if not subscription
+                then fail "disconnected before reply; command application is unknown"
+                else pure received
+            else go received (pending <> chunk)
