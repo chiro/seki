@@ -5,7 +5,7 @@ module Seki.Run.IPCBoundaryTest (tests, fdLeakTests) where
 import Control.Concurrent (forkFinally, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Concurrent.STM (atomically, takeTMVar, tryTakeTMVar)
-import Control.Exception (IOException, bracket, finally, try)
+import Control.Exception (IOException, SomeException, bracket, finally, try)
 import Control.Monad (replicateM, replicateM_, void)
 import Data.ByteString qualified as BS
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -109,6 +109,24 @@ fdLeakTests lock =
             refuses path
             setFileMode dir 0o500
             refuses path `finally` setFileMode dir 0o700
+    , testCase "an endpoint path over the sun_path limit refuses startup" $ assertNoFdLeak $ temporary $ \path ->
+        refuses (takeDirectory path </> replicate 120 'x')
+    , testCase "optional IPC under a long XDG_RUNTIME_DIR runs the body and logs" $ assertNoFdLeak $ withProcessExclusive lock $
+        withSocketTempDirectory "seki-ipc-long" $ \root -> do
+          let runtime = root </> replicate 100 'r'
+          Posix.createDirectory runtime 0o700
+          policy <- fresh
+          logs <- newIORef []
+          result <- withRuntime (Just runtime) (try @SomeException (withIPC (\message -> modifyIORef' logs (<> [message])) policy (pure "ran")))
+          either (assertFailure . ("startup crashed: " <>) . show) (assertEqual "WM body ran" ("ran" :: String)) result
+          readIORef logs >>= assertBool "setup failure is diagnosed" . any (\message -> take 15 message == "IPC unavailable")
+    , testCase "an endpoint under a non-ASCII directory binds that exact path" $ assertNoFdLeak $
+        withSocketTempDirectory "seki-ipc-utf8" $ \root -> do
+          let dir = root </> "séki-ü"
+              path = dir </> "ipc.sock"
+          Posix.createDirectory dir 0o700
+          policy <- fresh
+          withIPCAt path policy (doesPathExist path >>= assertBool "endpoint bound at the requested path")
     , testCase "session cancellation closes connected client sockets" $ assertNoFdLeak $ withProcessExclusive lock $ temporary $ \path -> do
         policy <- fresh
         ready <- newEmptyMVar
