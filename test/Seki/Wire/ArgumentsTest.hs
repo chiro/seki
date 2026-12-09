@@ -217,6 +217,14 @@ testOversizedArgument = do
     "decoder limit"
     (DecodeFailed (ArgumentSizeTooLarge valueSize))
     (runCompleteArgumentDecoder getArray (nativeWords [fromIntegral valueSize]) ([] :: [()]))
+  mapM_
+    ( \rawSize ->
+        case runCompleteArgumentDecoder getArray (nativeWords [rawSize]) ([] :: [()]) of
+          DecodeFailed (ArgumentSizeTooLarge reported)
+            | reported > 0 -> pure ()
+          other -> fail ("expected positive ArgumentSizeTooLarge for " <> show rawSize <> ", got: " <> show other)
+    )
+    [0x80000000, 0xffffffff]
 
 propIntegerRoundTrip :: Int32 -> Word32 -> Property
 propIntegerRoundTrip signed unsigned =

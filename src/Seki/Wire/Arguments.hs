@@ -171,7 +171,8 @@ putWord value = emit (Encoded (word32Host value) [])
 
 putLengthPrefixed :: ByteString -> ArgumentEncoder fd ()
 putLengthPrefixed value
-  | totalSize > maxFramePayloadSize = failEncoding (ArgumentSizeTooLarge valueSize)
+  | valueSize > maxLengthPrefixedValueSize || totalSize > maxFramePayloadSize =
+      failEncoding (ArgumentSizeTooLarge valueSize)
   | otherwise = do
       putUint (fromIntegral valueSize)
       emit (Encoded (byteString value <> byteString (ByteString.replicate padding 0)) [])
@@ -317,7 +318,8 @@ getFd = ArgumentDecoder $ \state ->
 
 getLengthPrefixedValue :: Word32 -> ArgumentDecoder fd ByteString
 getLengthPrefixedValue declaredSize
-  | totalSize > maxFramePayloadSize = failDecoding (ArgumentSizeTooLarge valueSize)
+  | declaredSize > maxLengthPrefixedValueWord || totalSize > maxFramePayloadSize =
+      failDecoding (ArgumentSizeTooLarge reportedSize)
   | otherwise = ArgumentDecoder $ \state ->
       let bytes = remainingBytes state
           available = ByteString.length bytes
@@ -330,10 +332,19 @@ getLengthPrefixedValue declaredSize
                     then StepFailed NonZeroPadding
                     else StepDone value state{remainingBytes = suffix}
  where
+  maxLengthPrefixedValueWord :: Word32
+  maxLengthPrefixedValueWord = fromIntegral maxLengthPrefixedValueSize
+  reportedSize :: Int
+  reportedSize
+    | toInteger declaredSize > toInteger (maxBound :: Int) = maxBound
+    | otherwise = fromIntegral declaredSize
   valueSize = fromIntegral declaredSize
   padding = paddingSize valueSize
   paddedSize = valueSize + padding
   totalSize = 4 + paddedSize
+
+maxLengthPrefixedValueSize :: Int
+maxLengthPrefixedValueSize = maxFramePayloadSize - 4
 
 failDecoding :: ArgumentError -> ArgumentDecoder fd a
 failDecoding errorValue = ArgumentDecoder (const (StepFailed errorValue))

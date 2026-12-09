@@ -39,7 +39,8 @@ import Seki.Wire.Connection (
   wlDisplayEventRoute,
  )
 import Seki.Wire.Connection.Buffer (ReceiveBufferError (..))
-import Seki.Wire.Connection.ObjectTable (Object, ObjectTableError (..), defaultObjectLimit, objectId)
+import Seki.Wire.Connection.Event (EventPreparationError (..))
+import Seki.Wire.Connection.ObjectTable (Object, ObjectLimit, ObjectTableError (..), defaultObjectLimit, makeObjectLimit, objectId)
 import Seki.Wire.Connection.Request (RequestPreparationError (..))
 import Seki.Wire.Transport (
   ConnectionTarget (InheritedSocket),
@@ -75,12 +76,14 @@ tests =
     , testCase "makes wl_display.error terminal" testDisplayError
     , testCase "rejects an event without a registered route" testMissingRoute
     , testCase "drops an event for an object awaiting delete_id and closes its descriptor" testRetiredObjectEvent
+    , testCase "rejects an event after a server destructor event before delete_id" testEventAfterDestructorEventRejected
     , testCase "rejects an event for an object after its delete_id" testReleasedObjectEvent
     , testCase "rejects a dropped event that introduces a server-created object" testRetiredObjectNewId
     , testCase "drains coalesced events in stream order" testCoalescedEvents
     , testCase "transfers an incoming descriptor to its handler" testIncomingDescriptor
     , testCase "allows a handler to submit a follow-up request" testHandlerSubmission
     , testCase "registers and routes a server-created object atomically" testServerObjectRoute
+    , testCase "bounds retired server objects and routes under monotonic ID churn" testServerObjectMonotonicChurn
     , testCase "rejects an unhandled server-created object" testMissingServerObjectRoute
     , testCase "reports clean EOF idempotently" testCleanEof
     , testCase "drains delivered events before a reset as clean EOF" testResetAfterEvent
@@ -246,6 +249,23 @@ testRetiredObjectEvent =
     written <- try @IOException (fdWrite writeDescriptor (ByteString.singleton 0x5a))
     closeFd writeDescriptor
     assertEqual "dropped descriptor closed" True (either (const True) (const False) written)
+
+testEventAfterDestructorEventRejected :: Assertion
+testEventAfterDestructorEventRejected =
+  withConnectionPair $ \connection display peer -> do
+    callback <- createCallback connection display peer
+    assertEqual
+      "register callback"
+      (Right ())
+      =<< registerEventRoute connection Wayland.wlCallbackInterface callback (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> pure ()))
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 1) []
+    expectDispatched =<< dispatchNextEvent connection
+    -- Before wl_display.delete_id arrives, another event on the same callback is a protocol error.
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 2) []
+    assertEqual
+      "post-destructor event rejected"
+      (Left (ConnectionEventError (EventObjectError (ObjectNotActive (objectId callback)))))
+      =<< dispatchNextEvent connection
 
 testReleasedObjectEvent :: Assertion
 testReleasedObjectEvent =
@@ -447,6 +467,64 @@ testServerObjectRoute =
     expectDispatched =<< dispatchNextEvent connection
     assertEqual "typed child route" (River.RiverWindowV1Identifier "stable-window") =<< takeMVar windowEvent
     assertEqual "child handler order" ["created", "manager", "window"] =<< readIORef creationOrder
+
+testServerObjectMonotonicChurn :: Assertion
+testServerObjectMonotonicChurn = do
+  limit <- expectRight (makeObjectLimit 4)
+  withConnectionPairWithLimit limit $ \connection display peer -> do
+    createdWindow <- newEmptyMVar
+    let windowRoute = eventRoute River.decodeRiverWindowV1Event (\_ _ -> pure ())
+        selectRoutes event = case event of
+          River.RiverWindowManagerV1Window newWindow ->
+            [serverObjectRoute newWindow River.riverWindowV1Interface windowRoute (putMVar createdWindow)]
+          _ -> []
+        managerRoute =
+          eventRouteWithServerObjects
+            River.decodeRiverWindowManagerV1Event
+            selectRoutes
+            (\_ _ -> pure ())
+    manager <-
+      expectRight
+        =<< submitNewObjectRequestWithRoute
+          connection
+          Wayland.wlDisplayInterface
+          display
+          River.riverWindowManagerV1Interface
+          4
+          (RequestEncoder "create_manager" (Opcode 1) 1 False . putNewId . objectId)
+          managerRoute
+    drainClientFrame peer 12
+    -- Create and destroy 10 distinct server-created windows, exceeding ObjectLimit 4.
+    oldestId <- requireObjectId 0xff000001
+    newestId <- requireObjectId 0xff00000a
+    ids <- mapM (requireObjectId . (0xff000001 +)) [0 .. 9]
+    mapM_
+      ( \sid -> do
+          sendEvent peer (objectId manager) (Opcode 6) (putNewId sid) []
+          expectDispatched =<< dispatchNextEvent connection
+          window <- takeMVar createdWindow
+          assertEqual "destroy server window" (Right ()) =<< submitRequest connection River.riverWindowV1Interface window River.encodeRiverWindowV1Destroy
+          drainClientFrame peer 8
+      )
+      ids
+    -- A late event on the most recently retired server object is still dropped.
+    callback <- createCallback connection display peer
+    assertEqual
+      "register callback"
+      (Right ())
+      =<< registerEventRoute connection Wayland.wlCallbackInterface callback (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> pure ()))
+    sendEvent peer newestId (Opcode 17) (putString "late-event") []
+    sendEvent peer (objectId callback) (Opcode 0) (putUint 99) []
+    assertEqual
+      "recent retired server event dropped"
+      (Right (EventDispatched (DispatchedEvent (objectId callback) "wl_callback" "done" (Opcode 0))))
+      =<< dispatchNextEvent connection
+    -- An event on an evicted oldest retired server object has no retained route.
+    sendEvent peer oldestId (Opcode 17) (putString "evicted-event") []
+    assertEqual
+      "evicted retired server route pruned"
+      (Left (ConnectionEventRouteMissing oldestId))
+      =<< dispatchNextEvent connection
 
 testMissingServerObjectRoute :: Assertion
 testMissingServerObjectRoute =
@@ -902,12 +980,15 @@ expectDispatched result = case result of
   other -> assertFailure ("expected dispatched event, got: " <> show other)
 
 withConnectionPair :: (Connection -> Object Wayland.WlDisplay -> Transport -> IO value) -> IO value
-withConnectionPair action =
-  bracket openConnectionPair closeConnectionPair $ \(connection, display, peer) ->
+withConnectionPair = withConnectionPairWithLimit defaultObjectLimit
+
+withConnectionPairWithLimit :: ObjectLimit -> (Connection -> Object Wayland.WlDisplay -> Transport -> IO value) -> IO value
+withConnectionPairWithLimit limit action =
+  bracket (openConnectionPairWithLimit limit) closeConnectionPair $ \(connection, display, peer) ->
     action connection display peer
 
-openConnectionPair :: IO (Connection, Object Wayland.WlDisplay, Transport)
-openConnectionPair = do
+openConnectionPairWithLimit :: ObjectLimit -> IO (Connection, Object Wayland.WlDisplay, Transport)
+openConnectionPairWithLimit limit = do
   (firstSocket, secondSocket) <- socketPair AF_UNIX Stream defaultProtocol
   firstDescriptor <- duplicateSocket firstSocket
   secondDescriptor <- duplicateSocket secondSocket `onException` closeFd firstDescriptor
@@ -916,7 +997,7 @@ openConnectionPair = do
   client <- expectTransport =<< openTransport (InheritedSocket firstDescriptor)
   peer <- (expectTransport =<< openTransport (InheritedSocket secondDescriptor)) `onException` closeTransport client
   (connection, display) <-
-    (expectRight =<< newConnection client defaultObjectLimit Wayland.wlDisplayInterface)
+    (expectRight =<< newConnection client limit Wayland.wlDisplayInterface)
       `onException` (closeTransport client >> closeTransport peer)
   pure (connection, display, peer)
 

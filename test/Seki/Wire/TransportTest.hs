@@ -3,7 +3,7 @@
 
 module Seki.Wire.TransportTest (tests, fdLeakTests) where
 
-import Control.Concurrent (forkIO, killThread)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, SomeException, bracket, onException, try)
 import Control.Monad (replicateM, void)
@@ -18,7 +18,7 @@ import Network.Socket (
   Family (AF_UNIX),
   SockAddr (SockAddrUnix),
   Socket,
-  SocketType (Stream),
+  SocketType (Datagram, Stream),
   accept,
   bind,
   close,
@@ -53,7 +53,8 @@ import Seki.Wire.Transport (
  )
 import Seki.Wire.Transport.Syscall (RawReceiveError (..), RawReceiveResult (..), receiveRaw, sendRaw)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
-import System.Posix.IO (FdOption (CloseOnExec), closeFd, createPipe, dup, queryFdOption)
+import System.Mem (performGC)
+import System.Posix.IO (FdOption (CloseOnExec, NonBlockingRead), closeFd, createPipe, dup, queryFdOption, setFdOption)
 import System.Posix.IO.ByteString (fdRead, fdWrite)
 import System.Posix.Types (Fd (..))
 import System.Process (readProcess, spawnProcess, terminateProcess, waitForProcess)
@@ -76,6 +77,7 @@ tests lock =
     , testCase "borrows and releases descriptor ownership once" testReleaseOwnedFd
     , testCase "closes descriptor ownership idempotently" testCloseOwnedFd
     , testCase "opens inherited Unix stream sockets" testOpenInheritedSocket
+    , testCase "rejects invalid inherited descriptors without mutating flags or closing them" testRejectInvalidInheritedSocket
     , testCase "connects to Unix socket paths" testOpenSocketPath
     , testCase "a child spawned after connecting does not keep the connection open" (withProcessExclusive lock testSocketPathNotInherited)
     , testCase "sends and receives stream bytes" testByteTransfer
@@ -206,6 +208,53 @@ testCloseOwnedFd = withPipe $ \readDescriptor _ -> do
 testOpenInheritedSocket :: IO ()
 testOpenInheritedSocket =
   withTransportPair $ \_ _ -> pure ()
+
+testRejectInvalidInheritedSocket :: IO ()
+testRejectInvalidInheritedSocket = do
+  -- Non-socket FD (pipe): rejected without changing FD_CLOEXEC/O_NONBLOCK or closing it (including after GC).
+  withPipe $ \readFd writeFd -> do
+    setFdOption readFd CloseOnExec False
+    setFdOption readFd NonBlockingRead False
+    result <- openTransport (InheritedSocket readFd)
+    assertEqual "pipe rejected as non-unix-stream" (Left TransportSocketIsNotUnixStream) (fmap (const ()) result)
+    performGC
+    threadDelay 10000
+    assertEqual "pipe CloseOnExec unchanged" False =<< queryFdOption readFd CloseOnExec
+    assertEqual "pipe NonBlockingRead unchanged" False =<< queryFdOption readFd NonBlockingRead
+    void (fdWrite writeFd (ByteString.singleton 0x42))
+    assertEqual "pipe remains open and readable" (ByteString.singleton 0x42) =<< fdRead readFd 1
+
+  -- Connected AF_UNIX SOCK_DGRAM socket: rejected without mutating flags or attaching a Socket finalizer.
+  bracket (socketPair AF_UNIX Datagram defaultProtocol) closeSocketPair $ \(firstDgram, _) ->
+    bracket (duplicateSocket firstDgram) closeFd $ \dgramFd -> do
+      setFdOption dgramFd CloseOnExec False
+      setFdOption dgramFd NonBlockingRead False
+      result <- openTransport (InheritedSocket dgramFd)
+      assertEqual "dgram socket rejected" (Left TransportSocketIsNotUnixStream) (fmap (const ()) result)
+      performGC
+      threadDelay 10000
+      assertEqual "dgram CloseOnExec unchanged" False =<< queryFdOption dgramFd CloseOnExec
+      assertEqual "dgram NonBlockingRead unchanged" False =<< queryFdOption dgramFd NonBlockingRead
+
+  -- Unconnected AF_UNIX SOCK_STREAM socket: rejected without mutating flags or attaching a Socket finalizer.
+  bracket (socket AF_UNIX Stream defaultProtocol) close $ \unconnected ->
+    bracket (duplicateSocket unconnected) closeFd $ \streamFd -> do
+      setFdOption streamFd CloseOnExec False
+      setFdOption streamFd NonBlockingRead False
+      result <- openTransport (InheritedSocket streamFd)
+      case result of
+        Left (TransportOpenFailed _) -> pure ()
+        other -> fail ("expected TransportOpenFailed for unconnected socket, got: " <> show (fmap (const ()) other))
+      performGC
+      threadDelay 10000
+      assertEqual "unconnected stream CloseOnExec unchanged" False =<< queryFdOption streamFd CloseOnExec
+      assertEqual "unconnected stream NonBlockingRead unchanged" False =<< queryFdOption streamFd NonBlockingRead
+
+  -- Invalid FD: rejected cleanly without racing on reused FD numbers.
+  invalidResult <- openTransport (InheritedSocket (Fd (-1)))
+  case invalidResult of
+    Left (TransportOpenFailed _) -> pure ()
+    other -> fail ("expected TransportOpenFailed for invalid fd, got: " <> show (fmap (const ()) other))
 
 testOpenSocketPath :: IO ()
 testOpenSocketPath =

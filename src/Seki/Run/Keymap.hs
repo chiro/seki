@@ -6,7 +6,7 @@ module Seki.Run.Keymap (KeymapLoads, newKeymapLoads, loadKeymap, startKeymapLoad
 
 import Control.Concurrent (forkFinally)
 import Control.Concurrent.MVar
-import Control.Exception (IOException, bracket, bracketOnError, try)
+import Control.Exception (IOException, bracket, mask, onException, try)
 import Control.Monad (void)
 import Data.Bits ((.|.))
 import Data.ByteString (ByteString)
@@ -19,6 +19,8 @@ import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..), CSize (..), CUInt (..))
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import GHC.Foreign qualified as Foreign
+import GHC.IO.Encoding (getFileSystemEncoding)
 import Seki.Wire.Transport (OwnedFd, adoptFd, closeOwnedFd)
 import System.IO (SeekMode (AbsoluteSeek))
 import System.Posix.Files (fileSize, getFdStatus, isRegularFile)
@@ -95,8 +97,9 @@ loadKeymapIO path = do
   validated <- bracket openSource closeFd readAndValidate
   traverse createSealedSnapshot validated
  where
-  openSource =
-    withCString path $ \cPath ->
+  openSource = do
+    encoding <- getFileSystemEncoding
+    Foreign.withCString encoding path $ \cPath ->
       Fd <$> throwErrnoIfMinus1 "open" (cOpen cPath (cORdonly .|. cOCloexec .|. cONonblock .|. cONoctty) 0)
 
   readAndValidate source = do
@@ -139,17 +142,21 @@ validateKeymap raw
 
 createSealedSnapshot :: ByteString -> IO OwnedFd
 createSealedSnapshot snapshotBytes =
-  withCString "seki-keymap" $ \name ->
-    bracketOnError
-      (throwErrnoIfMinus1 "memfd_create" (cMemfdCreate name (cMfdCloexec .|. cMfdAllowSealing)))
-      (closeFd . Fd)
-      $ \rawFd -> do
-        let fd = Fd rawFd
-            seals = cFSealWrite .|. cFSealShrink .|. cFSealGrow .|. cFSealSeal
-        writeAllFd fd snapshotBytes
-        _ <- throwErrnoIfMinus1 "fcntl(F_ADD_SEALS)" (cFcntlInt rawFd cFAddSeals seals)
-        _ <- PosixBS.fdSeek fd AbsoluteSeek 0
-        adoptFd fd
+  mask $ \restore -> do
+    rawFd <-
+      withCString "seki-keymap" $ \name ->
+        throwErrnoIfMinus1 "memfd_create" (cMemfdCreate name (cMfdCloexec .|. cMfdAllowSealing))
+    owned <- adoptFd (Fd rawFd)
+    restore
+      ( do
+          let fd = Fd rawFd
+              seals = cFSealWrite .|. cFSealShrink .|. cFSealGrow .|. cFSealSeal
+          writeAllFd fd snapshotBytes
+          _ <- throwErrnoIfMinus1 "fcntl(F_ADD_SEALS)" (cFcntlInt rawFd cFAddSeals seals)
+          void (PosixBS.fdSeek fd AbsoluteSeek 0)
+      )
+      `onException` void (closeOwnedFd owned)
+    pure owned
 
 writeAllFd :: Fd -> ByteString -> IO ()
 writeAllFd fd bytes =

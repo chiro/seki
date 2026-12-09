@@ -28,8 +28,9 @@ import Seki.Wire.Binding (EventDecoder (..), Interface (..))
 import Seki.Wire.Connection.ObjectTable (
   Object,
   ObjectInfo (..),
+  ObjectLifecycle (..),
   ObjectTable,
-  ObjectTableError,
+  ObjectTableError (..),
   acknowledgeDeleteId,
   destroyObjectByEvent,
   objectId,
@@ -86,7 +87,13 @@ prepareDroppedEvent ::
   RawFrame ->
   ObjectTable ->
   Either EventPreparationError (PreparedEvent interface fd event)
-prepareDroppedEvent = prepareEventWith validateObjectHandle
+prepareDroppedEvent = prepareEventWith validateRetiredObject
+ where
+  validateRetiredObject interface sender table = do
+    info <- validateObjectHandle interface sender table
+    case objectInfoLifecycle info of
+      ObjectRetired -> Right info
+      _ -> Left (ObjectNotActive (objectId sender))
 
 prepareEventWith ::
   (Interface interface -> Object interface -> ObjectTable -> Either ObjectTableError ObjectInfo) ->

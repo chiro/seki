@@ -1,3 +1,4 @@
+{-# LANGUAGE CApiFFI #-}
 {-# LANGUAGE LambdaCase #-}
 
 {- | Foundations for the Wayland Unix transport.
@@ -41,8 +42,12 @@ import Data.Char (isDigit)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TextEncoding
-import Foreign.C.Error (Errno (..), eAGAIN, eCONNRESET, eINTR, ePIPE, eWOULDBLOCK)
-import Foreign.C.Types (CInt)
+import Foreign.C.Error (Errno (..), eAGAIN, eCONNRESET, eINTR, ePIPE, eWOULDBLOCK, throwErrnoIfMinus1_)
+import Foreign.C.Types (CInt (..), CUInt (..), CUShort (..))
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
+import Foreign.Marshal.Utils (with)
+import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Storable (peek, sizeOf)
 import GHC.Conc (threadWaitRead, threadWaitWrite)
 import Network.Socket (
   Family (AF_UNIX),
@@ -75,6 +80,7 @@ import Seki.Wire.Transport.Syscall (
  )
 import System.Environment (lookupEnv, unsetEnv)
 import System.FilePath (isAbsolute, (</>))
+import System.Posix.Files (getFdStatus, isSocket)
 import System.Posix.IO (FdOption (CloseOnExec), closeFd, setFdOption)
 import System.Posix.Types (Fd (..))
 
@@ -181,7 +187,7 @@ is rethrown.
 adoptFd :: Fd -> IO OwnedFd
 adoptFd descriptor =
   mask $ \restore -> do
-    restore (setFdOption descriptor CloseOnExec True) `onException` closeFd descriptor
+    restore (setFdOption descriptor CloseOnExec True) `onException` closeIgnoringErrors descriptor
     OwnedFd <$> newMVar (Just descriptor)
 
 {- | Borrow the descriptor for an action without transferring ownership.
@@ -266,45 +272,111 @@ maxDescriptorsPerMessage = 64
 -- | Open and validate a connected non-blocking Unix stream.
 openTransport :: ConnectionTarget -> IO (Either TransportError Transport)
 openTransport target =
-  mask $ \restore -> do
-    opened <- try @IOException (openTarget restore target)
-    case opened of
-      Left exception -> pure (Left (TransportOpenFailed (show exception)))
-      Right connection -> validateTransport restore connection
+  mask $ \restore -> case target of
+    InheritedSocket fd -> openInheritedSocket restore fd
+    UnixSocketPath path -> openUnixSocketPath restore path
 
-openTarget :: (forall value. IO value -> IO value) -> ConnectionTarget -> IO Socket
-openTarget restore target = case target of
-  InheritedSocket (Fd descriptor) -> do
-    connection <- mkSocket descriptor
-    restore
-      ( do
-          setCloseOnExecIfNeeded descriptor
-          setNonBlockIfNeeded descriptor
+openInheritedSocket :: (forall value. IO value -> IO value) -> Fd -> IO (Either TransportError Transport)
+openInheritedSocket restore fd@(Fd descriptor) =
+  validateRawUnixStream restore fd >>= \case
+    Left errorValue -> pure (Left errorValue)
+    Right () -> do
+      configured <-
+        try @IOException $ do
+          connection <- mkSocket descriptor
+          restore
+            ( do
+                setCloseOnExecIfNeeded descriptor
+                setNonBlockIfNeeded descriptor
+            )
+            `onException` close connection
+          pure connection
+      case configured of
+        Left exception -> pure (Left (TransportOpenFailed (show exception)))
+        Right connection -> Right . Transport connection <$> newMVar ()
+
+validateRawUnixStream :: (forall value. IO value -> IO value) -> Fd -> IO (Either TransportError ())
+validateRawUnixStream restore fd@(Fd descriptor) = do
+  validation <-
+    try @IOException . restore $ do
+      status <- getFdStatus fd
+      if not (isSocket status)
+        then pure False
+        else do
+          socketType <-
+            alloca $ \typePtr ->
+              with (fromIntegral (sizeOf (0 :: CInt)) :: CUInt) $ \lenPtr -> do
+                throwErrnoIfMinus1_ "getsockopt(SO_TYPE)" (cGetsockopt descriptor cSolSocket cSoType typePtr lenPtr)
+                peek typePtr
+          if socketType /= cSockStream
+            then pure False
+            else allocaBytes sockaddrStorageBytes $ \addrPtr ->
+              with (fromIntegral sockaddrStorageBytes :: CUInt) $ \lenPtr -> do
+                throwErrnoIfMinus1_ "getpeername" (cGetpeername descriptor addrPtr lenPtr)
+                returnedLen <- peek lenPtr
+                if fromIntegral returnedLen < sizeOf (0 :: CUShort)
+                  then pure False
+                  else do
+                    family <- peek (castPtr addrPtr :: Ptr CUShort)
+                    pure (family == cAfUnix)
+  pure $ case validation of
+    Left exception -> Left (TransportOpenFailed (show exception))
+    Right True -> Right ()
+    Right False -> Left TransportSocketIsNotUnixStream
+ where
+  sockaddrStorageBytes = 128
+
+foreign import capi unsafe "sys/socket.h getsockopt"
+  cGetsockopt :: CInt -> CInt -> CInt -> Ptr CInt -> Ptr CUInt -> IO CInt
+
+foreign import capi unsafe "sys/socket.h getpeername"
+  cGetpeername :: CInt -> Ptr () -> Ptr CUInt -> IO CInt
+
+foreign import capi unsafe "sys/socket.h value SOL_SOCKET"
+  cSolSocket :: CInt
+
+foreign import capi unsafe "sys/socket.h value SO_TYPE"
+  cSoType :: CInt
+
+foreign import capi unsafe "sys/socket.h value SOCK_STREAM"
+  cSockStream :: CInt
+
+foreign import capi unsafe "sys/socket.h value AF_UNIX"
+  cAfUnix :: CUShort
+
+openUnixSocketPath :: (forall value. IO value -> IO value) -> FilePath -> IO (Either TransportError Transport)
+openUnixSocketPath restore path = do
+  opened <-
+    try @IOException $ do
+      connection <- socket AF_UNIX Stream defaultProtocol
+      restore (withFdSocket connection setCloseOnExecIfNeeded >> connect connection (SockAddrUnix path))
+        `onException` close connection
+      pure connection
+  case opened of
+    Left exception -> pure (Left (TransportOpenFailed (show exception)))
+    Right connection ->
+      ( validateSocket restore connection >>= \case
+          Left errorValue -> close connection >> pure (Left errorValue)
+          Right () -> Right . Transport connection <$> newMVar ()
       )
-      `onException` close connection
-    pure connection
-  UnixSocketPath path -> do
-    connection <- socket AF_UNIX Stream defaultProtocol
-    restore (withFdSocket connection setCloseOnExecIfNeeded >> connect connection (SockAddrUnix path)) `onException` close connection
-    pure connection
+        `onException` close connection
 
-validateTransport :: (forall value. IO value -> IO value) -> Socket -> IO (Either TransportError Transport)
-validateTransport restore connection = do
+validateSocket :: (forall value. IO value -> IO value) -> Socket -> IO (Either TransportError ())
+validateSocket restore connection = do
   validation <-
     try @IOException . restore $ do
       socketType <- getSocketType connection
-      peer <- getPeerName connection
-      pure (socketType, peer)
-  case validation of
-    Left exception -> do
-      close connection
-      pure (Left (TransportOpenFailed (show exception)))
-    Right (Stream, SockAddrUnix _) -> do
-      writeLock <- newMVar ()
-      pure (Right (Transport connection writeLock))
-    Right _ -> do
-      close connection
-      pure (Left TransportSocketIsNotUnixStream)
+      if socketType /= Stream
+        then pure False
+        else do
+          peer <- getPeerName connection
+          pure $ case peer of
+            SockAddrUnix _ -> True
+            _ -> False
+  pure $ case validation of
+    Left exception -> Left (TransportOpenFailed (show exception))
+    Right True -> Right ()
+    Right False -> Left TransportSocketIsNotUnixStream
 
 -- | Close the transport socket. Network's socket close is idempotent.
 closeTransport :: Transport -> IO ()

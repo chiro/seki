@@ -5,8 +5,10 @@ module Seki.Run.InputTest (tests, fdLeakTests) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryTakeMVar)
 import Control.Exception (IOException, bracket, try)
+import Control.Monad (void)
 import Data.Bits (shiftR, (.&.), (.|.))
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as Char8
 import Data.Char (chr)
 import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
@@ -31,7 +33,7 @@ import System.IO (SeekMode (RelativeSeek), hClose, hPutStr, openTempFile)
 import System.IO.Temp (createTempDirectory, withSystemTempDirectory)
 import System.Posix.Files (createNamedPipe, createSymbolicLink, fileSize, getFdStatus, setFdSize)
 import System.Posix.IO (FdOption (CloseOnExec), queryFdOption)
-import System.Posix.IO.ByteString (fdRead, fdSeek, fdWrite)
+import System.Posix.IO.ByteString (OpenFileFlags (creat), OpenMode (WriteOnly), closeFd, defaultFileFlags, fdRead, fdSeek, fdWrite, openFd)
 import System.Timeout (timeout)
 import Test.QuickCheck (Gen, Property, arbitrary, chooseInt, elements, forAll, frequency, ioProperty, listOf, oneof, (===))
 import Test.Tasty (DependencyType (AllFinish), TestTree, testGroup, withResource)
@@ -329,6 +331,22 @@ fdLeakTests =
               loadKeymapOnce symDev >>= assertRejected "symlink to /dev/null"
               loadKeymapOnce symDangling >>= assertRejected "dangling symlink"
               loadKeymapOnce symRegular >>= snapshotOf >>= assertEqual "symlink to regular file accepted" (Just "xkb_keymap {};\0")
+      , testCase "keymap loader opens non-ASCII and raw-byte paths via filesystem encoding" $
+          assertNoFdLeak $
+            withSystemTempDirectory "seki-keymap" $ \directory -> do
+              let writeRaw rawName content = do
+                    let rawPath = Char8.pack directory <> "/" <> rawName
+                    bracket
+                      (openFd rawPath WriteOnly defaultFileFlags{creat = Just 0o600})
+                      closeFd
+                      (\fd -> void (fdWrite fd content))
+              writeRaw (BS.pack [0xe3, 0x82, 0xad, 0xe3, 0x83, 0xbc, 0x2e, 0x78, 0x6b, 0x62]) "xkb_keymap { utf8 };"
+              writeRaw (BS.pack [0x6b, 0x65, 0x79, 0x2d, 0xff, 0x2e, 0x78, 0x6b, 0x62]) "xkb_keymap { raw };"
+              entries <- listDirectory directory
+              assertEqual "two fixture files created" 2 (length entries)
+              snapshots <- mapM (\name -> loadKeymapOnce (directory </> name) >>= snapshotOf) entries
+              assertBool "UTF-8 filename loaded" (Just "xkb_keymap { utf8 };\0" `elem` snapshots)
+              assertBool "raw non-UTF-8 byte filename loaded" (Just "xkb_keymap { raw };\0" `elem` snapshots)
       , testCase "keymap loader rejects overlong encodings, full surrogate range, and invalid leads" $
           assertNoFdLeak $
             withSystemTempDirectory "seki-keymap" $ \directory -> do
