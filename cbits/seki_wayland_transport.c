@@ -9,6 +9,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+static size_t seki_max_fd_count(void)
+{
+    const size_t overhead = CMSG_SPACE(0) + (sizeof(size_t) - 1);
+    if ((size_t)PTRDIFF_MAX <= overhead) {
+        return 0;
+    }
+    return ((size_t)PTRDIFF_MAX - overhead) / sizeof(int);
+}
+
 static void close_fds(int *fds, size_t fd_count)
 {
     int saved_errno = errno;
@@ -40,8 +49,7 @@ ssize_t seki_send_message(
     message.msg_iovlen = 1;
 
     if (fd_count > 0) {
-        if (byte_count == 0 ||
-            fd_count > (SIZE_MAX - CMSG_SPACE(0)) / sizeof(int)) {
+        if (byte_count == 0 || fds == NULL || fd_count > seki_max_fd_count()) {
             *error_number = EINVAL;
             return -1;
         }
@@ -94,8 +102,9 @@ int seki_receive_message(
     *fd_count = 0;
     *error_number = 0;
 
-    if (byte_capacity == 0 || fd_capacity == 0 ||
-        fd_capacity > (SIZE_MAX - CMSG_SPACE(0)) / sizeof(int)) {
+    if (bytes == NULL || fds == NULL ||
+        byte_capacity == 0 || fd_capacity == 0 ||
+        fd_capacity > seki_max_fd_count()) {
         *error_number = EINVAL;
         return SEKI_RECV_SYSCALL_ERROR;
     }
@@ -127,39 +136,47 @@ int seki_receive_message(
 
     *byte_count = received;
     int status = SEKI_RECV_OK;
-    unsigned char *control_end = (unsigned char *)control + message.msg_controllen;
 
-    for (struct cmsghdr *header = CMSG_FIRSTHDR(&message);
-         header != NULL;
-         header = CMSG_NXTHDR(&message, header)) {
-        unsigned char *header_end = (unsigned char *)header + header->cmsg_len;
-        if (header->cmsg_len < CMSG_LEN(0) || header_end > control_end) {
-            status = SEKI_RECV_MALFORMED_CONTROL;
-            break;
-        }
+    if (message.msg_controllen > control_size) {
+        status = SEKI_RECV_MALFORMED_CONTROL;
+    } else {
+        unsigned char *control_end = (unsigned char *)control + message.msg_controllen;
 
-        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
-            if (status == SEKI_RECV_OK) {
-                status = SEKI_RECV_UNSUPPORTED_CONTROL;
+        for (struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+             header != NULL;
+             header = CMSG_NXTHDR(&message, header)) {
+            unsigned char *header_start = (unsigned char *)header;
+            size_t remaining = (size_t)(control_end - header_start);
+            if (header->cmsg_len < CMSG_LEN(0) || header->cmsg_len > remaining) {
+                status = SEKI_RECV_MALFORMED_CONTROL;
+                break;
             }
-            continue;
-        }
 
-        size_t data_size = header->cmsg_len - CMSG_LEN(0);
-        size_t message_fd_count = data_size / sizeof(int);
-        if (data_size % sizeof(int) != 0 && status == SEKI_RECV_OK) {
-            status = SEKI_RECV_MALFORMED_CONTROL;
-        }
-
-        int *message_fds = (int *)CMSG_DATA(header);
-        for (size_t index = 0; index < message_fd_count; ++index) {
-            if (*fd_count < fd_capacity) {
-                fds[*fd_count] = message_fds[index];
-                ++*fd_count;
-            } else {
-                (void)close(message_fds[index]);
+            if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
                 if (status == SEKI_RECV_OK) {
-                    status = SEKI_RECV_TOO_MANY_FDS;
+                    status = SEKI_RECV_UNSUPPORTED_CONTROL;
+                }
+                continue;
+            }
+
+            size_t data_size = header->cmsg_len - CMSG_LEN(0);
+            size_t message_fd_count = data_size / sizeof(int);
+            if (data_size % sizeof(int) != 0 && status == SEKI_RECV_OK) {
+                status = SEKI_RECV_MALFORMED_CONTROL;
+            }
+
+            unsigned char *message_fds = CMSG_DATA(header);
+            for (size_t index = 0; index < message_fd_count; ++index) {
+                int received_fd;
+                memcpy(&received_fd, message_fds + index * sizeof(int), sizeof(int));
+                if (*fd_count < fd_capacity) {
+                    fds[*fd_count] = received_fd;
+                    ++*fd_count;
+                } else {
+                    (void)close(received_fd);
+                    if (status == SEKI_RECV_OK) {
+                        status = SEKI_RECV_TOO_MANY_FDS;
+                    }
                 }
             }
         }

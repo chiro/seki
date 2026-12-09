@@ -42,6 +42,9 @@ jobs:
       - name: Run C FFI sanitizer harness (ASan/UBSan)
         run: nix develop --no-write-lock-file .#unit --command ci/check-cbits-sanitizers.sh
 
+      - name: Run C FFI formal verification (CBMC)
+        run: nix develop --no-write-lock-file .#unit --command ci/check-cbits-cbmc.sh
+
       - name: Run ordinary test suite
         run: nix develop --no-write-lock-file .#unit --command cabal test all
 

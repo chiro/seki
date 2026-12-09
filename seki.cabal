@@ -19,6 +19,7 @@ data-files:
   examples/config/seki-user.cabal
   examples/config/cabal.project
 extra-source-files:
+  ci/check-cbits-cbmc.sh
   ci/check-cbits-sanitizers.sh
   ci/check-product.py
   ci/check-delivery-upgrade.py
@@ -42,6 +43,11 @@ extra-source-files:
   tools/latency/run.py
   tools/latency/test_report.py
   cbits/seki_wayland_transport.h
+  proofs/cbmc/seki_receive_adversarial_cmsg_proof.c
+  proofs/cbmc/seki_receive_lifecycle_proof.c
+  proofs/cbmc/seki_receive_overflow_proof.c
+  proofs/cbmc/seki_send_message_proof.c
+  proofs/cbmc/seki_send_overflow_proof.c
   test/cbits/test_cbits.c
   fourmolu.yaml
   weeder.toml
