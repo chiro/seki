@@ -180,7 +180,7 @@ withProbe socketPath action = bracket (openSession socketPath) closeWaylandSessi
         worker <- forkFinally (actorLoop actor (Loop False False Map.empty Map.empty)) (putMVar finished)
         pure (dispatcher, worker)
     )
-    (\(dispatcher, worker) -> closeWaylandSession session >> killThread dispatcher >> killThread worker >> readMVar dispatcherFinished >> readMVar finished >> cleanupFiles)
+    (\(dispatcher, worker) -> killThread dispatcher >> killThread worker >> readMVar dispatcherFinished >> readMVar finished >> closeWaylandSession session >> cleanupFiles)
     (\_ -> watchActor finished (action (Probe inputs finished snapshot pointerState committed)))
 
 openWindow :: Probe -> Color -> IO ProbeWindow

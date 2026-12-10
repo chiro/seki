@@ -5,5 +5,5 @@ build-type: Simple
 executable seki-user
   main-is: Main.hs
   default-language: GHC2021
-  ghc-options: -threaded -rtsopts
+  ghc-options: -threaded
   build-depends: base, seki

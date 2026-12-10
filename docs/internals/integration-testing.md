@@ -549,8 +549,8 @@ interposer that holds the thread opening the keymap. It receives a normal
 workspace application reply while the load is held, starts the replacement
 device's load while the first is still held, and checks that the runtime exits
 when river ends with both loads still held. The suite links the threaded RTS,
-as generated user configurations do; on the single-threaded RTS a held load
-would stall the whole runtime. `m3-input-output-mapping` disables and re-enables
+as shipped, test, and generated runtime executables do; on the single-threaded
+RTS a held load would stall the whole runtime. `m3-input-output-mapping` disables and re-enables
 a private headless output and checks unavailable then resubmitted mapping. It
 claims submission, not applied pointer coordinates.
 

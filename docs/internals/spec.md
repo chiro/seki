@@ -384,8 +384,8 @@ M3's installed `seki` command uses `$XDG_CONFIG_HOME/seki/`, or
 Before each build, it points the compiler path in an existing `cabal.project`
 at the installed delivery (whose GHC package database ships the prebuilt `seki`
 library) and strips any legacy `seki-<version>.tar.gz` archive path.
-The generated executable uses the threaded RTS without a default `-N` setting.
-The installed launcher, shipped default runtime, and compiled user image are
+The generated executable, installed launcher, and shipped default runtime all
+link the threaded RTS without `-rtsopts` or a default `-N` setting, and are
 separate executables.
 
 At startup, the launcher does not build. When the stable user-state `profile`

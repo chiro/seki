@@ -146,9 +146,11 @@ river with `WLR_RENDERER=pixman`.
 The runner builds each revision once with `--enable-optimization=2` into
 `dist-newstyle/latency` of that revision's worktree, or of the checkout when no
 revision is named. Every trial runs `+RTS -N1 -T -s`; only the nonmoving side
-adds `--nonmoving-gc`. Unlike the production executable, the diagnostic is
-threaded and accepts RTS options. GHC 9.10 needs no `-eventlog` link option for
-eventlog output. Do not compile concurrently with trials.
+adds `--nonmoving-gc`. Like the production executables, the diagnostic links the
+threaded RTS on one capability by default; unlike them, it links with `-rtsopts`
+(whereas production executables keep GHC's default `-rtsopts=some`). GHC 9.10
+needs no `-eventlog` link option for eventlog output. Do not compile
+concurrently with trials.
 
 For a short feasibility check, use a new directory and
 `--trials 1 --live-steps 3 --pure-steps 512` with `--workload m1`,
