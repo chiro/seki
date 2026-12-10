@@ -43,12 +43,13 @@ module Seki.Run.Policy (
   readRestoreState,
   liveInventoryOf,
   launchDetached,
+  newDetachedLauncher,
 )
 where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.STM (TMVar, atomically, tryPutTMVar)
-import Control.Exception (IOException, try)
+import Control.Concurrent (forkIO, forkIOWithUnmask, threadDelay)
+import Control.Concurrent.STM (TMVar, atomically, check, modifyTVar', newTVarIO, readTVar, tryPutTMVar)
+import Control.Exception (IOException, finally, mask_, onException, try)
 import Control.Monad (unless, void, when)
 import Data.Aeson (Value, encode)
 import Data.Bits (complement, (.&.))
@@ -93,7 +94,8 @@ import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (mkObjectId, objectIdValue)
 import System.Exit (ExitCode)
 import System.IO (hPutStrLn, stderr)
-import System.Process (createProcess, getProcessExitCode, proc)
+import System.Process (CreateProcess (..), StdStream (NoStream), createProcess, getProcessExitCode, proc)
+import System.Timeout (timeout)
 
 data PolicyConfig i l = PolicyConfig
   { policyScratchpads :: [Scratchpad]
@@ -520,26 +522,53 @@ liveInventoryOf inventory =
     _ -> Nothing
 
 {- | Run a command through @/bin/sh -c@ without waiting for it. An outer
-shell starts the command in the background and exits at once, so the command
+@/bin/sh@ starts the inner @/bin/sh@ in a new session with closed extra
+descriptors and @/dev/null@ on stdin, then exits at once so the command
 belongs to init or a subreaper rather than to seki: a restart's exec would
 otherwise leave it a zombie, since the new image never reaps it. A forked
 thread reaps the outer shell and reports on stderr when it cannot start; the
 command's own exit status is not observed.
 -}
 launchDetached :: String -> IO ()
-launchDetached cmd = void . forkIO $ do
-  started <- try (createProcess (proc "/bin/sh" ["-c", "sh -c \"$0\" &", cmd]))
+launchDetached = void . forkIO . runDetached
+
+{- | Create a detached launcher paired with a bounded drain action. Each call
+registers before returning so a restart can wait briefly for in-flight outer
+shells to spawn and be reaped before @execve@.
+-}
+newDetachedLauncher :: IO (String -> IO (), Int -> IO ())
+newDetachedLauncher = do
+  inFlight <- newTVarIO (0 :: Int)
+  let launch cmd = mask_ $ do
+        atomically (modifyTVar' inFlight (+ 1))
+        void (forkIOWithUnmask (\unmask -> unmask (runDetached cmd) `finally` atomically (modifyTVar' inFlight (subtract 1))))
+          `onException` atomically (modifyTVar' inFlight (subtract 1))
+      drain timeoutMicros =
+        void . timeout timeoutMicros . atomically $ do
+          pending <- readTVar inFlight
+          check (pending == 0)
+  pure (launch, drain)
+
+runDetached :: String -> IO ()
+runDetached cmd = do
+  started <- try (createProcess detachedCommand)
   case started of
-    Left e -> hPutStrLn stderr ("seki: launch failed: " <> show (e :: IOException))
+    Left e -> void (try @IOException (hPutStrLn stderr ("seki: launch failed: " <> show (e :: IOException))))
     Right (_, _, _, handle) -> reap (getProcessExitCode handle) 1000
  where
+  detachedCommand =
+    (proc "/bin/sh" ["-c", "/bin/sh -c \"$0\" </dev/null &", cmd])
+      { std_in = NoStream
+      , new_session = True
+      , close_fds = True
+      }
   -- waitForProcess would block every Haskell thread under the non-threaded
   -- RTS, so poll instead, backing off to once a second.
   reap :: IO (Maybe ExitCode) -> Int -> IO ()
-  reap check delay =
-    check >>= \case
+  reap checkExit delay =
+    checkExit >>= \case
       Just _ -> pure ()
-      Nothing -> threadDelay delay >> reap check (min 1000000 (delay * 2))
+      Nothing -> threadDelay delay >> reap checkExit (min 1000000 (delay * 2))
 
 -- | A window closed before the drain has left the inventory and reports nothing.
 windowProps :: Object River.RiverWindowV1 -> RiverInventory -> WindowProps

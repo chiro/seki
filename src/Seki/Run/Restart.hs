@@ -26,17 +26,21 @@ module Seki.Run.Restart (
   execRestart,
   execValidatedRestart,
   reapInheritedChildren,
+  reapInheritedChildrenFor,
 ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, mask, onException, try)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as Char8
 import Data.Text qualified as Text
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.Void (Void, absurd)
+import Foreign.C.Error (Errno (..), eINTR)
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.IO.Exception (IOException (..))
 import Seki.Internal.Core.Restore (RestoreError (..), RestoreState, decodeRestoreState, encodeRestoreState, restoreMagic)
 import Seki.Run.ConfigBuild (ValidatedTarget, atomicLink, pathText, privateDirectory, validatedPath, validatedProfile, validatedResources, withResourceEnvironment)
 import Seki.Wire.Transport (ConnectionDiscoveryError, ConnectionTarget, discoverConnectionTarget, resolveConnectionTarget)
@@ -253,14 +257,31 @@ execWithEnvironment launch transform file = case launchTarget launch of
         )
 
 {- | Reap children the previous process image left behind: launch shells that
-exited after its last reap. Runs before seki starts anything of its own.
+exited after its last reap, or finish exiting shortly after @execve@. Runs
+before seki starts anything of its own, and returns immediately once no
+children remain (@ECHILD@).
 -}
 reapInheritedChildren :: IO ()
-reapInheritedChildren =
-  try (getAnyProcessStatus False False) >>= \case
-    Right (Just _) -> reapInheritedChildren
-    Right Nothing -> pure ()
-    Left (_ :: IOException) -> pure ()
+reapInheritedChildren = reapInheritedChildrenFor 500000
+
+-- | Like 'reapInheritedChildren', polling for at most the given microseconds while live children remain.
+reapInheritedChildrenFor :: Int -> IO ()
+reapInheritedChildrenFor budgetMicros = do
+  start <- getMonotonicTimeNSec
+  let deadline = start + fromIntegral (max 0 budgetMicros) * 1000
+      go delay =
+        try (getAnyProcessStatus False False) >>= \case
+          Right (Just _) -> go 1000
+          Right Nothing -> do
+            now <- getMonotonicTimeNSec
+            when (now < deadline) $ do
+              let remaining = fromIntegral ((deadline - now) `div` 1000)
+              threadDelay (min delay (max 1 remaining))
+              go (min 20000 (delay * 2))
+          Left e
+            | fmap Errno (ioe_errno e) == Just eINTR -> go delay
+            | otherwise -> pure ()
+  go 1000
 
 -- Promotion follows successful serialization; immediate exec refusal rolls back
 -- before Config reconnects with the old in-memory configuration.

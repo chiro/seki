@@ -22,7 +22,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Directory.ByteString qualified as ByteStringDirectory
 import System.Posix.Files (createNamedPipe, createSymbolicLink, fileMode, getFileStatus, setFileMode)
-import System.Process (createProcess, getPid, proc)
+import System.Process (createProcess, getPid, proc, terminateProcess, waitForProcess)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
@@ -119,6 +119,8 @@ tests lock =
         ]
     , testCase "exec passes --restore and the environment without WAYLAND_SOCKET, and returns its failure" (withProcessExclusive lock testExecRestart)
     , testCase "reaping collects an exited child" (withProcessExclusive lock testReap)
+    , testCase "reaping waits briefly for an inherited child that exits shortly after startup" (withProcessExclusive lock testReapLateExit)
+    , testCase "reaping stops at its budget when a live child does not exit" (withProcessExclusive lock testReapBudgetBound)
     ]
  where
   noPath _ = pure Nothing
@@ -201,3 +203,19 @@ testReap = do
   timeout 2000000 awaitZombie >>= assertEqual "child reached zombie state" (Just ())
   reapInheritedChildren
   doesFileExist statPath >>= assertBool "the exited child is reaped" . not
+
+testReapLateExit :: Assertion
+testReapLateExit = do
+  (_, _, _, handle) <- createProcess (proc "/bin/sh" ["-c", "sleep 0.05"])
+  pid <- getPid handle >>= maybe (assertFailure "the child has no pid") pure
+  let statPath = "/proc/" <> show pid <> "/stat"
+  reapInheritedChildren
+  doesFileExist statPath >>= assertBool "the late-exiting child is reaped" . not
+
+testReapBudgetBound :: Assertion
+testReapBudgetBound =
+  bracket
+    (createProcess (proc "/bin/sh" ["-c", "sleep 10"]))
+    (\(_, _, _, handle) -> terminateProcess handle >> waitForProcess handle)
+    $ \_ ->
+      timeout 1000000 (reapInheritedChildrenFor 50000) >>= assertEqual "reaping returned within its budget" (Just ())
