@@ -218,7 +218,12 @@ waits on after a resize or a fullscreen change.
 
 Pointer input uses a `zwlr_virtual_pointer_v1` on the default seat.
 `withVirtualPointer` opens a native connection and keeps one virtual pointer
-for the length of an action, so a button can stay held across steps.
+for the length of an action, so a button can stay held across steps and client
+`wl_pointer` resources stay live while river drains queued input behind an
+in-flight manage or render sequence. Tests that assert client `wl_pointer`
+delivery must wait for those events inside `withVirtualPointer`, because
+destroying the seat's only pointer immediately drops the pointer capability and
+makes client `wl_pointer` resources inert.
 `pointerMoveTo` sends absolute motion in the output layout, and
 `pointerPress` and `pointerRelease` send `LeftButton` (0x110) or
 `RightButton` (0x111). Each step ends with a frame and a round trip. `click`

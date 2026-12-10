@@ -60,8 +60,14 @@ referenceConfig = withNestedRiver 1 $ \nested -> withSystemTempDirectory "seki-r
             _ <- waitUntil "the pointer is over the right tile" assertionTimeoutMicroseconds (pointerSnapshot probe) ((== Just first) . pointerOwner)
             pointerPress pointer LeftButton
             pointerRelease pointer LeftButton
-          _ <- waitUntil "a click focuses the right tile" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== Just first) . keyboardOwner)
-          _ <- waitUntil "the click also reaches the right tile's client" assertionTimeoutMicroseconds (pointerSnapshot probe) ((== 1) . Map.findWithDefault 0 first . pointerPresses)
+            _ <- waitUntil "a click focuses the right tile" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== Just first) . keyboardOwner)
+            _ <-
+              waitUntil
+                "the click also reaches the right tile's client"
+                assertionTimeoutMicroseconds
+                (pointerSnapshot probe)
+                (\snapshot -> Map.findWithDefault 0 first (pointerPresses snapshot) == 1 && Map.findWithDefault 0 first (pointerReleases snapshot) == 1)
+            pure ()
           onOutput "the clicked tile takes the focused border" [Paint Green leftTile False, Paint Blue rightTile True]
           modKeys base ["2"]
           emacs <- emacsShown

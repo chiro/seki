@@ -398,6 +398,12 @@ data Button = LeftButton | RightButton deriving (Eq, Show)
 
 data VirtualPointer = VirtualPointer WaylandSession (Object Pointer.ZwlrVirtualPointerV1) (Word32, Word32)
 
+{- | Keep a virtual pointer alive for the duration of an action. Destroying the
+seat's only pointer immediately drops the pointer capability and makes client
+@wl_pointer@ resources inert, even while river still holds queued button events
+behind an in-flight manage or render sequence. Callers that assert client
+@wl_pointer@ delivery must therefore wait for those events inside the action.
+-}
 withVirtualPointer :: FilePath -> (Word32, Word32) -> (VirtualPointer -> IO a) -> IO a
 withVirtualPointer socketPath extent action = bracket (openSession socketPath) closeWaylandSession $ \session -> do
   let connection = waylandConnection session
@@ -429,7 +435,9 @@ buttonCode LeftButton = 0x110
 buttonCode RightButton = 0x111
 
 {- | Press and release the left button of a fresh virtual pointer at a point
-of the output layout, given with the layout's width and height.
+of the output layout, given with the layout's width and height. Use
+'withVirtualPointer' instead when asserting that the button events reach a
+client's @wl_pointer@, since 'click' destroys the virtual pointer immediately.
 -}
 click :: FilePath -> (Word32, Word32) -> (Word32, Word32) -> IO ()
 click socketPath extent point = withVirtualPointer socketPath extent $ \pointer -> do
