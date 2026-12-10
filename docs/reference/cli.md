@@ -24,6 +24,7 @@ The installed `bin/seki` wrapper manages user configuration projects under `$XDG
 - Missing files (`Main.hs`, `seki-user.cabal`, `cabal.project`) are copied from the delivery templates (`examples/config`).
 - Existing files—including partial files—are never overwritten, except that `cabal.project` is updated in place to point at the installed compiler path (and removes any legacy quoted `seki-<version>.tar.gz` archive path), preserving every other byte.
 - Builds run completely offline against the prebuilt `seki` library shipped with the delivery compiler; Cabal never queries Hackage or searches for a source checkout.
+- The starter `seki-user.cabal` links `-threaded` without `-rtsopts` (matching `seki` and `seki-default` on GHC's default `-rtsopts=some`, one capability by default). Custom RTS flags that should persist across `Mod-q` restarts can be embedded via `-with-rtsopts=...`.
 
 ### State directory & pruning
 

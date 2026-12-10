@@ -110,6 +110,10 @@ state but does not discover Wayland, consume restore files, run hooks or start
 subprocesses or IPC. Usage and policy failures print the current error and
 exit with status 1; a successful check exits with status 0.
 
+Link executables calling 'seki' with @-threaded@ (as the starter
+@seki-user.cabal@ does) so background keymap loads and configuration builds do
+not block Wayland dispatch.
+
 This checks policy values, not all Haskell code. User code is trusted; IO before
 this call and unsafe evaluation are not sandboxed. There is no checker timeout.
 -}

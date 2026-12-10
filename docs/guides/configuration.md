@@ -30,6 +30,8 @@ main = seki def
   }
 ```
 
+Link any hand-written Cabal executable calling `seki` with `ghc-options: -threaded` (already set in the generated `seki-user.cabal`) so background keymap loads and configuration builds do not stall Wayland event dispatch.
+
 ### Configuration validation
 
 Before connecting to river, seki validates your configuration and exits with an error if it finds:

@@ -299,6 +299,7 @@ executable seki-layer-surface-fixture
   import:         warnings
   hs-source-dirs: tools/layer-surface-fixture/app
   main-is:        Main.hs
+  ghc-options:    -threaded
   build-depends:
     base >=4.20 && <4.21,
     seki:layer-surface-fixture,
@@ -329,7 +330,7 @@ executable seki-reference-config
   hs-source-dirs: test-public
   main-is:        ReferenceConfigMain.hs
   other-modules:  PortedConfig
-  ghc-options:    -Werror
+  ghc-options:    -threaded -Werror
   build-depends:
     base >=4.20 && <4.21,
     seki
@@ -339,7 +340,7 @@ executable seki-daily-config
   hs-source-dirs: test-public
   main-is:        DailyConfigMain.hs
   other-modules:  PortedConfig
-  ghc-options:    -Werror
+  ghc-options:    -threaded -Werror
   build-depends:
     base >=4.20 && <4.21,
     seki
