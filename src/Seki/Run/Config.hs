@@ -28,7 +28,7 @@ import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Run.ConfigBuild (installedContext, startupBuildArguments, validatedProfile)
 import Seki.Run.IPC (withIPC)
 import Seki.Run.Pointer (RiverPointerBinding (..))
-import Seki.Run.Policy (Policy, PolicyConfig (..), PolicyError, closePolicy, configureBuild, configureBuildFailure, configureStartupBuild, launchDetached, newPolicy, policyRuntimeHandlers, policyValidatedTarget, readRestoreState, recordPolicyRecoveryFailure)
+import Seki.Run.Policy (Policy, PolicyConfig (..), PolicyError, closePolicy, configureBuild, configureBuildFailure, configureStartupBuild, launchDetached, newDetachedLauncher, newPolicy, policyRuntimeHandlers, policyValidatedTarget, readRestoreState, recordPolicyRecoveryFailure)
 import Seki.Run.Restart (Launch (..), RestartRefusal (..), checkRestartTarget, describeLoadError, discoverLaunch, execRestart, execValidatedRestart, loadRestoreFile, reapInheritedChildren, writeRestoreFile)
 import Seki.Run.Runtime (RiverExit (..), RiverRuntimeError (..), closeRiverSession, openRiverSessionAt, runRiverSession)
 import Seki.Run.Startup (WaylandStartupError (..))
@@ -102,14 +102,25 @@ runConfig args config = case parseSekiArgs args of
   Right parsed -> do
     reapInheritedChildren
     launch <- discoverLaunch
-    let base = (policyConfigOf config){policyCheckRestart = checkRestartTarget launch}
+    (launchCommand, drainLaunches) <- newDetachedLauncher
+    let base =
+          (policyConfigOf config)
+            { policyLaunch = launchCommand
+            , policyCheckRestart = checkRestartTarget launch
+            }
+        trackedLaunch =
+          launch
+            { launchExec = \path execArgs env -> do
+                drainLaunches detachedLaunchDrainMicros
+                launchExec launch path execArgs env
+            }
     restore <- case parsed of
       Restore file ->
         loadRestoreFile file >>= \case
           Left e -> policyLog base ("restore: " <> describeLoadError e) >> pure Nothing
           Right saved -> pure (Just saved)
       _ -> pure Nothing
-    runSessionsWith launch (const base) (parsed == RunStartupBuild) restore
+    runSessionsWith trackedLaunch (const base) (parsed == RunStartupBuild) restore
 
 {- | Run sessions until one ends without a restart. Only a 'RestoreState'
 crosses passes: each pass builds a fresh policy and session, so no object
@@ -172,3 +183,6 @@ runSessionsWith launch configFor = pass (launchFirstTarget launch) unavailableRe
 
 unavailableRetries :: Int
 unavailableRetries = 10
+
+detachedLaunchDrainMicros :: Int
+detachedLaunchDrainMicros = 1000000

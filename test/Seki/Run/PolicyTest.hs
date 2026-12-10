@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Seki.Run.PolicyTest (tests) where
@@ -5,7 +6,7 @@ module Seki.Run.PolicyTest (tests) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar)
 import Control.Concurrent.STM (atomically, newEmptyTMVarIO, tryReadTMVar)
-import Control.Exception (SomeException)
+import Control.Exception (IOException, SomeException, bracket, try)
 import Control.Monad (void)
 import Data.ByteString.Char8 qualified as Char8
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -15,6 +16,8 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Text qualified as Text
 import Data.Word (Word32)
+import Foreign.C.Error (Errno (..), eCHILD)
+import GHC.IO.Exception (IOException (..))
 import Seki.Internal.Core.Action (Action, kill, screenWorkspace, spawn, windows)
 import Seki.Internal.Core.ManageHook (ManageHook, appId, doShift, idHook, (-->), (=?))
 import Seki.Internal.Core.PointerOp (HEdge (..), OpKind (..), ResizeEdges (..), VEdge (..))
@@ -64,6 +67,7 @@ import Seki.Run.Policy (
   PolicyConfig (..),
   PolicyError (..),
   launchDetached,
+  newDetachedLauncher,
   newPolicy,
   parseResizeEdges,
   policyIngress,
@@ -79,15 +83,18 @@ import Seki.Run.Runtime (
   runRiverSession,
  )
 import Seki.Run.Xkb (RiverKeyBinding (..))
-import Seki.TestSupport (ProcessLock, withProcessShared)
+import Seki.TestSupport (ProcessLock, withProcessExclusive, withProcessShared)
 import Seki.Wire.Arguments (putInt, putNewId, putNullableString, putObject)
 import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, objectId)
 import Seki.Wire.Transport (ConnectionTarget, Transport, closeTransport)
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..), objectIdValue)
+import System.Directory (createDirectory)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (createNamedPipe, fileExist)
+import System.Posix.Files (createNamedPipe, fileExist, setFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, fdWrite, openFd)
-import System.Posix.Process (getProcessID)
+import System.Posix.Process (getAnyProcessStatus, getProcessGroupID, getProcessID)
+import System.Posix.Types (Fd (..))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
 
@@ -110,6 +117,10 @@ tests lock =
     , testCase "runs the startup hook once, after the first output attaches" testStartupHookOnce
     , testCase "launches a command without waiting for it" (withProcessShared lock testLaunchDetached)
     , testCase "a launched command is not left as seki's child" (withProcessShared lock testLaunchNotChild)
+    , testCase "a launched command runs in its own session and process group" (withProcessShared lock testLaunchOwnSession)
+    , testCase "a launched command closes extra non-CLOEXEC descriptors and reads stdin from /dev/null" (withProcessShared lock testLaunchClosesExtraFdsAndStdin)
+    , testCase "a launched command invokes /bin/sh directly rather than resolving sh via PATH" (withProcessExclusive lock testLaunchIgnoresPathSh)
+    , testCase "draining a detached launcher waits until its outer shell is reaped" (withProcessExclusive lock testDetachedLauncherDrain)
     , testCase "parses resize edges to one edge or a corner and drops none or opposite edges" $
         map (parseResizeEdges . River.RiverWindowV1EdgesFlags) [1, 2, 4, 8, 5, 6, 9, 10, 0, 3, 12, 16]
           @?= map Just [Vertical TopEdge, Vertical BottomEdge, Horizontal LeftEdge, Horizontal RightEdge, Corner LeftEdge TopEdge, Corner LeftEdge BottomEdge, Corner RightEdge TopEdge, Corner RightEdge BottomEdge] ++ replicate 4 Nothing
@@ -496,6 +507,89 @@ testLaunchNotChild =
     waitFor "the command to record its parent" parent
     recorded <- readFile parent
     assertBool ("the command's parent " <> recorded <> " is not seki " <> show self) (read recorded /= toInteger self)
+
+testLaunchOwnSession :: Assertion
+testLaunchOwnSession =
+  withSystemTempDirectory "seki-launch-session" $ \dir -> do
+    selfPgid <- getProcessGroupID
+    (launch, drain) <- newDetachedLauncher
+    let first = dir <> "/first"
+        second = dir <> "/second"
+        record out =
+          "awk -F') ' '{print $2}' /proc/$$/stat | awk '{print $3, $4}' > "
+            <> out
+            <> ".tmp && mv "
+            <> out
+            <> ".tmp "
+            <> out
+        parsePair path =
+          words <$> readFile path >>= \case
+            [pgidText, sidText] -> pure (read @Integer pgidText, read @Integer sidText)
+            other -> assertFailure ("expected pgid and sid, got " <> show other)
+    launch (record first)
+    launch (record second)
+    drain 5000000
+    waitFor "the first command to record its process group and session" first
+    waitFor "the second command to record its process group and session" second
+    (pgid1, sid1) <- parsePair first
+    (pgid2, sid2) <- parsePair second
+    assertBool ("first command pgid " <> show pgid1 <> " differs from seki " <> show selfPgid) (pgid1 /= toInteger selfPgid)
+    assertBool ("second command pgid " <> show pgid2 <> " differs from seki " <> show selfPgid) (pgid2 /= toInteger selfPgid)
+    assertBool ("commands do not share a process group: " <> show (pgid1, pgid2)) (pgid1 /= pgid2)
+    assertBool ("commands do not share a session: " <> show (sid1, sid2)) (sid1 /= sid2)
+
+testLaunchClosesExtraFdsAndStdin :: Assertion
+testLaunchClosesExtraFdsAndStdin =
+  withSystemTempDirectory "seki-launch-fds" $ \dir -> do
+    let leakedPath = dir <> "/secret"
+        report = dir <> "/report"
+    (launch, drain) <- newDetachedLauncher
+    bracket (openFd leakedPath WriteOnly defaultFileFlags{creat = Just 0o600, cloexec = False}) closeFd $ \(Fd rawFd) -> do
+      launch
+        ( "{ readlink /proc/$$/fd/0 2>/dev/null || echo missing; "
+            <> "if [ -e /proc/$$/fd/"
+            <> show rawFd
+            <> " ]; then echo leaked; else echo closed; fi; } > "
+            <> report
+            <> ".tmp && mv "
+            <> report
+            <> ".tmp "
+            <> report
+        )
+      drain 5000000
+      waitFor "the command to report its stdin and extra descriptor" report
+      lines <$> readFile report >>= (@?= ["/dev/null", "closed"])
+
+testLaunchIgnoresPathSh :: Assertion
+testLaunchIgnoresPathSh =
+  withSystemTempDirectory "seki-launch-path" $ \dir ->
+    bracket (lookupEnv "PATH") (maybe (unsetEnv "PATH") (setEnv "PATH")) $ \oldPath -> do
+      let binDir = dir <> "/bin"
+          decoy = binDir <> "/sh"
+          decoyHit = dir <> "/decoy-hit"
+          done = dir <> "/done"
+      (launch, drain) <- newDetachedLauncher
+      createDirectory binDir
+      writeFile decoy ("#!/bin/sh\ntouch '" <> decoyHit <> "'\nexit 1\n")
+      setFileMode decoy 0o700
+      setEnv "PATH" (binDir <> maybe "" (":" <>) oldPath)
+      launch ("touch '" <> done <> "'")
+      drain 5000000
+      waitFor "the command to finish without using PATH sh" done
+      fileExist decoyHit >>= assertBool "PATH sh decoy was not invoked" . not
+
+testDetachedLauncherDrain :: Assertion
+testDetachedLauncherDrain =
+  withSystemTempDirectory "seki-launch-drain" $ \dir -> do
+    let done = dir <> "/done"
+    (launch, drain) <- newDetachedLauncher
+    launch ("touch '" <> done <> "'")
+    drain 5000000
+    status <- try @IOException (getAnyProcessStatus False False)
+    case status of
+      Left e -> assertBool ("expected ECHILD after drain, got " <> show e) (fmap Errno (ioe_errno e) == Just eCHILD)
+      Right other -> assertFailure ("expected outer shell to be reaped before drain returned, got " <> show other)
+    waitFor "the detached command to finish" done
 
 waitFor :: String -> FilePath -> Assertion
 waitFor label path = go (2500 :: Int)
