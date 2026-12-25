@@ -136,6 +136,7 @@ Default modifier: `Mod4` (Super).
 
 ### History & plans
 - [M4 Release Plan](docs/m4-plan.md) — active plan for `0.1.0`.
+- [Window control for agents and scripts](docs/agent-cli.md) — proposal for discovering and controlling windows by ID with `sekictl`.
 - Completed milestone plans: [M1](docs/history/plans/m1-plan.md), [M2](docs/history/plans/m2-plan.md), [M3](docs/history/plans/m3-plan.md).
 - Latency reports: [M1 baseline](docs/history/latency/baseline/report.md), [M2](docs/history/latency/m2/report.md), [M3](docs/history/latency/m3/report.md) ([notes](docs/history/latency/m3/notes.md)).
 
