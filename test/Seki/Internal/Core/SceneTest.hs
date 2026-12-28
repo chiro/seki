@@ -59,6 +59,13 @@ tests =
         let parentChoice (NonNegative n) = [Nothing, Just w1, Just w2, Just w3] !! (n `mod` 4)
             result = planScene defaultSceneStyle (state (Tall 1 0.03 0.5) (Stack w2 [w1] [w3])) (Map.singleton (OutputId 1) (whole (rectangle 100 100))) (Map.fromList (zip [w1, w2, w3] (map parentChoice [a, b, c])))
          in sort (sceneStacking result) === [w1, w2, w3, w4]
+    , testCase "a parent cycle keeps the focused branch above its siblings" $
+        stackWindows [w1, w3, w2] [] [] [w1, w2, w3] (Just w3) (Map.fromList [(w1, Just w2), (w2, Just w1), (w3, Just w1)]) @?= [w1, w2, w3]
+    , testCase "M2-D02: focus moving to a tile leaves the branches of a floating family in their order" $ do
+        let tile = WindowId 5
+            stacked focused = stackWindows [w1, w2, w3, w4, tile] [w1, w2, w3, w4] [] [w1, w2, w3, w4, tile] (Just focused) (Map.fromList [(w2, Just w1), (w3, Just w1), (w4, Just w2)])
+        stacked w4 @?= [tile, w1, w3, w2, w4]
+        stacked tile @?= [tile, w1, w3, w2, w4]
     , testCase "a pending parent does not group its shown descendants" $
         stackWindows [w1, w2, w3, w4] [] [] [w2, w3, w4] (Just w3) (Map.fromList [(w2, Just w1), (w3, Just w2)])
           @?= [w1, w4, w2, w3]
