@@ -47,7 +47,7 @@ module Seki.Run.Reconcile (
   clampToHint,
 ) where
 
-import Control.Monad (unless, when)
+import Control.Monad (unless, when, (>=>))
 import Data.Either (fromRight)
 import Data.Int (Int32)
 import Data.Map.Strict (Map)
@@ -282,7 +282,7 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
   covering = [w | w <- liveOrder, Map.lookup w targets == Just Covering]
   parents = Map.fromList [(windowIdOf w, WindowId . objectIdValue <$> riverWindowParent w) | w <- windows]
   stacking =
-    mapMaybe (\wid -> lookupWindow inventory wid >>= riverWindowNode) $
+    mapMaybe (lookupWindow inventory >=> riverWindowNode) $
       stackWindows liveOrder (sceneRaiseOrder scene) covering shownWindows (sceneFocus scene) parents
   rendered = Map.fromList [(windowIdOf w, update w) | w <- windows]
   changedFocusVisibility = case sceneFocus scene of

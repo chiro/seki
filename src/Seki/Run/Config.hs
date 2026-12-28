@@ -98,7 +98,7 @@ deleted; one that cannot be used is logged, and seki starts fresh. @--check@ ins
 runConfig :: (LayoutClass l) => [String] -> Config l -> IO (Either ConfigRunError ())
 runConfig args config = case parseSekiArgs args of
   Left usage -> pure (Left (ConfigUsageError usage))
-  Right Check -> prepareConfig config >>= pure . either (Left . ConfigPolicyError) (const (Right ()))
+  Right Check -> either (Left . ConfigPolicyError) (const (Right ())) <$> prepareConfig config
   Right parsed -> do
     reapInheritedChildren
     launch <- discoverLaunch

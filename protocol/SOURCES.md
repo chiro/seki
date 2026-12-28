@@ -97,6 +97,11 @@ retain their v0.4.5 source pin. Arrays remain opaque in generated bindings.
 - Upstream: <https://gitlab.freedesktop.org/wlroots/wlr-protocols>
 - Commit: `bf4fc79abc359eea5a0edec0ac6d4a2b2955f82a`; the file is unchanged
   since `c11408942e2fb54d41dadb84cdf844331076ae11`
+- Scanner pin label: `wayland-protocols-wlr 0.3.12` (used by
+  `ci/check-generated.sh` for
+  `Seki.Fixture.Protocol.WlrVirtualPointerUnstableV1`; byte-identical to the
+  upstream `wlr-protocols` XML at commit
+  `bf4fc79abc359eea5a0edec0ac6d4a2b2955f82a`)
 - Source: <https://gitlab.freedesktop.org/wlroots/wlr-protocols/-/blob/bf4fc79abc359eea5a0edec0ac6d4a2b2955f82a/unstable/wlr-virtual-pointer-unstable-v1.xml>
 - License: MIT-style; full notice is embedded in the XML
 - Use: the integration probe clicks windows through a virtual pointer. seki

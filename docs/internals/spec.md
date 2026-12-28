@@ -318,11 +318,12 @@ main = seki def
   where tall = Tall 1 (3/100) (1/2)
 ```
 
-The current public library exposes six modules:
+The current public library exposes seven modules:
 
 | Module | Contents |
 |---|---|
 | `Seki` | Configuration, actions, defaults, and the `seki` entry point |
+| `Seki.Input` | Device pattern compilation, input rules, and keyboard/pointer/libinput/XKB settings |
 | `Seki.Core.Geometry` | Checked geometry |
 | `Seki.Core.StackSet` | The pure data structure and operations from 3.1 |
 | `Seki.Core.Layout` | `LayoutClass`, messages, `\|\|\|`, `Mirror`, `SizePolicy`, `ModifiedLayout`, and `tolerant` |

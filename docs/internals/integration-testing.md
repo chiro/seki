@@ -140,15 +140,18 @@ nix develop --no-write-lock-file .#unit --command cabal test all
 
 All scenarios also use the core river, foot, and synthetic-input fixture as
 needed. The CI shell in `flake.nix` provides the integration dependency set,
-including fonts, runtime data, and `WLR_RENDERER=pixman`. Direct runs must set
-the renderer explicitly because the shared fixture inherits it from the host.
+including fonts, runtime data, and `WLR_RENDERER=pixman`. `fixtureEnvironment`
+defaults `WLR_RENDERER=pixman` and `WLR_LIBINPUT_NO_DEVICES=1` when unset, while
+preserving explicit non-empty overrides from the caller's environment.
 
 ## Isolation and cleanup
 
-Each scenario creates a fresh mode-0700 runtime directory and a separate
-configuration directory. The fixture removes the host's
-`WAYLAND_DISPLAY`, `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, and input-method
-variables before starting children.
+Each scenario creates fresh mode-0700 `runtime`, `config`, `home`, `state`,
+`cache`, and `data` directories (`HOME` and
+`XDG_{RUNTIME_DIR,CONFIG_HOME,STATE_HOME,CACHE_HOME,DATA_HOME}`). The fixture
+removes the host's `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, `DISPLAY`, `XAUTHORITY`,
+`DBUS_SESSION_BUS_ADDRESS`, `SEKI_CONFIG_*`, and input-method variables before
+starting children.
 
 ```text
 seki-integration
@@ -345,9 +348,13 @@ cabal run seki-scanner -- generate Seki.Fixture.Protocol.WlrLayerShellUnstableV1
 
 The probe's virtual pointer binding,
 `tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/WlrVirtualPointerUnstableV1.hs`,
-is generated from `protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml`,
-copied from the `wayland-protocols-wlr` 0.3.12 crate. The same freshness test
-covers it. Regenerate it with:
+is generated from `protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml`
+(vendored from upstream `wlr-protocols` at commit
+`bf4fc79abc359eea5a0edec0ac6d4a2b2955f82a`, byte-identical to the
+`wayland-protocols-wlr` 0.3.12 copy, and stamped with the
+`'wayland-protocols-wlr 0.3.12'` scanner pin label). Both
+`test/Seki/Scanner/GenerateTest.hs` and `ci/check-generated.sh` cover it.
+Regenerate it with:
 
 ```console
 cabal run seki-scanner -- generate Seki.Fixture.Protocol.WlrVirtualPointerUnstableV1 protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml 'wayland-protocols-wlr 0.3.12' tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/WlrVirtualPointerUnstableV1.hs protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml protocol/wayland/wayland.xml
@@ -573,7 +580,7 @@ lives for 180 seconds in this case. Ordinary assertions retain their 10-second
 budget.
 
 The full suite has a 480-second outer limit for the input cases and five
-1,000-toggle scratchpad trials. With the seven daily scenarios added, the complete suite took about 300
+1,000-toggle scratchpad trials. With the eight daily scenarios added, the complete suite took about 300
 seconds in CI in November 2026. Individual assertion and latency budgets stay fixed.
 
 The backend consumes `LD_PRELOAD` in its startup constructor, before river can

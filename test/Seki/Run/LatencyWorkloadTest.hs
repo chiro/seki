@@ -149,7 +149,7 @@ tests =
  where
   m1Colors = [Green, Red, Blue, Green, Red, Blue, Green, Red]
   edges = [0, 85, 170, 256, 342, 428, 514, 600]
-  m1Boxes = (2, 2, 396, 596) : [(402, top + 2, 396, bottom - top - 4) | (top, bottom) <- zip edges (tail edges)]
+  m1Boxes = (2, 2, 396, 596) : [(402, top + 2, 396, bottom - top - 4) | (top, bottom) <- zip edges (drop 1 edges)]
 
 production :: Ratio -> Int -> [(Int, Int, Int, Int)]
 production r n = [(fromIntegral (rectX t) + 2, fromIntegral (rectY t) + 2, fromIntegral (rectWidth t) - 4, fromIntegral (rectHeight t) - 4) | t <- tile frac screen 1 n]
@@ -158,7 +158,7 @@ production r n = [(fromIntegral (rectX t) + 2, fromIntegral (rectY t) + 2, fromI
   screen = either (error . show) id (mkSize 800 600 >>= mkRect (Point 0 0))
 
 m1Codes :: Word64 -> [Int]
-m1Codes n = concatMap (\x -> [fromIntegral ((x `shiftR` 32) `mod` 2), 2, 3]) (tail (iterate (\x -> x * 6364136223846793005 + 1442695040888963407) n))
+m1Codes n = concatMap (\x -> [fromIntegral ((x `shiftR` 32) `mod` 2), 2, 3]) (drop 1 (iterate (\x -> x * 6364136223846793005 + 1442695040888963407) n))
 
 everyStepObservable :: WorkloadName -> Assertion
 everyStepObservable name = do

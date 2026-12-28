@@ -9,7 +9,7 @@ import Control.Exception (SomeException, bracket, onException, try)
 import Control.Monad (forM_, unless, void, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import GHC.Clock (getMonotonicTimeNSec)
 import Seki.Fixture.Probe
@@ -81,7 +81,7 @@ restartProcess = withNestedRiver 1 $ \nested -> withSystemTempDirectory "seki-re
           waitForRestoreExec pid
           cmdline <- processArguments pid
           announce ("m2-restart: restarted as " <> show cmdline)
-          assertEqual "argv[0] keeps the symlink found on PATH" (bin </> "seki") (head cmdline)
+          assertEqual "argv[0] keeps the symlink found on PATH" (Just (bin </> "seki")) (listToMaybe cmdline)
           sameImage "workspace 1 after the restart" socket output workspace1
           descriptors <- listDirectory ("/proc/" <> show pid <> "/fd")
           targets <- mapM (\fd -> getSymbolicLinkTarget ("/proc/" <> show pid <> "/fd/" <> fd)) descriptors

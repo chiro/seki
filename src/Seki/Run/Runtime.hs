@@ -32,7 +32,9 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.STM (newEmptyTMVarIO)
 import Control.Exception (finally, mask, onException)
-import Control.Monad (void, when, (<=<))
+import Control.Monad (void, when, (<=<), (>=>))
+import Data.Either (fromRight)
+import Data.Foldable (for_)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -300,8 +302,8 @@ openRiverSessionWith openWayland runtimeHandlers =
                 inputSession
                 manageWake
                 runtimeHandlers
-        discovered <- restore (openInputSession (riverInputRules runtimeHandlers) wayland (recordRuntimeError sequenceStatus . RiverRuntimeConnectionError)) `onException` (closeWaylandSession wayland)
-        writeIORef inputSession (either (const Nothing) id discovered)
+        discovered <- restore (openInputSession (riverInputRules runtimeHandlers) wayland (recordRuntimeError sequenceStatus . RiverRuntimeConnectionError)) `onException` closeWaylandSession wayland
+        writeIORef inputSession (fromRight Nothing discovered)
         let closeInput = readIORef inputSession >>= mapM_ closeInputSession
         result <- restore (case discovered of Left e -> pure (Left (RiverRuntimeConnectionError e)); Right _ -> bindRuntimeGlobals wayland checkedHandlers) `onException` (closeInput >> closeWaylandSession wayland)
         case result of
@@ -545,9 +547,7 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
       case event of
         River.RiverWindowV1Closed -> do
           atomicModifyIORef' seatBindingsState (\seats -> (fmap (unhover window) seats, ()))
-          case previous of
-            Nothing -> pure ()
-            Just state -> destroyWindow state
+          for_ previous destroyWindow
         _ -> pure ()
   handleOutputCreated output = do
     added <- updateInventory sequenceStatus inventoryState (addRiverOutput output)
@@ -619,7 +619,7 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
   refreshInputs = do
     inventory <- readIORef inventoryState
     let outputs = Map.fromList [(name, objectId obj) | output <- riverInventoryOutputs inventory, Just name <- [riverOutputName output], Just obj <- [riverOutputWlOutput output]]
-    readIORef inputSession >>= mapM_ (\session -> refreshInputOutputs session outputs)
+    readIORef inputSession >>= mapM_ (`refreshInputOutputs` outputs)
   bindOutputName output name = do
     catalog <- readWaylandGlobalCatalog wayland
     case catalog >>= selectGlobal Wayland.wlOutputInterface 4 (globalNameFromWord name) of
@@ -639,7 +639,7 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
                     case event of
                       Wayland.WlOutputDone -> do
                         state <- readIORef lifecycle
-                        when (state == Managing) $ readIORef managerState >>= mapM_ (\manager -> submitManagerRequest manager River.encodeRiverWindowManagerV1ManageDirty)
+                        when (state == Managing) $ readIORef managerState >>= mapM_ (`submitManagerRequest` River.encodeRiverWindowManagerV1ManageDirty)
                       _ -> pure ()
                 )
             )
@@ -724,10 +724,8 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
             when removed $ do
               handleRiverSeatEvent handlers seat event
               cursor <- atomicModifyIORef' seatCursorState (\cursors -> (Map.delete (objectId seat) cursors, Map.lookup (objectId seat) cursors))
-              mapM_ (\c -> destroySeatCursor connection c >>= recordConnectionResult) cursor
-              case previous of
-                Nothing -> pure ()
-                Just state -> destroySeat state
+              mapM_ (destroySeatCursor connection >=> recordConnectionResult) cursor
+              for_ previous destroySeat
           _ -> handleRiverSeatEvent handlers seat event
   bindSeatCursorFor seat name =
     readIORef backdropGlobalsState >>= \case
@@ -863,9 +861,7 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
   prepareKeyBinding bindingState = do
     let definition = riverKeyBindingDefinition bindingState
         binding = riverKeyBindingObject bindingState
-    case riverKeyBindingLayoutOverride definition of
-      Nothing -> pure ()
-      Just layout -> setKeyBindingLayoutOverride binding layout
+    for_ (riverKeyBindingLayoutOverride definition) (setKeyBindingLayoutOverride binding)
     enableKeyBinding binding
   markKeyBindingsInitialized =
     atomicModifyIORef' seatBindingsState $ \seats ->

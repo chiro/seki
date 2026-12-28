@@ -12,6 +12,7 @@ module Seki.Run.IPCSchema (
   maxLineBytes,
 ) where
 
+import Control.Monad (when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), eitherDecodeStrict', encode, object, withObject, (.:), (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (Parser, parseEither)
@@ -34,9 +35,9 @@ maxLineBytes = 65536
 instance FromJSON Request where
   parseJSON = withObject "request" $ \o -> do
     version <- o .: "version" :: Parser Int
-    if version /= 1 then fail "unsupported version" else pure ()
+    when (version /= 1) (fail "unsupported version")
     ident <- o .: "id"
-    if Text.length ident > 128 then fail "id exceeds 128 characters" else pure ()
+    when (Text.length ident > 128) (fail "id exceeds 128 characters")
     op <- o .: "op" :: Parser Text
     operation <- case op of
       "snapshot" -> pure Snapshot

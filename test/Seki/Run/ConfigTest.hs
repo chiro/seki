@@ -203,10 +203,12 @@ screened = case coreWorkspaces initial of
   HeadlessState{} -> error "initial is attached"
 
 stateWithTags :: [String] -> CoreState String StdLayouts
-stateWithTags tags = fromWorkspaces (AttachedState (StackSet.StackSet (StackSet.Screen first (StackSet.OutputId 1)) [] rest Map.empty) [])
+stateWithTags [] = error "stateWithTags requires at least one tag"
+stateWithTags (firstTag : otherTags) =
+  fromWorkspaces (AttachedState (StackSet.StackSet (StackSet.Screen first (StackSet.OutputId 1)) [] rest Map.empty) [])
  where
-  first = StackSet.Workspace (head tags) (layoutHook def) (Just (StackSet.Stack (StackSet.WindowId 2) [StackSet.WindowId 1] [StackSet.WindowId 3]))
-  rest = [StackSet.Workspace tag (layoutHook def) Nothing | tag <- tail tags]
+  first = StackSet.Workspace firstTag (layoutHook def) (Just (StackSet.Stack (StackSet.WindowId 2) [StackSet.WindowId 1] [StackSet.WindowId 3]))
+  rest = [StackSet.Workspace tag (layoutHook def) Nothing | tag <- otherTags]
 
 press :: Config l -> Mods -> Word -> CoreState String l -> ((), CoreState String l, [Action.Intent])
 press config modifiers symbol = pressExactly config (KeyBinding (modMask config .|. modifiers) (Keysym (fromIntegral symbol)))

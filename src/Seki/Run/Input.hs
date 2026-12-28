@@ -28,11 +28,12 @@ module Seki.Run.Input (
 ) where
 
 import Control.Exception (bracket, mask, onException)
-import Control.Monad (void, when)
+import Control.Monad (join, unless, void, when)
 import Data.IORef
 import Data.Int (Int32)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Seki.Internal.Input
@@ -157,7 +158,7 @@ planInput rules outputs inventory =
     RepeatInfo rate delay -> [GenericRepeat generation rate delay]
     ScrollFactor factor -> [GenericScroll generation (round (factor * 256))]
     MapOutput _ -> [GenericMapOutput generation (settingTarget r)]
-    MapRectangle rectangle -> [GenericMapRectangle generation (maybe (InputRectangle 0 0 0 0) id rectangle)]
+    MapRectangle rectangle -> [GenericMapRectangle generation (fromMaybe (InputRectangle 0 0 0 0) rectangle)]
     _ -> []
   classifyDevice device kind setting
     | xkbKey (settingKey setting) =
@@ -252,7 +253,7 @@ openInputSession rules wayland failed = do
                     previous <- readIORef published
                     when ((live, latest) /= previous) $ do
                       writeIORef published (live, latest)
-                      readIORef notify >>= id
+                      join (readIORef notify)
                   matchesToken (generation, object, desired) device = inputGeneration device == generation && inputLifecycle device == Ready && xkbObject (inputXkb device) == Just object && xkbGeneration (inputXkb device) == settingFacet desired && maybe False (\r -> settingRevision r == settingRevision desired && settingDesired r == settingDesired desired) (Map.lookup KeymapKey (inputResults device))
                   setKeymapOutcome token outcome = modifyIORef' state (\i -> i{inputDevices = fmap (\d -> if matchesToken token d then d{inputResults = Map.adjust (\r -> r{settingOutcome = outcome}) KeymapKey (inputResults d)} else d) (inputDevices i)})
                   retireKeymap keymap = do
@@ -264,13 +265,13 @@ openInputSession rules wayland failed = do
                   drain =
                     bracket
                       (drainKeymaps keymaps)
-                      (mapM_ (mapM_ (void . closeOwnedFd) . snd))
+                      (mapM_ (mapM_ closeOwnedFd . snd))
                       ( mapM_
                           ( \(token@(_, keyboard, _), snapshot) -> do
                               inventory <- readIORef state
                               let live = any (matchesToken token) (Map.elems (inputDevices inventory))
                               case (live, snapshot) of
-                                (False, _) -> modifyIORef' keymapOutstanding (subtract 1) >> mapM_ (void . closeOwnedFd) snapshot
+                                (False, _) -> modifyIORef' keymapOutstanding (subtract 1) >> mapM_ closeOwnedFd snapshot
                                 (True, Nothing) -> modifyIORef' keymapOutstanding (subtract 1) >> setKeymapOutcome token SettingUnavailable
                                 (True, Just fd) ->
                                   readIORef xkbManager >>= \case
@@ -302,7 +303,7 @@ openInputSession rules wayland failed = do
                           , Keymap path <- settingDesired desired -> do
                               count <- readIORef keymapOutstanding
                               when (count < 32) $ do
-                                startKeymapLoad keymaps (readIORef notify >>= id) (inputGeneration device, object, desired) path
+                                startKeymapLoad keymaps (join (readIORef notify)) (inputGeneration device, object, desired) path
                                 modifyIORef' keymapOutstanding (+ 1)
                                 setKeymapOutcome (inputGeneration device, object, desired) SettingInFlight
                         _ -> pure ()
@@ -338,12 +339,12 @@ openInputSession rules wayland failed = do
                     when xenabled $ do
                       generation <- InputGeneration . subtract 1 . inputNextGeneration <$> readIORef state
                       syncInput wayland failed $ do
-                        modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> if xkbObject (inputXkb d) == Nothing then d{inputXkb = emptyXkbFacet FacetUnavailable} else d) generation (inputDevices i)})
+                        modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> if isNothing (xkbObject (inputXkb d)) then d{inputXkb = emptyXkbFacet FacetUnavailable} else d) generation (inputDevices i)})
                         apply
                     when enabled $ do
                       generation <- InputGeneration . subtract 1 . inputNextGeneration <$> readIORef state
                       syncInput wayland failed $ do
-                        modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> if facetObject (inputLibinput d) == Nothing then d{inputLibinput = emptyFacet FacetUnavailable} else d) generation (inputDevices i)})
+                        modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> if isNothing (facetObject (inputLibinput d)) then d{inputLibinput = emptyFacet FacetUnavailable} else d) generation (inputDevices i)})
                         apply
                     when (objectVersion object == 1) $ do
                       cohort <- discoveryCohort <$> readIORef state
@@ -550,8 +551,8 @@ sendLibinput managerRef state connection apply failed device =
                     Right config -> do
                       retired <- newIORef False
                       let destroy = do
-                            previous <- atomicModifyIORef' retired (\old -> (True, old))
-                            when (not previous) $ submitRequest connection L.riverLibinputAccelConfigV1Interface config L.encodeRiverLibinputAccelConfigV1Destroy >>= either failed pure
+                            previous <- atomicModifyIORef' retired (True,)
+                            unless previous $ submitRequest connection L.riverLibinputAccelConfigV1Interface config L.encodeRiverLibinputAccelConfigV1Destroy >>= either failed pure
                           stillCurrent = do
                             inventory <- readIORef state
                             pure $ case Map.lookup generation (inputDevices inventory) of
@@ -643,7 +644,7 @@ bindXkb wayland globals state enabled managerRef retireKeymaps apply failed = ca
         route =
           eventRouteWithServerObjects
             X.decodeRiverXkbConfigV1Event
-            (\event -> case event of X.RiverXkbConfigV1XkbKeyboard new -> [serverObjectRoute new X.riverXkbKeyboardV1Interface (eventRoute X.decodeRiverXkbKeyboardV1Event handle) created]; _ -> [])
+            (\case X.RiverXkbConfigV1XkbKeyboard new -> [serverObjectRoute new X.riverXkbKeyboardV1Interface (eventRoute X.decodeRiverXkbKeyboardV1Event handle) created]; _ -> [])
             ( \manager event -> case event of
                 X.RiverXkbConfigV1Finished -> do
                   writeIORef enabled False

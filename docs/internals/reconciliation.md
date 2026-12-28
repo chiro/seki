@@ -158,5 +158,6 @@ after the measured interval.
 compiler rejects manage requests in render plans and render requests in
 manage plans. CI runs this check beside the ordinary test suite.
 
-These local runs used GHC 9.6.7 through `-w ghc-9.6.7 --offline`, not the
-pinned GHC 9.6.6 Nix environment that CI uses.
+The historical WP6 prototype local runs above used GHC 9.6.7 through
+`-w ghc-9.6.7 --offline`, before CI moved from GHC 9.6.6 to the current pinned
+GHC 9.10.3 Nix environment.
