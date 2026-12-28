@@ -2,6 +2,7 @@ module Main (main) where
 
 import Seki.Fixture.LayerSurfaceTest qualified as LayerSurfaceFixtureTest
 import Seki.Fixture.ProbeTest qualified as ProbeFixtureTest
+import Seki.Integration.HarnessTest qualified as HarnessTest
 import Seki.Integration.SnapshotTest qualified as SnapshotTest
 import Seki.Internal.Core.ActionTest qualified as ActionTest
 import Seki.Internal.Core.EventTest qualified as CoreEventTest
@@ -66,6 +67,7 @@ main =
         [ testGroup
             "unit"
             [ BuildSessionTest.tests processLock
+            , HarnessTest.tests processLock
             , SessionsTest.tests processLock
             , IPCBoundaryTest.tests processLock
             , TransportTest.tests processLock

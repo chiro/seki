@@ -355,6 +355,8 @@ test-suite seki-test
     Seki.TestSupport
     Seki.Fixture.LayerSurfaceTest
     Seki.Fixture.ProbeTest
+    Seki.Integration.Harness
+    Seki.Integration.HarnessTest
     Seki.Integration.Snapshot
     Seki.Integration.SnapshotTest
     Seki.Internal.InputTest

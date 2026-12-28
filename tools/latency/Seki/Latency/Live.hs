@@ -190,11 +190,8 @@ runLive directory workload seed steps collector = do
   executable <- getExecutablePath
   host <- getEnvironment
   withSystemTempDirectory "seki-latency" $ \temp -> do
-    let runtime = temp </> "runtime"
-        config = temp </> "config"
-        initSocket = temp </> "init.sock"
-    createPrivateDirectory runtime
-    createPrivateDirectory config
+    (runtime, config) <- prepareFixtureDirectories temp
+    let initSocket = temp </> "init.sock"
     let environment = fixtureEnvironment host runtime config
         riverEnv = filter ((/= "WLR_RENDERER") . fst) environment <> [("WLR_BACKENDS", "headless"), ("WLR_HEADLESS_OUTPUTS", "1"), ("WLR_RENDERER", "pixman")]
     withUnixListener initSocket $ \listener ->
