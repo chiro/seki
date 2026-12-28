@@ -176,6 +176,14 @@ focusInput fixture probe ordinary _ = do
   void (apply fixture (toggleScratchpad "term"))
   focus fixture probe Nothing
   saveCapture fixture "lane3-restored-content"
+  -- The pad took focus from the ordinary tile. Hiding it must not take focus from a third window.
+  other <- openWindow probe Red
+  focus fixture probe (Just other)
+  void (apply fixture (toggleScratchpad "term"))
+  untouched <- Map.findWithDefault 0 other . pressedKeys <$> keyboardSnapshot probe
+  runInputDriver (mEnvironment fixture) ["-k", "a"]
+  void (waitUntil "the focused window receives an actual key after an unfocused pad hides" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((> untouched) . Map.findWithDefault 0 other . pressedKeys))
+  saveCapture fixture "lane3-unfocused-hide"
 
 bring :: PadFixture -> Probe -> ProbeWindow -> IORef Int -> IO ()
 bring fixture probe _ launches = do
