@@ -18,6 +18,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
 import Data.Char (chr, isAscii, isAsciiLower, isDigit)
 import Data.Either (fromRight)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
@@ -25,7 +26,8 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TextEncoding
-import Data.Word (Word16, Word32)
+import Data.Text.Read qualified as TextRead
+import Data.Word (Word16, Word32, Word8)
 import Numeric (readHex)
 import Seki.Scanner.IR (
   Argument (..),
@@ -37,7 +39,6 @@ import Seki.Scanner.IR (
   Message (..),
   Protocol (..),
  )
-import Text.Read (readMaybe)
 import Xeno.DOM.Robust qualified as Xml
 import Xeno.SAX qualified as Sax
 
@@ -68,11 +69,13 @@ data ScannerProblem
   | DuplicateName Text
   | MessageOpcodeOverflow Text Int
   | VersionOutOfRange Word32 Word32
+  | EntryVersionBeforeEnum Word32 Word32
   | NumericValueOutOfRange Integer
   | DuplicateProtocolName Text
   | DuplicateInterfaceName Text
   | UnknownInterfaceReference Text
   | UnknownEnumReference Text
+  | BitfieldEnumRequiresUint Text
   deriving (Eq, Show)
 
 parseProtocolBytes :: ByteString -> Either ScannerError Protocol
@@ -108,7 +111,7 @@ data StructureState = StructureState
 
 validateXmlStructure :: ByteString -> Either ScannerError ()
 validateXmlStructure bytes
-  | "<!DOCTYPE" `ByteString.isInfixOf` bytes = Left (ScannerError [] XmlDoctypeNotAllowed)
+  | declaresDoctype bytes = Left (ScannerError [] XmlDoctypeNotAllowed)
   | otherwise = do
       state <- first (syntaxError . Text.pack . show) (Sax.fold openTag attribute endOpen textNode closeTag cdata initial bytes)
       maybe (pure ()) (Left . ScannerError []) (structureProblem state)
@@ -149,6 +152,20 @@ validateXmlStructure bytes
                 { structureProblem =
                     Just (XmlMismatchedClosingTag (decodeNameLenient expected) (decodeNameLenient actual))
                 }
+
+{- | Whether the prolog holds a document type declaration, the only place one is
+legal. Xeno reads one anywhere else as an element, which the schema rejects.
+-}
+declaresDoctype :: ByteString -> Bool
+declaresDoctype bytes
+  | "<!--" `ByteString.isPrefixOf` prolog = afterTerminator "-->" (ByteString.drop 4 prolog)
+  | "<?" `ByteString.isPrefixOf` prolog = afterTerminator "?>" (ByteString.drop 2 prolog)
+  | otherwise = "<!DOCTYPE" `ByteString.isPrefixOf` prolog
+ where
+  prolog = ByteString.dropWhile isXmlSpace bytes
+  afterTerminator terminator content =
+    let (_, rest) = ByteString.breakSubstring terminator content
+     in not (ByteString.null rest) && declaresDoctype (ByteString.drop (ByteString.length terminator) rest)
 
 hasProblem :: StructureState -> Bool
 hasProblem = isJust . structureProblem
@@ -314,6 +331,7 @@ parseEnumEntry enumContext interfaceVersionValue enumVersion node = do
   let context = baseContext <> [name]
   value <- requiredAttribute context "value" attributes >>= parseEnumValue context
   since <- optionalVersion context "since" enumVersion interfaceVersionValue attributes
+  when (since < enumVersion) (problem context (EntryVersionBeforeEnum since enumVersion))
   deprecated <- optionalDeprecatedVersion context since interfaceVersionValue attributes
   children <- containerChildren context node
   description <- parseOptionalSingleton context "description" parseDescription children
@@ -351,7 +369,16 @@ readInteger :: Text -> Maybe Integer
 readInteger value
   | Just hexadecimal <- Text.stripPrefix "0x" value = readHexInteger False hexadecimal
   | Just hexadecimal <- Text.stripPrefix "-0x" value = readHexInteger True hexadecimal
-  | otherwise = readMaybe (Text.unpack value)
+  | Just magnitude <- Text.stripPrefix "-" value = negate <$> readDecimal magnitude
+  | otherwise = readDecimal value
+
+{- | Read ASCII digits only. 'Integer' keeps oversized values from wrapping before
+the caller checks the range.
+-}
+readDecimal :: Text -> Maybe Integer
+readDecimal value = case TextRead.decimal value of
+  Right (parsed, "") -> Just parsed
+  _ -> Nothing
 
 readHexInteger :: Bool -> Text -> Maybe Integer
 readHexInteger negative digits = case readHex (Text.unpack digits) of
@@ -359,8 +386,8 @@ readHexInteger negative digits = case readHex (Text.unpack digits) of
   _ -> Nothing
 
 parsePositiveWord32 :: [Text] -> Text -> Text -> Either ScannerError Word32
-parsePositiveWord32 context attribute value = case readMaybe (Text.unpack value) of
-  Just parsed | parsed > 0 -> Right parsed
+parsePositiveWord32 context attribute value = case readDecimal value of
+  Just parsed | parsed > 0 && parsed <= toInteger (maxBound :: Word32) -> Right (fromInteger parsed)
   _ -> problem context (InvalidAttribute attribute value)
 
 optionalVersion :: [Text] -> Text -> Word32 -> Word32 -> Map Text Text -> Either ScannerError Word32
@@ -466,14 +493,13 @@ validateInterfaceReferences interfaces (protocolNameValue, interface) =
   concatMap validateMessage (interfaceRequests interface <> interfaceEvents interface)
  where
   context = ["protocol", protocolNameValue, "interface", interfaceName interface]
-  localEnums = Set.fromList (map enumName (interfaceEnums interface))
 
   validateMessage message = concatMap (validateArgument message) (messageArguments message)
 
   validateArgument message argument =
     catMaybes
       [ validateInterfaceReference argumentContext =<< argumentInterface argument
-      , validateEnumReference argumentContext =<< argumentEnum argument
+      , validateEnumReference argumentContext (argumentType argument) =<< argumentEnum argument
       ]
    where
     argumentContext = context <> ["message", messageName message, "arg", argumentName argument]
@@ -482,14 +508,19 @@ validateInterfaceReferences interfaces (protocolNameValue, interface) =
     | Map.member reference interfaces = Nothing
     | otherwise = Just (ScannerError argumentContext (UnknownInterfaceReference reference))
 
-  validateEnumReference argumentContext reference = case Text.splitOn "." reference of
-    [local]
-      | local `Set.member` localEnums -> Nothing
-      | otherwise -> Just (ScannerError argumentContext (UnknownEnumReference reference))
-    [interfaceReference, enumReference] -> case Map.lookup interfaceReference interfaces of
-      Just target | enumReference `elem` map enumName (interfaceEnums target) -> Nothing
-      _ -> Just (ScannerError argumentContext (UnknownEnumReference reference))
-    _ -> Just (ScannerError argumentContext (UnknownEnumReference reference))
+  validateEnumReference argumentContext referenceType reference = case referencedEnum reference of
+    Nothing -> Just (ScannerError argumentContext (UnknownEnumReference reference))
+    Just target
+      | enumBitfield target && referenceType /= ArgumentUint ->
+          Just (ScannerError argumentContext (BitfieldEnumRequiresUint reference))
+      | otherwise -> Nothing
+
+  referencedEnum reference = case Text.splitOn "." reference of
+    [local] -> enumNamed local interface
+    [interfaceReference, enumReference] -> enumNamed enumReference =<< Map.lookup interfaceReference interfaces
+    _ -> Nothing
+
+  enumNamed name = find ((== name) . enumName) . interfaceEnums
 
 decodeName :: ByteString -> Either ScannerError Text
 decodeName = first (const (ScannerError [] InvalidUtf8)) . TextEncoding.decodeUtf8'
@@ -540,10 +571,10 @@ entityCharacter entity = case entity of
       16 -> case readHex (Text.unpack digits) of
         [(parsed, "")] -> Just parsed
         _ -> Nothing
-      _ -> readMaybe (Text.unpack digits)
-    if validXmlCodePoint value then Just (chr value) else Nothing
+      _ -> readDecimal digits
+    if validXmlCodePoint value then Just (chr (fromInteger value)) else Nothing
 
-validXmlCodePoint :: Int -> Bool
+validXmlCodePoint :: Integer -> Bool
 validXmlCodePoint value =
   value == 0x9
     || value == 0xa
@@ -567,7 +598,10 @@ nodeNameIs :: Text -> Xml.Node -> Bool
 nodeNameIs expected node = decodeNameLenient (Xml.name node) == expected
 
 xmlWhitespace :: ByteString -> Bool
-xmlWhitespace = ByteString.all (`elem` [0x20, 0x09, 0x0a, 0x0d])
+xmlWhitespace = ByteString.all isXmlSpace
+
+isXmlSpace :: Word8 -> Bool
+isXmlSpace = (`elem` [0x20, 0x09, 0x0a, 0x0d])
 
 isJustValue :: Maybe value -> Bool
 isJustValue = isJust
