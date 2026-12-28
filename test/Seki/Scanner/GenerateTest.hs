@@ -5,7 +5,7 @@ module Seki.Scanner.GenerateTest (tests) where
 import Data.ByteString qualified as ByteString
 import Data.Text (Text)
 import Data.Text qualified as Text
-import Data.Text.IO qualified as TextIO
+import Data.Text.IO.Utf8 qualified as Utf8
 import Seki.Protocol.RiverInputManagementV1 qualified as Input
 import Seki.Protocol.RiverLibinputConfigV1 qualified as Libinput
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
@@ -58,25 +58,25 @@ tests =
 testGeneratedBindingFreshness :: Assertion
 testGeneratedBindingFreshness = do
   generated <- generateWayland
-  committed <- TextIO.readFile generatedWaylandPath
+  committed <- Utf8.readFile generatedWaylandPath
   assertEqual "generated Wayland module" committed generated
 
 testGeneratedRiverBindingsFreshness :: Assertion
 testGeneratedRiverBindingsFreshness = do
   generatedWindow <- generateRiverWindow
-  committedWindow <- TextIO.readFile generatedRiverWindowPath
+  committedWindow <- Utf8.readFile generatedRiverWindowPath
   assertEqual "generated river window-management module" committedWindow generatedWindow
   generatedXkb <- generateRiverXkb
-  committedXkb <- TextIO.readFile generatedRiverXkbPath
+  committedXkb <- Utf8.readFile generatedRiverXkbPath
   assertEqual "generated river XKB module" committedXkb generatedXkb
   generatedLayerShell <- generateRiverLayerShell
-  committedLayerShell <- TextIO.readFile generatedRiverLayerShellPath
+  committedLayerShell <- Utf8.readFile generatedRiverLayerShellPath
   assertEqual "generated river layer-shell module" committedLayerShell generatedLayerShell
 
 testGeneratedFixtureBindingFreshness :: Assertion
 testGeneratedFixtureBindingFreshness = do
   generated <- generateWlrLayerShell
-  committed <- TextIO.readFile generatedWlrLayerShellPath
+  committed <- Utf8.readFile generatedWlrLayerShellPath
   assertEqual "generated wlr-layer-shell fixture module" committed generated
 
 testDeterministicGeneration :: Assertion
@@ -396,7 +396,7 @@ testVirtualPointerBindingFreshness = do
         }
       [target, wayland]
       target
-  committed <- TextIO.readFile "tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/WlrVirtualPointerUnstableV1.hs"
+  committed <- Utf8.readFile "tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/WlrVirtualPointerUnstableV1.hs"
   assertEqual "virtual pointer generated binding" committed generated
  where
   path = "protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml"
@@ -421,7 +421,7 @@ testProbeBindingsFreshness = do
     target <- expectProtocolFile path
     let references = if stem == "ext-image-copy-capture-v1" then [wayland, foreignList, source] else [wayland, foreignList]
     generated <- expectGenerated config (target : references) target
-    committed <- TextIO.readFile ("tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/" <> moduleSuffix <> ".hs")
+    committed <- Utf8.readFile ("tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/" <> moduleSuffix <> ".hs")
     assertEqual (moduleSuffix <> " generated binding") committed generated
 
 testInputBindingsFreshness :: Assertion
@@ -447,7 +447,7 @@ testInputBindingsFreshness = do
         )
         (if stem == "river-input-management-v1" then [target, wayland] else [target, wayland, input])
         target
-    committed <- TextIO.readFile ("src-generated/Seki/Protocol/" <> suffix <> ".hs")
+    committed <- Utf8.readFile ("src-generated/Seki/Protocol/" <> suffix <> ".hs")
     assertEqual (suffix <> " generated binding") committed generated
 
 testLibinputOpaqueArray :: Assertion

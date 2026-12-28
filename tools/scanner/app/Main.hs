@@ -3,7 +3,7 @@ module Main (main) where
 import Control.Monad (forM_, unless)
 import Data.Either (partitionEithers)
 import Data.Text qualified as Text
-import Data.Text.IO qualified as TextIO
+import Data.Text.IO.Utf8 qualified as Utf8
 import Seki.Scanner.Generate (GenerationConfig (..), generateProtocolModule)
 import Seki.Scanner.IR (Protocol)
 import Seki.Scanner.Parse (ScannerError, parseProtocolFile, validateProtocols)
@@ -49,7 +49,7 @@ generateCommand moduleName sourceLabel sourcePin outputPath primaryPath referenc
       exitFailure
     Right source -> pure source
   createDirectoryIfMissing True (takeDirectory outputPath)
-  TextIO.writeFile outputPath generated
+  Utf8.writeFile outputPath generated
 
 parseProtocols :: [FilePath] -> IO [Protocol]
 parseProtocols paths = do
