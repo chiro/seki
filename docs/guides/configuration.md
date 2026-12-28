@@ -173,6 +173,7 @@ startupHook = do
 
 - In an **installed `seki` session**, `restart` triggers an asynchronous recompile and hot-swaps only if the new build validates.
 - In a **direct development run**, `restart` re-execs the executable path seki was started with.
+- If the workspace shown on an output is missing from the new configuration, that output shows the first configured workspace that no other output shows. Windows from a missing workspace pass through `manageHook` again.
 - Windows opened during the handover pass through `manageHook`; closed windows are dropped. Restored dialogs stay floating, though river does not resend parent stacking links after handover.
 
 ## Migrating from xmonad
