@@ -378,28 +378,36 @@ then run before the parent event handler. This ensures that even a child event
 in the immediately following frame has a route, without exposing an unchecked
 object cast.
 
-The lifecycle model distinguishes client- and server-allocated ID namespaces.
-Client-created objects become inactive after either a destructor request or a
-destructor event, but their IDs remain tombstoned until
-`wl_display.delete_id` makes them reusable. Server-created IDs are removed
-immediately after their destructor request because the client never allocates
-from that namespace:
+The lifecycle model distinguishes client- and server-allocated ID namespaces
+and separates client-initiated destructor requests from server-initiated
+destructor events. Client-created objects become inactive after either a
+destructor request (`ObjectRetired`) or a destructor event
+(`ObjectDestroyedByEvent`), and their IDs remain reserved until
+`wl_display.delete_id` makes them reusable. Server-created objects are removed
+immediately on a destructor event, while a destructor request marks them
+`ObjectRetired` in a bounded FIFO tombstone queue (up to 4,096 entries,
+excluded from `ObjectLimit` and evicting the oldest retired server entry when
+full):
 
 ```text
-client active -> destructor request/event -> retired -> delete_id -> reusable
-server active -> destructor request -> removed
+client active -> destructor request -> retired -> delete_id -> reusable
+client active -> destructor event -> destroyed-by-event -> delete_id -> reusable
+server active -> destructor request -> retired (bounded FIFO) -> evicted
+server active -> destructor event -> removed
 active -> connection failed -> closed
 ```
 
-A retired client object keeps its event route until `delete_id`. The
-compositor may send it events before it reads the destructor request, as when
-destroying a surface makes it release an already destroyed buffer. Such an
-event is decoded with the retired route's decoder so that its descriptors
-leave the queue, and those descriptors are closed. The event is then dropped
-without finalizing it or calling its handler. A dropped event that carries a
-`new_id` is still fatal, because the connection could not track the child
-object. Events for an ID after its `delete_id`, and events for a removed
-server-created object, remain fatal as unknown objects.
+A `retired` object (client- or server-created) keeps its event decoder (with
+its handler closure dropped) until `delete_id` or FIFO eviction, because the
+compositor may send it events before reading the client's destructor request—for
+example, when destroying a surface releases an already destroyed buffer, or
+while an in-flight input/XKB event races a facet teardown. Such an event is
+decoded to drain and close any attached descriptors, and then dropped without
+finalizing it or calling a handler. A dropped event that carries a `new_id` is
+still fatal, because the connection could not track the child object. Any
+further compositor event after a destructor event (`ObjectDestroyedByEvent`) is
+fatal (`ObjectNotActive`), and events for an ID after `delete_id`, eviction, or
+server destructor-event removal remain fatal as unknown objects.
 
 Generated object constructors are not exported, preventing callers from
 inventing IDs or assigning the wrong interface to an ID.
@@ -774,8 +782,10 @@ time zone, map iteration order, and generation time. Generated files contain:
 No timestamp is emitted. During ordinary tests,
 [`test/Seki/Scanner/GenerateTest.hs`](../../test/Seki/Scanner/GenerateTest.hs)
 generates text in memory and compares it with every committed runtime and
-fixture binding. CI runs these tests; it does not regenerate files followed
-by a Git diff.
+fixture binding. In addition, [`ci/check-generated.sh`](../../ci/check-generated.sh)
+runs `seki-scanner` into a temporary directory in CI, diffs every committed
+runtime and fixture binding against the regenerated output, and rejects any
+unexpected generated files.
 
 The scanner is a separate Cabal executable component. Scanner-only dependencies
 do not become dependencies of the seki runtime library.
@@ -785,37 +795,43 @@ do not become dependencies of the seki runtime library.
 ```text
 protocol/                     pinned runtime and integration-only XML
   SOURCES.md
+  SHA256SUMS
   wayland/
-  river/                      includes river-layer-shell-v1.xml
+  river/                      window management, bindings, layer-shell, and input/libinput/XKB XML
   river/upstream/             wlr-layer-shell fixture source
-  wayland-protocols/          xdg-shell and image-capture fixture sources
+  wayland-protocols/          backdrop/cursor runtime XML, xdg-shell, and image-capture fixture sources
+  wlr-protocols/              wlr-virtual-pointer fixture source
 
-src-public/                   public Seki and Core/Layout facades
+src-public/                   public Seki, Seki.Input, and Core/Layout facades
 src-core/                     private seki-core implementations
 src/                          private seki-wire transport and runtime
 src-generated/                committed runtime bindings
 
 tools/scanner/                private scanner library and executable
-tools/seki/                   public-API executable
+tools/seki/                   installed session launcher and config builder
+tools/seki-default/           default public-API fallback WM executable
+tools/sekictl/                IPC command-line client executable
 tools/registry-smoke/         registry diagnostic
 tools/layer-surface-fixture/  native fixture and capture implementation
-tools-generated/             committed integration-only bindings
-tools/latency/               opt-in diagnostic and report runner
+tools-generated/              committed integration-only bindings
+tools/latency/                opt-in diagnostic and report runner
 
 cbits/                        libc transport shim
-test/                         internal unit, property, mock, and scanner tests
-test-public/                  downstream-style public API compile fixture
+proofs/cbmc/                  CBMC formal verification harnesses for cbits/
+test/                         internal unit, property, mock, C FFI, and scanner tests
+test-public/                  downstream-style public API and reference/daily config fixtures
 integration/                  real-river scenarios
 ```
 
 This list shows component roots, not every module. [`seki.cabal`](../../seki.cabal)
 is authoritative for component source directories and module lists. The public
-library exposes six modules from `src-public`. `seki-core`, `seki-wire`, the
+library exposes seven modules from `src-public`. `seki-core`, `seki-wire`, the
 scanner, and the layer-surface fixture are private components.
 
-The runtime uses `binary`, `bytestring`, `containers`, `network`, `process`,
-`text`, and `unix`. The scanner uses `xeno` for XML parsing. Test-only
-dependencies remain outside the runtime components.
+The runtime components (`seki-core` and `seki-wire`) use `aeson`, `binary`,
+`bytestring`, `containers`, `directory`, `filepath`, `network`, `process`,
+`stm`, `text`, `transformers`, and `unix`. The scanner uses `xeno` for XML
+parsing. Test-only dependencies remain outside the runtime components.
 
 ## 11. Errors, Diagnostics, and Tracing
 

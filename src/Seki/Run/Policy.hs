@@ -171,7 +171,7 @@ configureStartupBuild :: Policy i l -> IO ()
 configureStartupBuild policy = writeIORef (policyStartupBuild policy) True
 
 recordPolicyRecoveryFailure :: Policy i l -> String -> IO ()
-recordPolicyRecoveryFailure policy message = readIORef (policyBuild policy) >>= mapM_ (\session -> recordRecoveryFailure session message)
+recordPolicyRecoveryFailure policy message = readIORef (policyBuild policy) >>= mapM_ (`recordRecoveryFailure` message)
 
 policyCanBuild :: Policy i l -> IO Bool
 policyCanBuild policy = isJust <$> readIORef (policyBuild policy)
@@ -388,7 +388,7 @@ stepManage config canBuild snapshot external stored = (next, ManageStep effects 
   (unordered, notes) = maybe (stateCore stored, []) (\saved -> restoreCore (liveInventoryOf inventory) saved (stateCore stored)) pending
   restored = unordered{coreScreenOrder = screenOrder inventory}
   view = DrainView inventory (shownBox restored previous) (`Map.lookup` reconciledOps previous)
-  events = mapMaybe ($ view) (reverse (stateQueue stored))
+  events = reverse (mapMaybe ($ view) (stateQueue stored))
   (st, raised) = drainCoreWithScratchpads (policyScratchpads config) (policyManageHook config) (events <> map RunAction external) restored
   intents = interpretIntents raised
   scene =

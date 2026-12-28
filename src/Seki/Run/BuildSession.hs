@@ -26,6 +26,7 @@ import Control.Monad (forever, void, when)
 import Data.Aeson (ToJSON, Value (..), object, toJSON, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
+import Data.Either (fromRight)
 import Data.IORef
 import Data.Text qualified as Text
 import Data.Text.Encoding (decodeUtf8With)
@@ -66,7 +67,7 @@ transitionBuild state event = case (state, event) of
  where
   start generation = BuildRunning generation False Nothing
 
-data BuildSession = BuildSession (TVar BuildState) (TVar (Maybe String)) ThreadId (MVar ())
+data BuildSession = BuildSession Value (TVar BuildState) (TVar (Maybe String)) ThreadId (MVar ())
 
 newBuildSession :: IO () -> BuildContext -> IO BuildSession
 newBuildSession = newBuildSessionWith stderrBuildOutput
@@ -83,12 +84,13 @@ through @wake@ rather than the command queue, which may be full.
 -}
 newSession :: BuildOutput -> IO () -> Either String BuildContext -> IO BuildSession
 newSession output wake context = do
+  activeImage <- toJSON <$> getExecutablePath
   state <- newTVarIO BuildIdle
   warning <- newTVarIO Nothing
   done <- newEmptyMVar
   let warnWhileIdle = mapM_ (resolveAndWarn output warning wake) context
   thread <- mask_ (forkIOWithUnmask (\unmask -> unmask (warnWhileIdle >> forever (runNextBuild output context state warning wake)) `finally` putMVar done ()))
-  pure (BuildSession state warning thread done)
+  pure (BuildSession activeImage state warning thread done)
 
 resolveAndWarn :: BuildOutput -> TVar (Maybe String) -> IO () -> BuildContext -> IO Resolution
 resolveAndWarn output warning wake context = do
@@ -123,28 +125,27 @@ runNextBuild output context state warning wake = do
   wake
 
 requestBuild :: BuildSession -> IO ()
-requestBuild (BuildSession state _ _ _) = atomically (modifyTVar' state (`transitionBuild` BuildRequested))
+requestBuild (BuildSession _ state _ _ _) = atomically (modifyTVar' state (`transitionBuild` BuildRequested))
 
 -- | The restart check refused the ready target. It becomes a failure, so the check does not repeat.
 refuseTarget :: BuildSession -> String -> IO ()
-refuseTarget (BuildSession state _ _ _) refusal = atomically (modifyTVar' state (`transitionBuild` TargetRefused refusal))
+refuseTarget (BuildSession _ state _ _ _) refusal = atomically (modifyTVar' state (`transitionBuild` TargetRefused refusal))
 
 closeBuildSession :: BuildSession -> IO ()
-closeBuildSession (BuildSession _ _ thread done) = mask_ (killThread thread >> readMVar done)
+closeBuildSession (BuildSession _ _ _ thread done) = mask_ (killThread thread >> readMVar done)
 
 readyTarget :: BuildSession -> IO (Maybe ValidatedTarget)
-readyTarget (BuildSession state _ _ _) =
+readyTarget (BuildSession _ state _ _ _) =
   readTVarIO state >>= \case
     BuildReady _ target -> pure (Just target)
     _ -> pure Nothing
 
 buildStatus :: BuildSession -> IO Value
-buildStatus (BuildSession state warning _ _) = do
-  image <- getExecutablePath
+buildStatus (BuildSession activeImage state warning _ _) = do
   current <- readTVarIO warning
   status <- readStatus
   pure $ case status of
-    Object fields -> Object (KeyMap.insert "warning" (toJSON current) (KeyMap.insert "active_image" (toJSON image) fields))
+    Object fields -> Object (KeyMap.insert "warning" (toJSON current) (KeyMap.insert "active_image" activeImage fields))
     other -> other
  where
   readStatus =
@@ -158,7 +159,7 @@ buildStatus (BuildSession state warning _ _) = do
 
 diagnosticTail :: FilePath -> IO BS.ByteString
 diagnosticTail path =
-  either (const BS.empty) id
+  fromRight BS.empty
     <$> try @IOException
       ( withBinaryFile path ReadMode $ \handle -> do
           size <- hFileSize handle
@@ -167,7 +168,7 @@ diagnosticTail path =
       )
 
 recordRecoveryFailure :: BuildSession -> String -> IO ()
-recordRecoveryFailure (BuildSession state _ _ _) message =
+recordRecoveryFailure (BuildSession _ state _ _ _) message =
   atomically $
     modifyTVar' state $ \case
       BuildIdle -> BuildFailed 0 message Nothing

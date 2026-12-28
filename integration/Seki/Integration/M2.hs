@@ -120,7 +120,7 @@ manageShift fixture probe = do
   pure ()
  where
   coreId = SS.WindowId . objectIdValue . riverId
-  onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+  onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
   fullBox = Box 2 2 796 596
 
 shiftedAppId :: Text
@@ -179,7 +179,7 @@ floatDialog fixture probe = do
   _ <- waitUntil "a click on the parent takes keyboard focus" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== Just parent) . keyboardOwner)
   onFirst "refocusing the parent keeps the dialog above it" [Paint Red fullBox True, Paint Green dialogBox False]
  where
-  onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+  onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
   fullBox = Box 2 2 796 596
   dialogBox = Box 250 200 300 200
 
@@ -213,7 +213,7 @@ fullscreen fixture probe = do
   _ <- waitUntil "the window keeps keyboard focus after exit" assertionTimeoutMicroseconds (keyboardSnapshot probe) ((== Just green) . keyboardOwner)
   pure ()
  where
-  onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+  onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
   tiled = [Paint Green (Box 2 2 396 596) True, Paint Red (Box 402 2 396 596) False]
   covering = [Paint Green (Box 0 0 800 600) True]
   otherWorkspace = [Paint Blue (Box 2 2 796 596) True]
@@ -227,13 +227,13 @@ is proposed its tile clamped to them.
 sizePolicies :: IO ()
 sizePolicies = do
   withFixture m2Config "m2-size-policy-crop" 1 $ \fixture probe -> do
-    let onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+    let onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
     _ <- openWindow probe Red
     onFirst "the first window tiles alone" [Paint Red (Box 2 2 796 596) True]
     _ <- openWindowWith probe oversized
     onFirst "Crop clips the oversized commit to its tile and leaves its neighbour whole" [Paint Red neighbour False, Paint Green (Box 2 2 396 500) True]
   withFixture m2Config{policyLayout = tolerant (policyLayout m2Config), policyBindings = [], policyManageHook = idHook, policyStartupHook = pure ()} "m2-size-policy-tolerate" 1 $ \fixture probe -> do
-    let onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+    let onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
     _ <- openWindow probe Red
     onFirst "the first window tiles alone" [Paint Red (Box 2 2 796 596) True]
     _ <- openWindowWith probe oversized
@@ -283,7 +283,7 @@ pointerDrag fixture probe = do
     onFirst "a resize toward a smaller size stops at the 300 by 200 minimum" [Paint Blue (Box 2 2 396 596) False, Paint Green (Box 402 2 396 596) False, Paint Red (Box 302 202 300 200) True]
     floats >>= assertEqual "the stored box keeps its top-left and the minimum size" (floatedAt 302 202 300 200)
  where
-  onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+  onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
 
 hoverOver :: Probe -> VirtualPointer -> ProbeWindow -> (Word32, Word32) -> IO ()
 hoverOver probe pointer window point = do
@@ -317,7 +317,7 @@ clientMove fixture probe = do
     pointerMoveTo pointer (600, 400)
     onFirst "motion after the release leaves the dialog in place" [Paint Red fullBox False, Paint Green (Box 350 260 300 200) True]
  where
-  onFirst phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+  onFirst phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
   fullBox = Box 2 2 796 596
 
 riverWindow :: Shared.Fixture l -> String -> (RiverWindowState -> Bool) -> IO RiverWindowState

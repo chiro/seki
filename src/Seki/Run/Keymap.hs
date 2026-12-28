@@ -11,6 +11,7 @@ import Control.Monad (void)
 import Data.Bits ((.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe)
 import Data.Text.Encoding qualified as TextEncoding
 import Data.Word (Word8)
@@ -90,7 +91,7 @@ newKeymapLoads = KeymapLoads <$> newMVar (Just [])
 -}
 loadKeymap :: FilePath -> IO (Maybe OwnedFd)
 loadKeymap path =
-  either (const Nothing) id <$> try @IOException (loadKeymapIO path)
+  fromRight Nothing <$> try @IOException (loadKeymapIO path)
 
 loadKeymapIO :: FilePath -> IO (Maybe OwnedFd)
 loadKeymapIO path = do
@@ -180,19 +181,19 @@ forkKeymapLoad (KeymapLoads results) wake token path = do
   void $
     forkFinally
       ( do
-          loaded <- either (const Nothing) id <$> try @IOException (loadKeymap path)
+          loaded <- fromRight Nothing <$> try @IOException (loadKeymap path)
           kept <- modifyMVar results $ \case
             Just pending -> pure (Just (pending <> [(token, loaded)]), True)
             Nothing -> pure (Nothing, False)
-          if kept then wake else mapM_ (void . closeOwnedFd) loaded
+          if kept then wake else mapM_ closeOwnedFd loaded
       )
       (\_ -> putMVar done ())
   pure done
 
 drainKeymaps :: KeymapLoads token -> IO [(token, Maybe OwnedFd)]
-drainKeymaps (KeymapLoads results) = modifyMVar results (pure . maybe (Nothing, []) (\pending -> (Just [], pending)))
+drainKeymaps (KeymapLoads results) = modifyMVar results (pure . maybe (Nothing, []) (Just [],))
 
 closeKeymapLoads :: KeymapLoads token -> IO ()
 closeKeymapLoads (KeymapLoads results) = do
   pending <- modifyMVar results (\current -> pure (Nothing, fromMaybe [] current))
-  mapM_ (mapM_ (void . closeOwnedFd) . snd) pending
+  mapM_ (mapM_ closeOwnedFd . snd) pending

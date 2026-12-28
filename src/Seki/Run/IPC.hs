@@ -26,6 +26,7 @@ import Data.Bits ((.|.))
 import Data.ByteString qualified as BS
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Data.Text qualified as Text
 import Foreign.C.Error (Errno (..), eCONNREFUSED, throwErrnoPathIfMinus1_)
 import Foreign.C.Types (CInt (..))
@@ -84,13 +85,13 @@ withEndpoint path body = do
       Left e -> ioError e
       Right old -> do
         unless (isSocket old && fileOwner old == uid) (fail "unsafe IPC endpoint")
-        alive <- bracket (ownedSocket) close $ \probe ->
+        alive <- bracket ownedSocket close $ \probe ->
           timeout 1000000 (try @IOException (connect probe address))
         case alive of
           Just (Left e) | isDoesNotExistError e -> pure ()
           Just (Left e) | ioeRefused e -> removeFile path
           _ -> fail "IPC endpoint is active or cannot be checked"
-    bracket (ownedSocket) close $ \listener -> do
+    bracket ownedSocket close $ \listener -> do
       bind listener address
       owned <- getSymbolicLinkStatus path
       let cleanup = do
@@ -244,7 +245,7 @@ withIPCAtWith timeouts path policy body =
       Right line -> sendLine line
     sendLine line = do
       sent <- timeout 5000000 (sendAll client line)
-      when (sent == Nothing) (fail "IPC client write timeout")
+      when (isNothing sent) (fail "IPC client write timeout")
   command = \case
     Recompile -> Right Action.restart
     Scratchpad name | Text.unpack name `elem` policyScratchpadNames policy -> Right (Action.toggleScratchpad (Text.unpack name))

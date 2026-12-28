@@ -66,7 +66,7 @@ commitXkb facet = facet{xkbLifecycle = FacetReady, xkbCurrent = xkbStaged facet}
 xkbValues :: XkbState -> Map SettingKey InputSetting
 xkbValues s =
   Map.fromList $
-    maybe [] (\(index, _) -> if index <= 2147483647 then [(ActiveLayoutKey, ActiveLayout (LayoutByIndex (fromIntegral index)))] else []) (xkbLayout s)
+    maybe [] (\(index, _) -> [(ActiveLayoutKey, ActiveLayout (LayoutByIndex (fromIntegral index))) | index <= 2147483647]) (xkbLayout s)
       <> maybe [] (\v -> [(CapsLockKey, CapsLock v)]) (xkbCapsLock s)
       <> maybe [] (\v -> [(NumLockKey, NumLock v)]) (xkbNumLock s)
       <> maybe [] (\v -> [(ScrollLockKey, ScrollLock v)]) (xkbScrollLock s)

@@ -90,8 +90,7 @@ installedContext =
       resources <- environmentResources
       launcher <- fmap (resourcePath "LAUNCHER" . Just) <$> lookupEnv "SEKI_CONFIG_LAUNCHER"
       config <- xdg "XDG_CONFIG_HOME" ".config"
-      state <- stateDirectory
-      pure (Just (BuildContext resources launcher (config </> "seki") state))
+      Just . BuildContext resources launcher (config </> "seki") <$> stateDirectory
 
 data Resolution = Resolution {resolvedResources :: Resources, resolvedWarning :: Maybe String}
 
@@ -387,7 +386,7 @@ runLogged path handle bound command = do
     mapM_ (\p -> signalProcessGroup sigKILL p `catch` \(_ :: IOException) -> pure ()) pid
     let reap :: Int -> IO ()
         reap remaining =
-          getProcessExitCode process >>= \code -> case code of
+          getProcessExitCode process >>= \case
             Nothing | remaining > 0 -> threadDelay 10000 >> reap (remaining - 1)
             Nothing -> ioError (userError "subprocess did not exit after SIGKILL")
             Just _ -> pure ()
@@ -437,11 +436,10 @@ copyCandidateCloexec :: FilePath -> FilePath -> IO FilePath
 copyCandidateCloexec state resolved = do
   (candidate, destFd) <- openTempCloexec state "candidate" "" WriteOnly 0o600
   ( do
-      ( bracket
-          (openFd resolved ReadOnly defaultFileFlags{cloexec = True})
-          closeFd
-          (`copyFd` destFd)
-        )
+      bracket
+        (openFd resolved ReadOnly defaultFileFlags{cloexec = True})
+        closeFd
+        (`copyFd` destFd)
         `finally` closeFd destFd
       setFileMode candidate 0o500
       pure candidate

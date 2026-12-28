@@ -242,9 +242,11 @@ renderEvents index currentProtocol interface = do
  where
   prefixConstructor position (documentation, constructorLines) =
     let prefix = if position == 0 then "  = " else "  | "
-     in case documentation of
-          [] -> (prefix <> head constructorLines) : map ("    " <>) (tail constructorLines)
-          firstDocumentLine : otherDocumentLines ->
+     in case (documentation, constructorLines) of
+          ([], []) -> []
+          ([], firstConstructorLine : otherConstructorLines) ->
+            (prefix <> firstConstructorLine) : map ("    " <>) otherConstructorLines
+          (firstDocumentLine : otherDocumentLines, _) ->
             (prefix <> firstDocumentLine)
               : map ("    " <>) otherDocumentLines
                 <> map ("    " <>) constructorLines

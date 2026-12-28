@@ -14,7 +14,7 @@ module Seki.Run.IPCClient (
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, try)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Aeson (Value (..), eitherDecodeStrict', toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
@@ -47,7 +47,7 @@ nextReconnectDelay delay =
 runClient :: [String] -> IO ()
 runClient args = do
   hSetBuffering stdout LineBuffering
-  if args == ["--help"] then putStrLn cliUsage >> exitSuccess else pure ()
+  when (args == ["--help"]) (putStrLn cliUsage >> exitSuccess)
   operation <- either (\message -> hPutStrLn stderr message >> exitWith (ExitFailure 64)) pure (parseCLI args)
   let subscription = operation == Subscribe
       exchange = if subscription then Subscription else OneShot replyTimeoutMicroseconds

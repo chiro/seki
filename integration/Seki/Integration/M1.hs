@@ -109,7 +109,7 @@ m1Scenarios =
   scenario name count run = (name, withFixture m1Config name count run)
 
 onFirst :: Fixture -> String -> [Paint] -> IO ()
-onFirst fixture phase paints = picture fixture phase [(head (mOutputs fixture), paints)]
+onFirst fixture phase paints = firstOutputName fixture >>= \output -> picture fixture phase [(output, paints)]
 
 full :: Color -> Bool -> Paint
 full color = Paint color (Box 2 2 796 596)
@@ -152,7 +152,7 @@ layerScenario fixture probe = do
   withLayer fixture Layer.KeyboardInteractivityNone $ do
     _ <- waitUntil "exclusive area y=32" assertionTimeoutMicroseconds (readRiverInventory (mSession fixture)) (\inventory -> any ((== Just (RiverSize 800 600)) . riverOutputDimensions) (riverInventoryOutputs inventory) && any (maybe False (\r -> rectX r == 0 && rectY r == 32 && rectWidth r == 800 && rectHeight r == 568) . riverOutputUsableArea) (riverInventoryOutputs inventory))
     onFirst fixture "exclusive zone moves client" [Paint Red (Box 2 34 796 564) True]
-    frame <- captureOutput (mSocket fixture) (head (mOutputs fixture))
+    frame <- firstOutputName fixture >>= captureOutput (mSocket fixture)
     unless (all (\(x, y) -> pixel frame x y == BS.pack [0x33, 0x66, 0x99]) [(x, y) | x <- [0 .. 799], y <- [0 .. 31]]) (failIntegration "exclusive-zone bar pixel strip differs")
   _ <- waitUntil "exclusive area restored" assertionTimeoutMicroseconds (readRiverInventory (mSession fixture)) (\inventory -> any (maybe False (\r -> rectX r == 0 && rectY r == 0 && rectWidth r == 800 && rectHeight r == 600) . riverOutputUsableArea) (riverInventoryOutputs inventory))
   onFirst fixture "layer teardown restores client" [full Red True]
@@ -332,7 +332,8 @@ enable fixture name position count = do
 outputIdentity :: Fixture -> Text -> IO ObjectId
 outputIdentity fixture name = do
   inventory <- readRiverInventory (mSession fixture)
-  let index = if name == head (mOutputs fixture) then 0 else 1
+  firstOutput <- firstOutputName fixture
+  let index = if name == firstOutput then 0 else 1
   case find ((== Just (RiverPoint (index * 800) 0)) . riverOutputPosition) (riverInventoryOutputs inventory) of
     Nothing -> failIntegration ("output position unavailable for " <> show name)
     Just output -> pure (ObjectTable.objectId (riverOutputObject output))

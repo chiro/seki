@@ -14,9 +14,8 @@ Ordinary unit CI does not enforce timing budgets.
 
 ## Run a comparison
 
-Use the pinned `ci` environment for river, wtype, wlr-randr, and GHC 9.10.3.
-Python 3 is an additional prerequisite; `flake.nix` does not declare it in that
-shell. Make `python3` available when running these commands:
+Use the pinned `ci` environment for river, wtype, wlr-randr, python3, and
+GHC 9.10.3:
 
 ```sh
 nix develop --no-write-lock-file .#ci --command python3 tools/latency/test_report.py

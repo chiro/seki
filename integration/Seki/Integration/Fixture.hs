@@ -8,6 +8,7 @@ module Seki.Integration.Fixture (
   withNestedRiverUsing,
   outputOrigins,
   placeOutputs,
+  firstOutputName,
   Fixture (..),
   Box (..),
   Paint (..),
@@ -192,6 +193,11 @@ withFixtureEnvironment extra transform policyConfig name outputCount action =
 
 outputOrigins :: [Text] -> [(Text, Word32)]
 outputOrigins outputs = zip outputs [0, 800 ..]
+
+firstOutputName :: Fixture l -> IO Text
+firstOutputName fixture = case mOutputs fixture of
+  first : _ -> pure first
+  [] -> failIntegration (mName fixture <> ": fixture has no outputs")
 
 placeOutputs :: [(String, String)] -> [Text] -> IO ()
 placeOutputs environment outputs = forM_ (outputOrigins outputs) $ \(output, x) -> void (runProcessCapture environment "wlr-randr" ["--output", Text.unpack output, "--custom-mode", "800x600", "--pos", show x <> ",0", "--scale", "1", "--transform", "normal"])

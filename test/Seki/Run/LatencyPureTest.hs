@@ -73,8 +73,8 @@ tests =
         fullscreenAfter [eventFor M2 8 17] @?= Set.empty
         fullscreenAfter [focusTwo, eventFor M2 8 17] @?= Set.singleton (S.WindowId 2)
     , testCase "m1 keeps its sixteen operation codes, m2 adds four, and m3 two more" $ do
-        operationCodes M1 1909 200 @?= [fromIntegral ((x `shiftR` 32) `mod` 16) | x <- take 200 (tail (iterate lcg 1909))]
-        operationCodes M2 1909 200 @?= [fromIntegral ((x `shiftR` 32) `mod` 20) | x <- take 200 (tail (iterate lcg 1909))]
+        operationCodes M1 1909 200 @?= [fromIntegral ((x `shiftR` 32) `mod` 16) | x <- take 200 (drop 1 (iterate lcg 1909))]
+        operationCodes M2 1909 200 @?= [fromIntegral ((x `shiftR` 32) `mod` 20) | x <- take 200 (drop 1 (iterate lcg 1909))]
         operationCodes M3 1909 200 @?= [fromIntegral ((x `shiftR` 32) `mod` 22) | x <- take 200 (drop 1 (iterate lcg 1909))]
     , testCase "m3 starts as m2 with a hidden pad outside every workspace" $ do
         let st = initialState M3 8

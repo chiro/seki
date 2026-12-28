@@ -3,6 +3,7 @@
 
 module Seki.Run.Libinput (FacetGeneration (..), FacetLifecycle (..), LibinputFacet (..), emptyFacet, encodeFloats, encodeDoubles, decodeFloats, decodeDouble, libinputKey, libinputKeys, updateFacet, supportsSetting, settingRequest) where
 
+import Control.Monad (replicateM)
 import Data.Binary.Get qualified as Get
 import Data.Bits (complement, (.&.))
 import Data.ByteString (ByteString)
@@ -46,7 +47,7 @@ encodeDoubles = Lazy.toStrict . B.toLazyByteString . foldMap (case targetByteOrd
 decodeFloats :: ByteString -> Either Text [Float]
 decodeFloats bytes
   | BS.length bytes /= 24 = Left "calibration matrix must contain six native floats"
-  | otherwise = finiteValues (Get.runGet (sequence (replicate 6 Get.getFloathost)) (Lazy.fromStrict bytes))
+  | otherwise = finiteValues (Get.runGet (replicateM 6 Get.getFloathost) (Lazy.fromStrict bytes))
 decodeDouble :: ByteString -> Either Text Double
 decodeDouble bytes
   | BS.length bytes /= 8 = Left "speed must contain one native double"
@@ -174,9 +175,9 @@ settingRequest = \case
   ClickfingerButtonMap value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetClickfingerButtonMap result (L.RiverLibinputDeviceV1ClickfingerButtonMapEnum (case value of LeftRightMiddle -> 0; LeftMiddleRight -> 1)))
   MiddleEmulation value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetMiddleEmulation result (L.RiverLibinputDeviceV1MiddleEmulationStateEnum (case value of False -> 0; True -> 1)))
   ScrollMethod value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetScrollMethod result (L.RiverLibinputDeviceV1ScrollMethodEnum (case value of ScrollNone -> 0; ScrollTwoFinger -> 1; ScrollEdge -> 2; ScrollOnButton -> 4)))
-  ScrollButton value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetScrollButton result value)
+  ScrollButton value -> Just (`L.encodeRiverLibinputDeviceV1SetScrollButton` value)
   ScrollButtonLock value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetScrollButtonLock result (L.RiverLibinputDeviceV1ScrollButtonLockStateEnum (case value of False -> 0; True -> 1)))
   DisableWhileTyping value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetDwt result (L.RiverLibinputDeviceV1DwtStateEnum (case value of False -> 0; True -> 1)))
   DisableWhileTrackpoint value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetDwtp result (L.RiverLibinputDeviceV1DwtpStateEnum (case value of False -> 0; True -> 1)))
-  Rotation value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetRotation result value)
+  Rotation value -> Just (`L.encodeRiverLibinputDeviceV1SetRotation` value)
   _ -> Nothing

@@ -57,7 +57,7 @@ area :: Rect
 area = either (error . show) id (mkSize 1920 1080 >>= mkRect (Point 0 0))
 
 operationCodes :: WorkloadName -> Word64 -> Int -> [Int]
-operationCodes name seed count = take count [fromIntegral ((x `shiftR` 32) `mod` codes) | x <- tail (iterate next seed)]
+operationCodes name seed count = take count [fromIntegral ((x `shiftR` 32) `mod` codes) | x <- drop 1 (iterate next seed)]
  where
   next x = x * 6364136223846793005 + 1442695040888963407
   codes = case name of M1 -> 16; M2 -> 20; M3 -> 22

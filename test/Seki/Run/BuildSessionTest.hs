@@ -30,7 +30,7 @@ import Seki.Run.Runtime (RiverInputSnapshot (..), RiverRuntimeHandlers (..), Riv
 import Seki.TestSupport (ProcessLock, withProcessExclusive, withProcessShared)
 import Seki.Wire.Transport (ConnectionDiscoveryError (..), ConnectionTarget (..))
 import System.Directory
-import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.Environment (getExecutablePath, lookupEnv, setEnv, unsetEnv)
 import System.FilePath (takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (createSymbolicLink, fileMode, getFileStatus, readSymbolicLink, setFileMode, setFileTimes)
@@ -307,8 +307,10 @@ tests lock =
           session <- newBuildSessionQuiet (modifyIORef' wakes (+ 1)) (BuildContext started (Just (Right launcher)) config state)
           ( do
               await (warned <$> buildStatus session)
+              exe <- getExecutablePath
               idle <- buildStatus session
-              (field "state" idle, field "generation" idle) @?= (Just (String "idle"), Just (Number 0))
+              (field "state" idle, field "generation" idle, field "active_image" idle)
+                @?= (Just (String "idle"), Just (Number 0), Just (String (Text.pack exe)))
               await ((>= 1) <$> readIORef wakes)
               requestBuild session
               void (awaitReady session)
@@ -371,7 +373,8 @@ tests lock =
           listDirectory state >>= (@?= []) . filter ("list-bin" `isPrefixOf`)
     , testCase "a build keeps only the newest logs of each kind" $
         lockedFixture "exit 0" $ \context@(BuildContext _ _ _ state) _ -> do
-          let old kind n = state </> (kind <> "1-" <> show n <> ".log")
+          let old :: String -> Int -> FilePath
+              old kind n = state </> (kind <> "1-" <> show n <> ".log")
               kinds = ["build", "list-bin", "resources"]
           mapM_ (\(kind, n) -> writeFile (old kind n) "" >> setFileTimes (old kind n) (fromIntegral n) (fromIntegral n)) [(kind, n) | kind <- kinds, n <- [1 .. 20 :: Int]]
           session <- newBuildSessionQuiet (pure ()) context
