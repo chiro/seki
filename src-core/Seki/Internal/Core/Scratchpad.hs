@@ -20,17 +20,11 @@ ownedWindow (HiddenPad w _) = Just w
 ownedWindow (ShownPad w _) = Just w
 ownedWindow _ = Nothing
 
-currentFocus :: CoreState i l -> Maybe WindowId
-currentFocus st = case coreWorkspaces st of
-  AttachedState ss _ -> W.peek ss
-  HeadlessState _ -> Nothing
+stackSet :: CoreState i l -> W.StackSet i l
+stackSet = asStackSet . coreWorkspaces
 
 onStack :: (W.StackSet i l -> W.StackSet i l) -> CoreState i l -> CoreState i l
-onStack f = overWorkspaces $ \ws -> case ws of
-  AttachedState ss waiting -> AttachedState (f ss) waiting
-  HeadlessState h ->
-    let ss = f (W.StackSet (W.Screen (headlessCurrent h) (W.OutputId 0)) [] (headlessHidden h) (headlessFloating h))
-     in HeadlessState (HeadlessWorkspaces (W.workspace (W.current ss)) (map W.workspace (W.visible ss) ++ W.hidden ss) (W.floating ss))
+onStack = overWorkspaces . onStackSet
 
 putPad :: String -> ScratchpadState -> CoreState i l -> CoreState i l
 putPad name slot st = st{coreScratchpads = Map.insert name slot (coreScratchpads st)}
@@ -40,9 +34,12 @@ padGeometry name st = maybe ClientSized snd (Map.lookup name (coreScratchpadDefi
 
 showPad :: String -> WindowId -> FloatGeom -> CoreState i l -> CoreState i l
 showPad name w geom st =
-  putPad name (ShownPad w (currentFocus st)) $
+  putPad name (ShownPad w (W.peek (stackSet st))) $
     (onStack (W.float w geom . W.insertUp w . W.delete w) st){coreFullscreen = Set.delete w (coreFullscreen st)}
 
+{- | Launch an absent pad, hide one shown on the current workspace, and show any
+other there. Headless, the remembered workspace is the current one.
+-}
 togglePad :: (Eq i) => String -> CoreState i l -> (CoreState i l, [ScratchpadEffect])
 togglePad name st = case Map.lookup name (coreScratchpadDefinitions st) of
   Nothing -> (st, [PadNotice ("unknown scratchpad: " <> name)])
@@ -52,20 +49,17 @@ togglePad name st = case Map.lookup name (coreScratchpadDefinitions st) of
        in (putPad name (LaunchPending generation) st{coreScratchpadGeneration = generation}, [LaunchPad name generation command])
     Just LaunchPending{} -> (st, [])
     Just (HiddenPad w geom) -> (showPad name w geom st, [])
-    Just (ShownPad w prior) -> case coreWorkspaces st of
-      AttachedState ss _
-        | W.findTag w ss == Just (W.currentTag ss) ->
-            let geom = Map.findWithDefault (padGeometry name st) w (W.floating ss)
-                removed = onStack (W.delete w) st
-                restoreFocus x = case prior of
-                  Just old | W.findTag old x == Just (W.currentTag x) -> W.focusWindow old x
-                  _ -> x
-             in (putPad name (HiddenPad w geom) ((onStack restoreFocus removed){coreFullscreen = Set.delete w (coreFullscreen st)}), [])
-      _ -> (showPad name w (geometry w st) st, [])
+    Just (ShownPad w prior)
+      | onCurrent w ss -> (putPad name (HiddenPad w (box w)) (onStack (hide w prior) st){coreFullscreen = Set.delete w (coreFullscreen st)}, [])
+      | otherwise -> (showPad name w (box w) st, [])
  where
-  geometry w s = case coreWorkspaces s of
-    AttachedState ss _ -> Map.findWithDefault (padGeometry name s) w (W.floating ss)
-    HeadlessState h -> Map.findWithDefault (padGeometry name s) w (headlessFloating h)
+  ss = stackSet st
+  box w = Map.findWithDefault (padGeometry name st) w (W.floating ss)
+  onCurrent w x = W.findTag w x == Just (W.currentTag x)
+  -- Only a focused pad has focus to give back.
+  hide w prior x = case prior of
+    Just old | W.peek x == Just w, onCurrent old x -> W.focusWindow old (W.delete w x)
+    _ -> W.delete w x
 
 resetPad :: String -> CoreState i l -> (CoreState i l, [ScratchpadEffect])
 resetPad name st = case Map.lookup name (coreScratchpads st) of
@@ -87,9 +81,7 @@ managePad definitions hook w props st
   | otherwise = (ordinary, [])
  where
   ordinary = overWorkspaces (manageWindow (appEndo (runQuery hook w props)) w) st
-  inWorkspace = case coreWorkspaces st of
-    AttachedState ss _ -> W.member w ss
-    HeadlessState h -> any ((w `elem`) . W.integrate' . W.stack) (headlessCurrent h : headlessHidden h)
+  inWorkspace = W.member w (stackSet st)
 
 closePad :: WindowId -> CoreState i l -> CoreState i l
 closePad w st = (overWorkspaces (unmanageWindow w) st){coreScratchpads = Map.filter ((/= Just w) . ownedWindow) (coreScratchpads st)}
