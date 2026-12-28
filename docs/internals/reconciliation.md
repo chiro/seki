@@ -58,7 +58,10 @@ after successful `render_finish`.
 
 Exclusive layer focus suppresses all window focus requests. Non-exclusive
 layer focus suppresses routine requests, while an interaction or an explicit
-`windows` action reclaims focus. Layout messages alone do not reclaim it.
+focus action reclaims focus. Those actions are `windows` and the ones built on
+it, `toggleFullscreen`, and a `toggleScratchpad` that launches, shows, or hides
+a pad. Layout messages, a toggle of a pending pad, and a toggle of an unknown
+name do not reclaim it.
 Each layer-focus report has a revision, so repeated `focus_none` reports
 invalidate the last focus request. Layer ownership also controls border
 colors.

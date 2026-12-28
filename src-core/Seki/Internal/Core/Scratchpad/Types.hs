@@ -27,6 +27,8 @@ data ScratchpadState
 data ScratchpadEffect
   = LaunchPad String Integer String
   | PadNotice String
+  | -- | The user launched, showed, or hid a pad, so non-exclusive layer focus gives way.
+    ReclaimPadFocus
   deriving (Eq, Show)
 
 validateScratchpads :: [Scratchpad] -> Either String ()
