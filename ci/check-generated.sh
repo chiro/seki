@@ -40,7 +40,8 @@ generate() {
   local module=$1 pin=$2 output=$3 primary=$4
   shift 4
   expected+=("$output")
-  if ! "$scanner" generate "$module" "$primary" "$pin" "$scratch/$output" "$primary" "$@"; then
+  # Output must not depend on the locale, and only UTF-8 can encode the notices.
+  if ! LC_ALL=C "$scanner" generate "$module" "$primary" "$pin" "$scratch/$output" "$primary" "$@"; then
     echo "check-generated: seki-scanner failed to generate $output" >&2
     failures=$((failures + 1))
   elif ! diff -u --label "$output (committed)" --label "$output (regenerated)" "$output" "$scratch/$output"; then
