@@ -28,6 +28,7 @@ import Data.Int (Int32)
 import Data.List (elemIndex, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Seki.Internal.Core.Geometry (OutputRect (..), Point (..), Rect, mkRect, mkSize, rectHeight, rectWidth, rectX, rectY)
@@ -157,9 +158,11 @@ planScene style st areas parents = DesiredScene placements stable raiseOrder ord
 the floating tier (M2-D02), then the shown fullscreen windows (M2-D03). Parent
 links group a tier's shown windows into families, each parent directly below
 its children and the branch holding the focus on top among siblings (M1-D03);
-a parent in another tier or not shown starts no family. Tiled families follow StackSet order and floating families
-the raise order of their most recently raised member. Within each tier the
-focused window's family is on top.
+a parent in another tier or not shown starts no family. Tiled families follow
+StackSet order. Floating families, and the branches within them, follow the
+raise order of their most recently raised member. Within each tier the focused
+window's family is on top. A cycle of parents is cut above its smallest
+window, which becomes the root.
 -}
 stackWindows :: [WindowId] -> [WindowId] -> [WindowId] -> [WindowId] -> Maybe WindowId -> Map WindowId (Maybe WindowId) -> [WindowId]
 stackWindows stable raiseOrder fullscreen visibleWindows preferred parents =
@@ -168,22 +171,14 @@ stackWindows stable raiseOrder fullscreen visibleWindows preferred parents =
   floats = filter (\w -> w `elem` visibleWindows && w `notElem` fullscreen) raiseOrder
   tiles = filter (\w -> w `elem` visibleWindows && w `notElem` floats && w `notElem` fullscreen) stable
   latestRaise = maximum . map (`elemIndex` floats)
-  tier arrange ws = concat (lastMatching (\f -> maybe False (`elem` f) preferred) (arrange (map (descend []) roots)))
+  tier arrange ws = families (filter (isNothing . treeParent) ws)
    where
     parent w = case Map.lookup w parents >>= id of Just p | p /= w && p `elem` ws -> Just p; _ -> Nothing
     canonicalRoot w = walk [] w
     walk seen w
       | w `elem` seen = minimum (w : takeWhile (/= w) seen)
       | otherwise = maybe w (walk (w : seen)) (parent w)
-    roots = filter (\w -> canonicalRoot w == w) ws
-    descend seen w
-      | w `elem` seen = []
-      | otherwise = w : concatMap (descend (w : seen)) (lastMatching containsFocus children)
-     where
-      children = [c | c <- ws, c /= canonicalRoot c, parent c == Just w]
-      containsFocus c = maybe False (\f -> ancestor [] f c) preferred
-    ancestor seen w target
-      | w == target = True
-      | w `elem` seen = False
-      | otherwise = maybe False (\p -> ancestor (w : seen) p target) (parent w)
+    treeParent w = if canonicalRoot w == w then Nothing else parent w
+    families = concat . lastMatching (\f -> maybe False (`elem` f) preferred) . arrange . map family
+    family w = w : families [c | c <- ws, treeParent c == Just w]
   lastMatching predicate xs = filter (not . predicate) xs ++ filter predicate xs
