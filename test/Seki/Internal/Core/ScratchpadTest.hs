@@ -17,7 +17,7 @@ import Seki.Internal.Core.PointerOp (PointerOp (..))
 import Seki.Internal.Core.Restore
 import Seki.Internal.Core.Scratchpad.Types
 import Seki.Internal.Core.StackSet qualified as W
-import Seki.Internal.Core.StackSetGen (DefaultLayout, EventHistory (..), EventStep (..), coreFloating, coreInvariant, eventSteps, historyStart, historyWindow, sortedWorkspaces)
+import Seki.Internal.Core.StackSetGen (DefaultLayout, EventHistory (..), EventStep (..), coreFloating, coreInvariant, defaultActions, eventSteps, historyStart, historyWindow, sortedWorkspaces)
 import Seki.Internal.Core.State
 import Seki.Internal.Layout.Full
 import Test.Tasty
@@ -278,7 +278,36 @@ tests =
         slot st @?= Just (HiddenPad pad (W.FloatAt box))
         slot restored @?= slot st
         W.member pad (ssOf st) @?= False
+    , testCase "public deletion keeps the box the user gave the pad" $ do
+        let move = windows (W.float pad movedBox)
+            remove = windows (W.delete pad)
+        mapM_
+          (\events -> slot (fst (run events shown)) @?= Just (HiddenPad pad movedBox))
+          [[act move, act remove], [act (move >> remove)]]
+        padFloat (fst (run [act (move >> remove >> toggleScratchpad "term")] shown)) @?= Just movedBox
+    , testProperty "actions in sequence do what the same actions do one event at a time" propActionSequence
     ]
+
+movedBox :: W.FloatGeom
+movedBox = W.FloatAt (either (error . show) OutputRect (mkSize 300 200 >>= mkRect (Point 70 90)))
+
+{- | So a later action never sees a state that an event could not leave. The
+actions start from the state a generated history reaches.
+-}
+propActionSequence :: PadHistory -> Property
+propActionSequence (PadHistory ts steps) =
+  forAllShrinkShow (listOf (chooseInt (1, last ts) >>= elements . actionPool)) (shrinkList (const [])) (show . map fst) $ \actions ->
+    drainCoreWithScratchpads definitions idHook [RunAction (mapM_ snd actions)] start
+      === drainCoreWithScratchpads definitions idHook (map (RunAction . snd) actions) start
+ where
+  start = sessionCore (foldl' (\s step -> fst (advance ts s step)) (Session (padStart ts) M.empty S.empty) steps)
+  actionPool t =
+    defaultActions t
+      ++ [("toggleScratchpad " ++ show n, toggleScratchpad n) | n <- ["term", "other", "missing"]]
+      ++ [("windows (delete " ++ show w ++ ")", windows (W.delete w)) | w <- pool]
+      ++ [("windows (float " ++ show w ++ ")", windows (\ss -> if W.member w ss then W.float w movedBox ss else ss)) | w <- pool]
+      ++ [("toggleFullscreen " ++ show w, toggleFullscreen w) | w <- pool]
+  pool = map W.WindowId [1 .. 8]
 
 {- | A step of a generated history: a core event, a config's public insertion
 of a window river reports as open, or a restart into a new process.
