@@ -28,6 +28,12 @@ jobs:
       - name: Check Haskell formatting
         run: nix develop --no-write-lock-file .#unit --command ci/check-format.sh
 
+      - name: Verify vendored protocol checksums
+        run: nix develop --no-write-lock-file .#unit --command sha256sum --check protocol/SHA256SUMS
+
+      - name: Run latency report unit tests
+        run: nix develop --no-write-lock-file .#unit --command python3 -B tools/latency/test_report.py
+
       # cabal-install 3.12 can start a test suite before sibling libraries it
       # does not depend on are registered, and then fails to find them.
       - name: Build all components
