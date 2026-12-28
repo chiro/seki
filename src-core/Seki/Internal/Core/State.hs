@@ -40,6 +40,8 @@ module Seki.Internal.Core.State (
   newCoreState,
   fromWorkspaces,
   overWorkspaces,
+  asStackSet,
+  onStackSet,
   addOutput,
   removeOutput,
   manageWindow,
@@ -201,14 +203,20 @@ already present anywhere changes nothing and skips the hook.
 manageWindow :: (StackSet i l -> StackSet i l) -> WindowId -> Workspaces i l -> Workspaces i l
 manageWindow hook w = onStackSet (\ss -> if member w ss then ss else hook (insertUp w ss))
 
-onStackSet :: (StackSet i l -> StackSet i l) -> Workspaces i l -> Workspaces i l
-onStackSet f (AttachedState ss unassigned) = AttachedState (f ss) unassigned
-onStackSet f (HeadlessState (HeadlessWorkspaces c hs fl)) =
-  HeadlessState (HeadlessWorkspaces (workspace (current ss)) (map workspace (visible ss) ++ hidden ss) (floating ss))
- where
-  ss = f (StackSet (Screen c headlessOutput) [] hs fl)
+-- | The workspaces as a StackSet. Headless, its one screen shows the remembered workspace.
+asStackSet :: Workspaces i l -> StackSet i l
+asStackSet (AttachedState ss _) = ss
+asStackSet (HeadlessState (HeadlessWorkspaces c hs fl)) = StackSet (Screen c headlessOutput) [] hs fl
 
--- | The output headless workspaces stand on while a hook runs. Wayland never allocates object id 0, so no river output has it.
+-- | Change the workspaces as 'asStackSet' gives them. Headless, the current screen's workspace becomes the remembered one.
+onStackSet :: (StackSet i l -> StackSet i l) -> Workspaces i l -> Workspaces i l
+onStackSet f ws = case ws of
+  AttachedState _ unassigned -> AttachedState ss unassigned
+  HeadlessState _ -> HeadlessState (HeadlessWorkspaces (workspace (current ss)) (map workspace (visible ss) ++ hidden ss) (floating ss))
+ where
+  ss = f (asStackSet ws)
+
+-- | The output headless workspaces stand on in 'asStackSet'. Wayland never allocates object id 0, so no river output has it.
 headlessOutput :: OutputId
 headlessOutput = OutputId 0
 

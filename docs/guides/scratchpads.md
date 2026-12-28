@@ -37,8 +37,10 @@ Trigger a scratchpad from a keybinding (`toggleScratchpad "term"`) or from the C
 | **Absent** (no window) | Launches the shell command; state becomes `pending`. |
 | **Pending** (launching) | Coalesces—does not launch a second copy. |
 | **Hidden** | Shows the scratchpad floating on the current workspace (exiting fullscreen if active). |
-| **Shown on current workspace** | Hides the scratchpad and restores previous focus if that window is still eligible. |
+| **Shown on current workspace** | Hides the scratchpad. If the scratchpad had focus, the previously focused window gets it back when it is still eligible; otherwise focus stays where it is. |
 | **Shown on another workspace** | Brings it to the current workspace and output. |
+
+With no output connected, the workspace that the next output will show counts as the current one.
 
 Closing the owned window clears ownership so the next toggle launches it again.
 
