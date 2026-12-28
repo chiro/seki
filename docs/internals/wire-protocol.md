@@ -787,6 +787,13 @@ runs `seki-scanner` into a temporary directory in CI, diffs every committed
 runtime and fixture binding against the regenerated output, and rejects any
 unexpected generated files.
 
+A generated module imports the module of each foreign protocol whose enums it
+uses or whose objects its events create. A reference passed to
+`seki-scanner generate` as `REFERENCE.xml` is expected at `Seki.Protocol.*`;
+pass `MODULE=REFERENCE.xml` when its bindings live elsewhere, such as
+`Seki.Fixture.Protocol.*`. The mapping is explicit because one fixture module can
+reference both runtime and fixture bindings.
+
 The scanner is a separate Cabal executable component. Scanner-only dependencies
 do not become dependencies of the seki runtime library.
 

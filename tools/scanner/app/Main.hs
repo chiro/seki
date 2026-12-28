@@ -2,10 +2,11 @@ module Main (main) where
 
 import Control.Monad (forM_, unless)
 import Data.Either (partitionEithers)
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as Text
 import Data.Text.IO.Utf8 qualified as Utf8
-import Seki.Scanner.Generate (GenerationConfig (..), generateProtocolModule)
-import Seki.Scanner.IR (Protocol)
+import Seki.Scanner.Generate (GenerationConfig (..), generateProtocolModule, splitModuleReference)
+import Seki.Scanner.IR (Protocol (protocolName))
 import Seki.Scanner.Parse (ScannerError, parseProtocolFile, validateProtocols)
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs)
@@ -18,8 +19,8 @@ main = do
   arguments <- getArgs
   case arguments of
     "validate" : paths | not (null paths) -> validateCommand paths
-    "generate" : moduleName : sourceLabel : sourcePin : outputPath : primaryPath : referencePaths ->
-      generateCommand moduleName sourceLabel sourcePin outputPath primaryPath referencePaths
+    "generate" : moduleName : sourceLabel : sourcePin : outputPath : primaryPath : references ->
+      generateCommand moduleName sourceLabel sourcePin outputPath primaryPath references
     _ -> usage
 
 validateCommand :: [FilePath] -> IO ()
@@ -31,8 +32,9 @@ validateCommand paths = do
       exitFailure
     Right validated -> putStrLn ("validated " <> show (length validated) <> " protocol file(s)")
 
-generateCommand :: String -> String -> String -> FilePath -> FilePath -> [FilePath] -> IO ()
-generateCommand moduleName sourceLabel sourcePin outputPath primaryPath referencePaths = do
+generateCommand :: String -> String -> String -> FilePath -> FilePath -> [String] -> IO ()
+generateCommand moduleName sourceLabel sourcePin outputPath primaryPath references = do
+  let (referenceModules, referencePaths) = unzip (map splitModuleReference references)
   protocols <- parseProtocols (primaryPath : referencePaths)
   target <- case protocols of
     [] -> fail "generate command requires a primary protocol"
@@ -42,6 +44,11 @@ generateCommand moduleName sourceLabel sourcePin outputPath primaryPath referenc
           { generationModuleName = Text.pack moduleName
           , generationSourcePath = Text.pack sourceLabel
           , generationSourcePin = Text.pack sourcePin
+          , generationReferenceModules =
+              Map.fromList
+                [ (protocolName protocol, referenceModule)
+                | (protocol, Just referenceModule) <- zip (drop 1 protocols) referenceModules
+                ]
           }
   generated <- case generateProtocolModule config protocols target of
     Left errorValue -> do
@@ -63,7 +70,7 @@ parseProtocols paths = do
 usage :: IO value
 usage = do
   hPutStrLn stderr "usage: seki-scanner validate PROTOCOL.xml..."
-  hPutStrLn stderr "       seki-scanner generate MODULE SOURCE PIN OUTPUT PRIMARY.xml [REFERENCE.xml...]"
+  hPutStrLn stderr "       seki-scanner generate MODULE SOURCE PIN OUTPUT PRIMARY.xml [[MODULE=]REFERENCE.xml...]"
   exitFailure
 
 formatError :: ScannerError -> String

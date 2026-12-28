@@ -6,12 +6,13 @@ module Seki.Scanner.Generate (
   GenerationError (..),
   generateProtocolModule,
   conventionalModuleName,
+  splitModuleReference,
 )
 where
 
 import Control.Monad (foldM, unless, void, zipWithM)
 import Data.Bifunctor (first)
-import Data.Char (isDigit, toLower, toUpper)
+import Data.Char (isAlphaNum, isDigit, isUpper, toLower, toUpper)
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -36,6 +37,9 @@ data GenerationConfig = GenerationConfig
   { generationModuleName :: Text
   , generationSourcePath :: Text
   , generationSourcePin :: Text
+  , generationReferenceModules :: Map Text Text
+  -- ^ Modules of referenced protocols, by protocol name. A protocol without an
+  -- entry is expected at its 'conventionalModuleName'.
   }
   deriving (Eq, Show)
 
@@ -48,8 +52,9 @@ data GenerationError
   | GenerationNameCollision Text
   deriving (Eq, Show)
 
-newtype ProtocolIndex = ProtocolIndex
+data ProtocolIndex = ProtocolIndex
   { indexedInterfaces :: Map Text (Protocol, Interface)
+  , indexedReferenceModules :: Map Text Text
   }
 
 data EnumTarget = EnumTarget
@@ -64,10 +69,11 @@ data ArgumentDirection
 
 generateProtocolModule :: GenerationConfig -> [Protocol] -> Protocol -> Either GenerationError Text
 generateProtocolModule config protocols target = do
+  mapM_ validateModuleName (generationModuleName config : Map.elems (generationReferenceModules config))
   validated <- first GenerationValidationFailed (validateProtocols protocols)
   unless (protocolName target `elem` map protocolName validated) $
     Left (GenerationTargetNotIncluded (protocolName target))
-  let index = makeProtocolIndex validated
+  let index = makeProtocolIndex config validated
   exports <- concat <$> mapM (interfaceExports index target) (protocolInterfaces target)
   ensureUniqueGeneratedNames exports
   foreignModules <- referencedModules index target
@@ -82,8 +88,30 @@ generateProtocolModule config protocols target = do
 conventionalModuleName :: Protocol -> Either GenerationError Text
 conventionalModuleName protocol = ("Seki.Protocol." <>) <$> pascalName (protocolName protocol)
 
-makeProtocolIndex :: [Protocol] -> ProtocolIndex
-makeProtocolIndex protocols =
+-- | Split a @MODULE=PATH@ reference. Anything whose part before the first @=@ is
+-- not a module name is a plain path, so @./Name=file.xml@ stays reachable.
+splitModuleReference :: String -> (Maybe Text, FilePath)
+splitModuleReference argument = case break (== '=') argument of
+  (moduleName, '=' : path) | isModuleName (Text.pack moduleName) -> (Just (Text.pack moduleName), path)
+  _ -> (Nothing, argument)
+
+validateModuleName :: Text -> Either GenerationError ()
+validateModuleName name = unless (isModuleName name) (Left (GenerationInvalidHaskellName name))
+
+isModuleName :: Text -> Bool
+isModuleName = all isComponent . Text.splitOn "."
+ where
+  isComponent component = case Text.uncons component of
+    Nothing -> False
+    Just (firstCharacter, rest) -> isUpper firstCharacter && Text.all isIdentifierCharacter rest
+  isIdentifierCharacter character = isAlphaNum character || character == '_' || character == '\''
+
+referencedModuleName :: ProtocolIndex -> Protocol -> Either GenerationError Text
+referencedModuleName index protocol =
+  maybe (conventionalModuleName protocol) Right (Map.lookup (protocolName protocol) (indexedReferenceModules index))
+
+makeProtocolIndex :: GenerationConfig -> [Protocol] -> ProtocolIndex
+makeProtocolIndex config protocols =
   ProtocolIndex
     { indexedInterfaces =
         Map.fromList
@@ -91,6 +119,7 @@ makeProtocolIndex protocols =
           | protocol <- protocols
           , interface <- protocolInterfaces protocol
           ]
+    , indexedReferenceModules = generationReferenceModules config
     }
 
 renderHeader :: GenerationConfig -> Protocol -> [Text]
@@ -427,7 +456,7 @@ enumReferenceType index currentProtocol currentInterface reference = do
   if protocolName (targetProtocol target) == protocolName currentProtocol
     then Right name
     else do
-      moduleName <- conventionalModuleName (targetProtocol target)
+      moduleName <- referencedModuleName index (targetProtocol target)
       pure (moduleName <> "." <> name)
 
 interfaceReferenceType :: ProtocolIndex -> Protocol -> Text -> Either GenerationError Text
@@ -437,7 +466,7 @@ interfaceReferenceType index currentProtocol reference = do
   if protocolName targetProtocolValue == protocolName currentProtocol
     then Right name
     else do
-      moduleName <- conventionalModuleName targetProtocolValue
+      moduleName <- referencedModuleName index targetProtocolValue
       pure (moduleName <> "." <> name)
 
 resolveInterfaceReference :: ProtocolIndex -> Text -> Either GenerationError (Protocol, Interface)
@@ -491,14 +520,14 @@ referencedModules index currentProtocol = do
     if protocolName (targetProtocol target) == protocolName currentProtocol
       then Right modules
       else do
-        moduleName <- conventionalModuleName (targetProtocol target)
+        moduleName <- referencedModuleName index (targetProtocol target)
         Right (Set.insert moduleName modules)
   addInterfaceReference modules reference = do
     (targetProtocolValue, _) <- resolveInterfaceReference index reference
     if protocolName targetProtocolValue == protocolName currentProtocol
       then Right modules
       else do
-        moduleName <- conventionalModuleName targetProtocolValue
+        moduleName <- referencedModuleName index targetProtocolValue
         Right (Set.insert moduleName modules)
 
 eventConstructorName :: Interface -> Message -> Either GenerationError Text

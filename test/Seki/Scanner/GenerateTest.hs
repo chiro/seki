@@ -3,6 +3,7 @@
 module Seki.Scanner.GenerateTest (tests) where
 
 import Data.ByteString qualified as ByteString
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.IO.Utf8 qualified as Utf8
@@ -12,7 +13,12 @@ import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.RiverXkbBindingsV1 qualified as RiverXkb
 import Seki.Protocol.RiverXkbConfigV1 qualified as XkbConfig
 import Seki.Protocol.Wayland qualified as Wayland
-import Seki.Scanner.Generate (GenerationConfig (..), generateProtocolModule)
+import Seki.Scanner.Generate (
+  GenerationConfig (..),
+  GenerationError (..),
+  generateProtocolModule,
+  splitModuleReference,
+ )
 import Seki.Scanner.IR (Protocol)
 import Seki.Scanner.Parse (parseProtocolBytes, parseProtocolFile)
 import Seki.Wire.Arguments (
@@ -53,6 +59,9 @@ tests =
     , testCase "types layer-shell children by the river objects they extend" testLayerShellObjectReferences
     , testCase "resolves wlr-layer-shell's xdg_popup only with xdg-shell" testWlrLayerShellReferences
     , testCase "keeps line breaks in documentation inside comments" testDocumentationLineBreaks
+    , testCase "references foreign protocols by their configured modules" testReferenceModules
+    , testCase "rejects invalid module names" testInvalidModuleNames
+    , testCase "splits a module mapping from a reference path" testSplitModuleReference
     ]
 
 testGeneratedBindingFreshness :: Assertion
@@ -248,6 +257,54 @@ testDocumentationLineBreaks = do
     ]
     documentation
 
+testReferenceModules :: Assertion
+testReferenceModules = do
+  base <- expectProtocol "<protocol name=\"base\"><interface name=\"thing\" version=\"1\"><enum name=\"mode\"/></interface></protocol>"
+  other <- expectProtocol "<protocol name=\"other\"><interface name=\"gadget\" version=\"1\"><enum name=\"mode\"/></interface></protocol>"
+  user <-
+    expectProtocol
+      "<protocol name=\"user\"><interface name=\"maker\" version=\"1\">\
+      \<request name=\"use\"><arg name=\"a\" type=\"uint\" enum=\"thing.mode\"/><arg name=\"b\" type=\"uint\" enum=\"gadget.mode\"/></request>\
+      \<event name=\"made\"><arg name=\"thing\" type=\"new_id\" interface=\"thing\"/></event>\
+      \</interface></protocol>"
+  let config = (fixtureConfig "Fixture.User"){generationReferenceModules = Map.singleton "base" "Fixture.Base"}
+  generated <- expectGenerated config [user, base, other] user
+  mapM_
+    (\expected -> assertBool (Text.unpack expected) (expected `Text.isInfixOf` generated))
+    [ "import Fixture.Base qualified\n"
+    , "import Seki.Protocol.Other qualified\n"
+    , "encodeMakerUse :: Fixture.Base.ThingModeEnum -> Seki.Protocol.Other.GadgetModeEnum -> "
+    , "Fixture.Base.thingModeEnumValue aValue"
+    , "(Binding.NewObject Fixture.Base.Thing)"
+    ]
+  assertBool "no conventional module for a mapped protocol" (not ("Seki.Protocol.Base" `Text.isInfixOf` generated))
+
+testInvalidModuleNames :: Assertion
+testInvalidModuleNames = do
+  protocol <- expectProtocol "<protocol name=\"base\"/>"
+  mapM_
+    ( \name -> do
+        assertEqual
+          ("generated module " <> show name)
+          (Left (GenerationInvalidHaskellName name))
+          (generateProtocolModule (fixtureConfig name) [protocol] protocol)
+        assertEqual
+          ("referenced module " <> show name)
+          (Left (GenerationInvalidHaskellName name))
+          (generateProtocolModule (fixtureConfig "Fixture"){generationReferenceModules = Map.singleton "base" name} [protocol] protocol)
+    )
+    ["", "lower", "Fixture.", ".Fixture", "Fixture..Base", "Fixture.base", "Fix ture", "Fixture\nimport Evil", "Fixture-Base"]
+
+testSplitModuleReference :: Assertion
+testSplitModuleReference = do
+  check "protocol/base.xml" (Nothing, "protocol/base.xml")
+  check "Fixture.Base=protocol/base.xml" (Just "Fixture.Base", "protocol/base.xml")
+  check "Fixture.Base=a=b.xml" (Just "Fixture.Base", "a=b.xml")
+  check "./Fixture=base.xml" (Nothing, "./Fixture=base.xml")
+  check "lower=base.xml" (Nothing, "lower=base.xml")
+ where
+  check argument expected = assertEqual argument expected (splitModuleReference argument)
+
 generateWlrLayerShell :: IO Text
 generateWlrLayerShell = do
   wayland <- expectProtocolFile waylandProtocolPath
@@ -298,6 +355,7 @@ fixtureConfig moduleName =
     { generationModuleName = moduleName
     , generationSourcePath = "fixture.xml"
     , generationSourcePin = "fixture 1"
+    , generationReferenceModules = Map.empty
     }
 
 waylandConfig :: GenerationConfig
@@ -306,6 +364,7 @@ waylandConfig =
     { generationModuleName = "Seki.Protocol.Wayland"
     , generationSourcePath = Text.pack waylandProtocolPath
     , generationSourcePin = "Wayland 1.25.0, commit 3e673a438b0a9749e3bdf5cac4befac86333024c"
+    , generationReferenceModules = Map.empty
     }
 
 riverXkbConfig :: GenerationConfig
@@ -314,6 +373,7 @@ riverXkbConfig =
     { generationModuleName = "Seki.Protocol.RiverXkbBindingsV1"
     , generationSourcePath = "protocol/river/river-xkb-bindings-v1.xml"
     , generationSourcePin = riverSourcePin
+    , generationReferenceModules = Map.empty
     }
 
 riverWindowConfig :: GenerationConfig
@@ -322,6 +382,7 @@ riverWindowConfig =
     { generationModuleName = "Seki.Protocol.RiverWindowManagementV1"
     , generationSourcePath = Text.pack riverWindowProtocolPath
     , generationSourcePin = riverSourcePin
+    , generationReferenceModules = Map.empty
     }
 
 riverLayerShellConfig :: GenerationConfig
@@ -330,6 +391,7 @@ riverLayerShellConfig =
     { generationModuleName = "Seki.Protocol.RiverLayerShellV1"
     , generationSourcePath = Text.pack riverLayerShellProtocolPath
     , generationSourcePin = riverSourcePin
+    , generationReferenceModules = Map.empty
     }
 
 wlrLayerShellConfig :: GenerationConfig
@@ -338,6 +400,7 @@ wlrLayerShellConfig =
     { generationModuleName = "Seki.Fixture.Protocol.WlrLayerShellUnstableV1"
     , generationSourcePath = Text.pack wlrLayerShellProtocolPath
     , generationSourcePin = riverSourcePin
+    , generationReferenceModules = Map.empty
     }
 
 riverSourcePin :: Text
@@ -393,6 +456,7 @@ testVirtualPointerBindingFreshness = do
         { generationModuleName = "Seki.Fixture.Protocol.WlrVirtualPointerUnstableV1"
         , generationSourcePath = Text.pack path
         , generationSourcePin = "wayland-protocols-wlr 0.3.12"
+        , generationReferenceModules = Map.empty
         }
       [target, wayland]
       target
@@ -417,6 +481,7 @@ testProbeBindingsFreshness = do
             { generationModuleName = "Seki.Fixture.Protocol." <> Text.pack moduleSuffix
             , generationSourcePath = Text.pack path
             , generationSourcePin = "wayland-protocols 1.49, commit ee78491a237eaff9389a0ccf8680521d074407d3"
+            , generationReferenceModules = Map.empty
             }
     target <- expectProtocolFile path
     let references = if stem == "ext-image-copy-capture-v1" then [wayland, foreignList, source] else [wayland, foreignList]
@@ -444,6 +509,7 @@ testInputBindingsFreshness = do
             ("Seki.Protocol." <> Text.pack suffix)
             (Text.pack path)
             "river v0.5.0, commit cc4a291b2b9375fe3d5fe5a64b6f510b463f888b"
+            Map.empty
         )
         (if stem == "river-input-management-v1" then [target, wayland] else [target, wayland, input])
         target
