@@ -49,7 +49,7 @@ tests =
           , testProperty "draining equals stepping one event at a time" propDrainSteps
           , testProperty "the raise order holds each float once, with a focused float on top" propRaiseOrder
           , testProperty "the fullscreen set holds only managed windows that focus their own workspace" propFullscreen
-          , testProperty "a pointer op's window is managed, not fullscreen, and floating or not yet moved" propPointerOp
+          , testProperty "a pointer op's window is on a shown workspace, not fullscreen, and floating or not yet moved" propPointerOp
           ]
     ]
 
@@ -232,6 +232,20 @@ pointerOpTests =
         ends (RunAction (sink w1))
         ends (FullscreenRequested w1)
         opWindow <$> corePointerOp (fst (stepCore idHook (SeatRemoved (SeatId 8)) st)) @?= Just w1
+    , testCase "hiding the window's workspace ends the op, and later motion changes no float" $ do
+        let started = twoTiles ++ [StartOp (request Move FromBinding w1 tileBox)]
+            moved = started ++ [OpInput seat op0 (OpMoved 1 1)]
+            switched setup = fst (drainCore idHook (setup ++ [RunAction (windows (greedyView 'b'))]) initial)
+        mapM_
+          ( \setup -> do
+              let st = switched setup
+              corePointerOp st @?= Nothing
+              floatsOf (fst (stepCore idHook (OpInput seat op0 (OpMoved 50 50)) st)) @?= floatsOf st
+          )
+          [started, moved]
+    , testCase "an op goes on while its window's workspace is shown on another output" $ do
+        let (st, _) = drainCore idHook (onTwoOutputs ++ [StartOp (request Move FromBinding w1 tileBox), RunAction (windows (view 'b'))]) initial
+        opWindow <$> corePointerOp st @?= Just w1
     ]
  where
   twoTiles = [OutputCreated o1, created w1, created w2]
@@ -387,11 +401,11 @@ propPointerOp h =
       [ counterexample ("after " ++ show n ++ " events") $
           conjoin
             [ counterexample "syncing again changes nothing" (syncPointerOp st === st)
-            , counterexample "the op's window is managed, not fullscreen, and floating or not yet moved" (all valid (corePointerOp st))
+            , counterexample "the op's window is on a shown workspace, not fullscreen, and floating or not yet moved" (all valid (corePointerOp st))
             ]
       | (n, st) <- zip [0 :: Int ..] prefixes
       , let valid op = case coreWorkspaces st of
-              AttachedState ss _ -> StackSet.member (opWindow op) ss && opWindow op `Set.notMember` coreFullscreen st && (Map.member (opWindow op) (floating ss) || not (opMoved op))
+              AttachedState ss _ -> opWindow op `elem` concatMap (integrate' . stack . workspace) (current ss : visible ss) && opWindow op `Set.notMember` coreFullscreen st && (Map.member (opWindow op) (floating ss) || not (opMoved op))
               HeadlessState _ -> False
       ]
  where
