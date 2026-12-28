@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Seki.Integration.Daily (dailyScenarios)
-import Seki.Integration.Harness (mainWith)
+import Seki.Integration.Harness (installSigTermHandler, mainWith)
 import Seki.Integration.Input (inputScenarios, inputWorkerMain)
 import Seki.Integration.M1 (m1Scenarios)
 import Seki.Integration.M2 (m2Scenarios)
@@ -14,6 +14,7 @@ import System.Environment (getArgs)
 
 main :: IO ()
 main = do
+  installSigTermHandler
   args <- getArgs
   case args of
     ["--input-worker", path] -> inputWorkerMain path

@@ -32,7 +32,23 @@ finalize_log() {
   tail -c 1048576 -- "$raw_log" >"$bounded_log" 2>/dev/null || true
   rm -f -- "$raw_log"
 }
-trap finalize_log EXIT
+
+fixture_build=""
+cleanup() {
+  local exit_status=$?
+  set +e
+  if [[ -n $fixture_build ]]; then
+    rm -rf -- "$fixture_build"
+    python3 integration/input/guard.py 2>&1 | tee -a "$raw_log"
+    local guard_status=${PIPESTATUS[0]}
+    if ((exit_status == 0 && guard_status != 0)); then
+      exit_status=$guard_status
+    fi
+  fi
+  finalize_log
+  exit "$exit_status"
+}
+trap cleanup EXIT
 
 cd -- "$repository_root"
 
@@ -40,7 +56,6 @@ python3 -B examples/waybar/test_seki.py
 python3 -B integration/input/test_subscriber.py
 python3 integration/input/guard.py
 fixture_build=$(mktemp -d "${TMPDIR:-/tmp}/seki-input-build.XXXXXXXX")
-trap 'finalize_log; python3 integration/input/guard.py; rm -rf -- "$fixture_build"' EXIT
 bash integration/input/build.sh "$fixture_build"
 export SEKI_INPUT_BACKEND="$fixture_build/backend.so"
 

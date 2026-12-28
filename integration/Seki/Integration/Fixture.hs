@@ -116,11 +116,8 @@ withNestedRiverUsing xwayland extra outputCount action = do
   executable <- getExecutablePath
   host <- getEnvironment
   withSystemTempDirectory "seki-fixture" $ \directory -> do
-    let runtime = directory </> "runtime"
-        config = directory </> "config"
-        initSocket = directory </> "init.sock"
-    createPrivateDirectory runtime
-    createPrivateDirectory config
+    (runtime, config) <- prepareFixtureDirectories directory
+    let initSocket = directory </> "init.sock"
     let riverEnv = extra <> filter (\(key, _) -> key `notElem` map fst extra) (fixtureEnvironment host runtime config <> [("WLR_BACKENDS", "headless"), ("WLR_HEADLESS_OUTPUTS", show outputCount)])
     withUnixListener initSocket $ \listener ->
       bracket (startManagedProcess "river" riverEnv (proc "river" (riverArguments xwayland executable initSocket))) stopManagedProcess $ \river -> do

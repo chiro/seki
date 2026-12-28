@@ -4,9 +4,16 @@
 
 module Seki.Integration.Harness (
   mainWith,
+  installSigTermHandler,
+  installSigTermHandlerFor,
+  ScenarioTier (..),
+  ScenarioResult (..),
+  runParallel,
+  runScenario,
   DisplayNames (..),
   requireExecutables,
   createPrivateDirectory,
+  prepareFixtureDirectories,
   loggingStub,
   writeExecutable,
   fixtureEnvironment,
@@ -60,7 +67,7 @@ module Seki.Integration.Harness (
   module Seki.Integration.Snapshot,
 ) where
 
-import Control.Concurrent (forkFinally, forkIO, killThread, threadDelay)
+import Control.Concurrent (ThreadId, forkFinally, forkIO, killThread, myThreadId, threadDelay, throwTo)
 import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (
   MVar,
@@ -73,13 +80,16 @@ import Control.Concurrent.MVar (
   withMVar,
  )
 import Control.Exception (
+  AsyncException (UserInterrupt),
   Exception,
   IOException,
+  SomeAsyncException,
   SomeException,
   bracket,
   catch,
   displayException,
   finally,
+  fromException,
   onException,
   throwIO,
   try,
@@ -179,7 +189,7 @@ import System.Environment (
   lookupEnv,
  )
 import System.Exit (ExitCode (..), exitFailure)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (splitSearchPath, takeDirectory, (</>))
 import System.IO (
   BufferMode (LineBuffering, NoBuffering),
   Handle,
@@ -198,7 +208,9 @@ import System.Posix.Files (setFileMode)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.IO.ByteString (fdWrite)
 import System.Posix.Signals (
+  Handler (Catch),
   Signal,
+  installHandler,
   sigKILL,
   sigTERM,
   signalProcessGroup,
@@ -392,6 +404,20 @@ scenarioTier name
   | name `elem` serialScenarios = SerialTier
   | otherwise = FunctionalTier
 
+installSigTermHandler :: IO ()
+installSigTermHandler = myThreadId >>= void . installSigTermHandlerFor
+
+installSigTermHandlerFor :: ThreadId -> IO Handler
+installSigTermHandlerFor thread = do
+  delivered <- newIORef False
+  installHandler
+    sigTERM
+    ( Catch $ do
+        alreadyDelivered <- atomicModifyIORef' delivered (True,)
+        unless alreadyDelivered (throwTo thread UserInterrupt)
+    )
+    Nothing
+
 mainWith :: [(String, IO ())] -> IO ()
 mainWith additionalScenarios = do
   getArgs >>= \case
@@ -490,6 +516,7 @@ runParallel workerLimit items action
             tid <- forkFinally worker (putMVar done)
             pure (tid, done)
           stopWorkers workers = do
+            _ <- modifyMVar queue (const (pure ([], ())))
             mapM_ (killThread . fst) workers
             mapM_ (void . readMVar . snd) workers
       bracket startWorkers stopWorkers $ \workers -> do
@@ -523,6 +550,11 @@ runScenario :: MVar () -> ScenarioTier -> Int -> String -> IO () -> IO ScenarioR
 runScenario outputLock tier index scenarioName action = do
   started <- getMonotonicTimeNSec
   result <- try @SomeException (when (tier == SerialTier) runSerialGuard >> action)
+  case result of
+    Left errorValue
+      | Just asyncException <- fromException @SomeAsyncException errorValue ->
+          throwIO asyncException
+    _ -> pure ()
   ended <- getMonotonicTimeNSec
   let durationNs = ended - started
   case result of
@@ -621,13 +653,10 @@ withRiverFixture scenarioName outputCount enableXwayland probeMode prerequisites
   executable <- getExecutablePath
   hostEnvironment <- getEnvironment
   withSystemTempDirectory "seki-integration" $ \fixtureDirectory -> do
-    let runtimeDirectory = fixtureDirectory </> "runtime"
-        configDirectory = fixtureDirectory </> "config"
-        initSocketPath = fixtureDirectory </> "river-init.sock"
+    (runtimeDirectory, configDirectory) <- prepareFixtureDirectories fixtureDirectory
+    let initSocketPath = fixtureDirectory </> "river-init.sock"
         probeSocketPath = fixtureDirectory </> "terminal-probe.sock"
         footConfigPath = configDirectory </> "foot.ini"
-    createPrivateDirectory runtimeDirectory
-    createPrivateDirectory configDirectory
     writeFootConfig footConfigPath
     let riverEnvironment =
           fixtureEnvironment hostEnvironment runtimeDirectory configDirectory
@@ -1156,21 +1185,38 @@ prepareFcitxEnvironment childEnvironment = do
       stateDirectory = configDirectory </> "ime-state"
   mapM_ createPrivateDirectory [fcitxDirectory, homeDirectory, dataDirectory, cacheDirectory, stateDirectory]
   writeFcitxProfile (fcitxDirectory </> "profile")
+  -- fcitx5 merges addon .conf Dependencies across every directory in
+  -- XDG_DATA_DIRS, so a newer host /usr/share/fcitx5 breaks a pinned Nix
+  -- fcitx5 when nix develop appends the host's XDG_DATA_DIRS.
+  nixDataDirs <-
+    findExecutable "fcitx5" >>= \case
+      Nothing -> pure []
+      Just executable -> do
+        resolved <- canonicalizePath executable
+        if "/nix/store/" `isPrefixOf` resolved
+          then do
+            let fcitxShare = takeDirectory (takeDirectory resolved) </> "share"
+                inherited = maybe [] splitSearchPath (lookup "XDG_DATA_DIRS" childEnvironment)
+                nixOnly = filter ("/nix/store/" `isPrefixOf`) inherited
+            pure [("XDG_DATA_DIRS", intercalate ":" (if null nixOnly then [fcitxShare] else nixOnly))]
+          else pure []
   pure $
     replaceEnvironment
-      [ ("HOME", homeDirectory)
-      , ("XDG_DATA_HOME", dataDirectory)
-      , ("XDG_CACHE_HOME", cacheDirectory)
-      , ("XDG_STATE_HOME", stateDirectory)
-      , ("LANG", "ja_JP.UTF-8")
-      , ("LC_ALL", "ja_JP.UTF-8")
-      , ("XDG_SESSION_TYPE", "wayland")
-      , ("XDG_CURRENT_DESKTOP", "river")
-      , ("GTK_IM_MODULE", "fcitx")
-      , ("QT_IM_MODULE", "fcitx")
-      , ("XMODIFIERS", "@im=fcitx")
-      , ("SDL_IM_MODULE", "fcitx")
-      ]
+      ( [ ("HOME", homeDirectory)
+        , ("XDG_DATA_HOME", dataDirectory)
+        , ("XDG_CACHE_HOME", cacheDirectory)
+        , ("XDG_STATE_HOME", stateDirectory)
+        , ("LANG", "ja_JP.UTF-8")
+        , ("LC_ALL", "ja_JP.UTF-8")
+        , ("XDG_SESSION_TYPE", "wayland")
+        , ("XDG_CURRENT_DESKTOP", "river")
+        , ("GTK_IM_MODULE", "fcitx")
+        , ("QT_IM_MODULE", "fcitx")
+        , ("XMODIFIERS", "@im=fcitx")
+        , ("SDL_IM_MODULE", "fcitx")
+        ]
+          <> nixDataDirs
+      )
       childEnvironment
 
 withPrivateDbus :: [(String, String)] -> ([(String, String)] -> IO value) -> IO value
@@ -1856,14 +1902,54 @@ requireExecutables names = do
   unless (null missing) $
     failIntegration ("missing enabled-suite prerequisites: " <> intercalate ", " missing)
 
+prepareFixtureDirectories :: FilePath -> IO (FilePath, FilePath)
+prepareFixtureDirectories fixtureDirectory = do
+  let runtimeDirectory = fixtureDirectory </> "runtime"
+      configDirectory = fixtureDirectory </> "config"
+      homeDirectory = fixtureDirectory </> "home"
+      stateDirectory = fixtureDirectory </> "state"
+      cacheDirectory = fixtureDirectory </> "cache"
+      dataDirectory = fixtureDirectory </> "data"
+  mapM_
+    createPrivateDirectory
+    [ runtimeDirectory
+    , configDirectory
+    , homeDirectory
+    , stateDirectory
+    , cacheDirectory
+    , dataDirectory
+    ]
+  pure (runtimeDirectory, configDirectory)
+
 fixtureEnvironment ::
   [(String, String)] ->
   FilePath ->
   FilePath ->
   [(String, String)]
 fixtureEnvironment hostEnvironment runtimeDirectory configDirectory =
-  filter (not . isIsolatedVariable . fst) hostEnvironment
-    <> [("XDG_RUNTIME_DIR", runtimeDirectory), ("XDG_CONFIG_HOME", configDirectory)]
+  defaultVariable
+    "WLR_LIBINPUT_NO_DEVICES"
+    "1"
+    ( defaultVariable
+        "WLR_RENDERER"
+        "pixman"
+        (filter (not . isIsolatedVariable . fst) hostEnvironment)
+    )
+    <> [ ("HOME", baseDirectory </> "home")
+       , ("XDG_RUNTIME_DIR", runtimeDirectory)
+       , ("XDG_CONFIG_HOME", configDirectory)
+       , ("XDG_STATE_HOME", baseDirectory </> "state")
+       , ("XDG_CACHE_HOME", baseDirectory </> "cache")
+       , ("XDG_DATA_HOME", baseDirectory </> "data")
+       ]
+ where
+  baseDirectory = takeDirectory configDirectory
+
+defaultVariable :: String -> String -> [(String, String)] -> [(String, String)]
+defaultVariable name fallback environment =
+  case lookup name environment of
+    Just value | not (null value) -> environment
+    _ -> filter ((/= name) . fst) environment <> [(name, fallback)]
 
 replaceEnvironment :: [(String, String)] -> [(String, String)] -> [(String, String)]
 replaceEnvironment replacements environment =
@@ -1884,6 +1970,8 @@ isIsolatedVariable name =
       `elem` [ "WAYLAND_SOCKET"
              , "WAYLAND_DISPLAY"
              , "DISPLAY"
+             , "XAUTHORITY"
+             , "HOME"
              , "DBUS_SESSION_BUS_ADDRESS"
              , "GTK_IM_MODULE"
              , "QT_IM_MODULE"
@@ -1891,6 +1979,9 @@ isIsolatedVariable name =
              , "SDL_IM_MODULE"
              , "XDG_RUNTIME_DIR"
              , "XDG_CONFIG_HOME"
+             , "XDG_STATE_HOME"
+             , "XDG_CACHE_HOME"
+             , "XDG_DATA_HOME"
              , "LD_PRELOAD"
              , "WLR_BACKENDS"
              , "WLR_HEADLESS_OUTPUTS"
