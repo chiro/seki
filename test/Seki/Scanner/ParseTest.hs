@@ -5,9 +5,10 @@ module Seki.Scanner.ParseTest (tests) where
 
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as ByteString
-import Data.Either (isRight)
+import Data.Either (isLeft, isRight)
 import Data.List (find)
 import Data.Text (Text)
+import Data.Text qualified as Text
 import Seki.Scanner.IR (
   Argument (..),
   ArgumentType (..),
@@ -43,6 +44,11 @@ tests =
     , testCase "rejects versions beyond the interface" testVersionRange
     , testCase "rejects invalid and out-of-range enum values" testEnumValues
     , testCase "reports unresolved cross-document references" testUnknownReferences
+    , testCase "accepts only plain in-range integers" testIntegerSyntax
+    , testCase "rejects malformed and overflowing character references" testCharacterReferences
+    , testCase "finds document type declarations only in the prolog" testDoctypePlacement
+    , testCase "rejects enum entries older than their enum" testEntryVersion
+    , testCase "rejects bitfield enums on int arguments" testBitfieldArgumentType
     ]
 
 testSchemaForms :: Assertion
@@ -162,6 +168,76 @@ testUnknownReferences = do
   case validateProtocols [enumProtocol] of
     Left errors -> assertBool "unknown enum is reported" (hasProblem (UnknownEnumReference "missing.mode") errors)
     Right _ -> assertFailure "expected enum reference validation failure"
+
+testIntegerSyntax :: Assertion
+testIntegerSyntax = do
+  mapM_
+    ( \value -> do
+        expectProblem
+          (InvalidAttribute "version" (Text.pack value))
+          (ByteString.pack ("<protocol name=\"p\"><interface name=\"i\" version=\"" <> value <> "\"/></protocol>"))
+        expectProblem
+          (InvalidAttribute "since" (Text.pack value))
+          (ByteString.pack ("<protocol name=\"p\"><interface name=\"i\" version=\"1\"><request name=\"r\" since=\"" <> value <> "\"/></interface></protocol>"))
+    )
+    (malformed <> ["0", "-1", "4294967297", "-4294967295"])
+  mapM_ (\value -> expectProblem (InvalidAttribute "value" (Text.pack value)) (protocolWithEntry value)) (malformed <> ["-", "--1", "- 1"])
+ where
+  malformed = ["", "(1)", " 1 ", "1 ", "0o1", "0b1", "1e0", "+1"]
+
+testCharacterReferences :: Assertion
+testCharacterReferences =
+  mapM_
+    ( \entity ->
+        expectProblem
+          (InvalidXmlEntity (Text.pack entity))
+          (ByteString.pack ("<protocol name=\"p\"><copyright>&" <> entity <> ";</copyright></protocol>"))
+    )
+    ["#(65)", "# 65", "#0o101", "#18446744073709551681", "#x10000000000000041"]
+
+testDoctypePlacement :: Assertion
+testDoctypePlacement = do
+  mapM_
+    (expectProblem XmlDoctypeNotAllowed . (<> "<protocol name=\"p\"/>"))
+    ["\n<!DOCTYPE protocol>", "<?xml version=\"1.0\"?>\n<!-- note -->\n<!DOCTYPE protocol>"]
+  mapM_
+    expectParsed
+    [ "<!-- <!DOCTYPE x> --><protocol name=\"p\"/>"
+    , "<protocol name=\"p\"><!-- <!DOCTYPE x> --></protocol>"
+    , "<protocol name=\"p\"><copyright><![CDATA[<!DOCTYPE x>]]></copyright></protocol>"
+    ]
+  mapM_
+    (\bytes -> assertBool (show bytes) (isLeft (parseProtocolBytes bytes)))
+    [ "<protocol name=\"p\"><!DOCTYPE x></protocol>"
+    , "<protocol name=\"p\"><!DOCTYPE></!DOCTYPE></protocol>"
+    , "<protocol name=\"p\"/><!DOCTYPE x>"
+    , "<!-- unclosed <!DOCTYPE x><protocol name=\"p\"/>"
+    ]
+
+testEntryVersion :: Assertion
+testEntryVersion =
+  expectProblem
+    (EntryVersionBeforeEnum 1 2)
+    "<protocol name=\"p\"><interface name=\"i\" version=\"2\"><enum name=\"e\" since=\"2\"><entry name=\"x\" value=\"1\" since=\"1\"/></enum></interface></protocol>"
+
+testBitfieldArgumentType :: Assertion
+testBitfieldArgumentType = do
+  check "int" "flags" [BitfieldEnumRequiresUint "flags"]
+  check "int" "other.flags" [BitfieldEnumRequiresUint "other.flags"]
+  check "uint" "flags" []
+  check "uint" "other.flags" []
+  check "int" "mode" []
+ where
+  check argumentTypeName reference expected = do
+    protocol <-
+      expectParsed . ByteString.pack $
+        "<protocol name=\"p\"><interface name=\"i\" version=\"1\"><request name=\"r\"><arg name=\"a\" type=\""
+          <> argumentTypeName
+          <> "\" enum=\""
+          <> reference
+          <> "\"/></request><enum name=\"flags\" bitfield=\"true\"/><enum name=\"mode\"/></interface>\
+             \<interface name=\"other\" version=\"1\"><enum name=\"flags\" bitfield=\"true\"/></interface></protocol>"
+    assertEqual (argumentTypeName <> " " <> reference) expected (either (map scannerProblem) (const []) (validateProtocols [protocol]))
 
 schemaFixture :: ByteString
 schemaFixture =
