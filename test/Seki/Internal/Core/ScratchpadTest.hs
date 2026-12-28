@@ -44,6 +44,10 @@ props :: WindowProps
 props = noWindowProps{propAppId = Just "pad"}
 shown :: CoreState String Full
 shown = fst (run [WindowCreated pad props] attached)
+unplug :: [CoreEvent String Full]
+unplug = [OutputRemoved (W.OutputId 2), OutputRemoved (W.OutputId 1)]
+unplugged :: CoreState String Full
+unplugged = fst (run unplug shown)
 slot :: CoreState i l -> Maybe ScratchpadState
 slot = M.lookup "term" . coreScratchpads
 act :: Action String Full () -> CoreEvent String Full
@@ -97,6 +101,23 @@ tests =
         W.member pad (ssOf st) @?= False
         W.peek (ssOf st) @?= Just ordinary
         M.member pad (W.floating (ssOf st)) @?= False
+    , testCase "hiding an unfocused pad leaves the focused window's focus and fullscreen alone" $ do
+        let (st, _) = run [WindowCreated extra noWindowProps, FullscreenRequested extra, act (toggleScratchpad "term")] shown
+        slot st @?= Just (HiddenPad pad (W.FloatAt box))
+        W.peek (ssOf st) @?= Just extra
+        coreFullscreen st @?= S.singleton extra
+    , testCase "with no output, a toggle hides a pad on the remembered workspace" $ do
+        let (st, _) = run [act (toggleScratchpad "term")] unplugged
+        slot st @?= Just (HiddenPad pad (W.FloatAt box))
+        let (replugged, _) = run [OutputCreated (W.OutputId 1)] st
+        W.member pad (ssOf replugged) @?= False
+        W.peek (ssOf replugged) @?= Just ordinary
+    , testCase "with no output, showing a pad remembers the focus it takes" $
+        slot (fst (run [act (toggleScratchpad "term"), act (toggleScratchpad "term")] unplugged)) @?= Just (ShownPad pad (Just ordinary))
+    , testCase "with no output, a toggle brings a pad from another workspace" $ do
+        let away = [act (windows (W.view "2")), OutputRemoved (W.OutputId 1), OutputRemoved (W.OutputId 2)]
+            (st, _) = run (away ++ [act (toggleScratchpad "term"), OutputCreated (W.OutputId 1)]) shown
+        W.findTag pad (ssOf st) @?= Just "2"
     , testProperty "any finite existing-pad toggles never spawn or lose ordinary window" $ \(NonNegative n) ->
         let (st, effects) = run (replicate (n `mod` 1000) (act (toggleScratchpad "term"))) shown
          in W.member ordinary (ssOf st) .&&. null [() | LaunchScratchpad{} <- effects] .&&. (slot st /= Nothing)
