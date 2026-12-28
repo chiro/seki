@@ -21,7 +21,7 @@ masters. @def@ uses @Tall 1 (3 / 100) (1 / 2)@.
 -}
 data Tall = Tall
   { tallNMaster :: !Int
-  -- ^ The number of master windows.
+  -- ^ The number of master windows. A negative number counts as none.
   , tallRatioIncrement :: !Rational
   -- ^ How much 'Shrink' and 'Expand' change the ratio.
   , tallRatio :: !Rational
@@ -44,9 +44,11 @@ instance LayoutClass Tall where
   pureMessage (Tall nmaster delta frac) m =
     (resize <$> fromMessage m) <|> (incMaster <$> fromMessage m)
    where
-    resize Shrink = Tall nmaster delta (max 0 (frac - delta))
-    resize Expand = Tall nmaster delta (min 1 (frac + delta))
-    incMaster (IncMasterN d) = Tall (max 0 (nmaster + d)) delta frac
+    resize Shrink = Tall nmaster delta (ratio (frac - delta))
+    resize Expand = Tall nmaster delta (ratio (frac + delta))
+    ratio = max 0 . min 1
+    incMaster (IncMasterN d) = Tall (if d > maxBound - masters then maxBound else max 0 (masters + d)) delta frac
+    masters = max 0 nmaster
 
   description _ = "Tall"
 
@@ -56,7 +58,7 @@ holds every window.
 -}
 tile :: Rational -> Rect -> Int -> Int -> [Rect]
 tile frac r nmaster n
-  | n <= nmaster || nmaster == 0 = splitVertically n r
+  | n <= nmaster || nmaster <= 0 = splitVertically n r
   | otherwise = splitVertically nmaster r1 ++ splitVertically (n - nmaster) r2
  where
   (r1, r2) = splitHorizontallyBy frac r
