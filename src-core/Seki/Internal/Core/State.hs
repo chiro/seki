@@ -328,16 +328,17 @@ syncScratchpads before st
     | otherwise = slot
   sync _ slot = slot
 
-{- | Keep the op only while its window is managed on an attached StackSet, not
-fullscreen, and floating or not yet moved. So a close, a sink after a move, or
-a fullscreen entry ends it. Syncing twice changes nothing more.
+{- | Keep the op only while its window is on a shown workspace, not fullscreen,
+and floating or not yet moved. So a close, a switch that hides its workspace,
+a sink after a move, or a fullscreen entry ends it. Syncing twice changes
+nothing more.
 -}
 syncPointerOp :: CoreState i l -> CoreState i l
 syncPointerOp st = st{corePointerOp = mfilter allowed (corePointerOp st)}
  where
   allowed op = case coreWorkspaces st of
     AttachedState ss _ ->
-      member (opWindow op) ss
+      any ((opWindow op `elem`) . StackSet.integrate' . stack . workspace) (screens ss)
         && opWindow op `Set.notMember` coreFullscreen st
         && (Map.member (opWindow op) (floating ss) || not (opMoved op))
     HeadlessState _ -> False
