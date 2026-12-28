@@ -38,8 +38,9 @@ data GenerationConfig = GenerationConfig
   , generationSourcePath :: Text
   , generationSourcePin :: Text
   , generationReferenceModules :: Map Text Text
-  -- ^ Modules of referenced protocols, by protocol name. A protocol without an
-  -- entry is expected at its 'conventionalModuleName'.
+  {- ^ Modules of referenced protocols, by protocol name. A protocol without an
+  entry is expected at its 'conventionalModuleName'.
+  -}
   }
   deriving (Eq, Show)
 
@@ -50,6 +51,7 @@ data GenerationError
   | GenerationUnknownInterfaceReference Text
   | GenerationInvalidHaskellName Text
   | GenerationNameCollision Text
+  | GenerationDynamicEventNewId Text
   deriving (Eq, Show)
 
 data ProtocolIndex = ProtocolIndex
@@ -75,7 +77,9 @@ generateProtocolModule config protocols target = do
     Left (GenerationTargetNotIncluded (protocolName target))
   let index = makeProtocolIndex config validated
   exports <- concat <$> mapM (interfaceExports index target) (protocolInterfaces target)
-  ensureUniqueGeneratedNames exports
+  ensureUniqueDeclarations target
+  ensureUniqueArguments target
+  rejectDynamicEventNewIds target
   foreignModules <- referencedModules index target
   declarations <- concat <$> mapM (renderInterface index target) (protocolInterfaces target)
   pure . Text.unlines $
@@ -88,8 +92,9 @@ generateProtocolModule config protocols target = do
 conventionalModuleName :: Protocol -> Either GenerationError Text
 conventionalModuleName protocol = ("Seki.Protocol." <>) <$> pascalName (protocolName protocol)
 
--- | Split a @MODULE=PATH@ reference. Anything whose part before the first @=@ is
--- not a module name is a plain path, so @./Name=file.xml@ stays reachable.
+{- | Split a @MODULE=PATH@ reference. Anything whose part before the first @=@ is
+not a module name is a plain path, so @./Name=file.xml@ stays reachable.
+-}
 splitModuleReference :: String -> (Maybe Text, FilePath)
 splitModuleReference argument = case break (== '=') argument of
   (moduleName, '=' : path) | isModuleName (Text.pack moduleName) -> (Just (Text.pack moduleName), path)
@@ -325,7 +330,7 @@ renderEventNewIdExtractor :: Text -> [Argument] -> Either GenerationError Text
 renderEventNewIdExtractor constructor arguments = do
   names <- mapM argumentValueName arguments
   let bindings = zipWith newIdBinding arguments names
-      newIds = [newIdExpression argument name | (argument, name) <- zip arguments names, argumentType argument == ArgumentNewId]
+      newIds = ["Binding.newObjectId " <> name | (argument, name) <- zip arguments names, argumentType argument == ArgumentNewId]
   pure $ case newIds of
     [] -> "const []"
     _ ->
@@ -338,9 +343,6 @@ renderEventNewIdExtractor constructor arguments = do
   newIdBinding argument name
     | argumentType argument == ArgumentNewId = name
     | otherwise = "_"
-  newIdExpression argument name
-    | isNothing (argumentInterface argument) = "Binding.dynamicNewIdObject " <> name
-    | otherwise = "Binding.newObjectId " <> name
 
 renderEnum :: Interface -> EnumDefinition -> Either GenerationError [Text]
 renderEnum interface enumDefinition = do
@@ -443,9 +445,7 @@ renderArgumentDecoder index currentProtocol currentInterface argument = case arg
     ArgumentObject
       | argumentNullable argument -> "Arguments.getNullableObject"
       | otherwise -> "Arguments.getObject"
-    ArgumentNewId
-      | isNothing (argumentInterface argument) -> "Binding.getDynamicNewId"
-      | otherwise -> "Binding.getNewObject"
+    ArgumentNewId -> "Binding.getNewObject"
     ArgumentArray -> "Arguments.getArray"
     ArgumentFd -> "Arguments.getFd"
 
@@ -636,8 +636,61 @@ enumValueAccessorName enumType = case reverse (Text.splitOn "." enumType) of
     let moduleName = Text.intercalate "." (reverse reversedModuleParts)
     pure $ if Text.null moduleName then localAccessor else moduleName <> "." <> localAccessor
 
-ensureUniqueGeneratedNames :: [Text] -> Either GenerationError ()
-ensureUniqueGeneratedNames names = case firstDuplicate names of
+{- | Reject protocol names that normalize to the same Haskell declaration. Types,
+data constructors, and values live in separate namespaces.
+-}
+ensureUniqueDeclarations :: Protocol -> Either GenerationError ()
+ensureUniqueDeclarations protocol = do
+  mapM typeNames interfaces >>= ensureUniqueNames . concat
+  mapM constructorNames interfaces >>= ensureUniqueNames . concat
+  mapM valueNames interfaces >>= ensureUniqueNames . concat
+ where
+  interfaces = protocolInterfaces protocol
+
+  typeNames interface = do
+    interfaceType <- pascalName (interfaceName interface)
+    enumTypes <- mapM (enumTypeName interface) (interfaceEnums interface)
+    pure (interfaceType : [interfaceType <> "Event" | hasEvents interface] <> enumTypes)
+
+  constructorNames interface = do
+    events <- mapM (eventConstructorName interface) (interfaceEvents interface)
+    enumTypes <- mapM (enumTypeName interface) (interfaceEnums interface)
+    entries <- mapM (\enum -> mapM (enumPatternName interface enum) (enumEntries enum)) (interfaceEnums interface)
+    pure (events <> enumTypes <> concat entries)
+
+  valueNames interface = do
+    interfaceType <- pascalName (interfaceName interface)
+    descriptor <- lowerName (interfaceName interface) <&> (<> "Interface")
+    requests <- mapM (requestFunctionName interface) (interfaceRequests interface)
+    accessors <- mapM (\enum -> enumTypeName interface enum >>= enumValueAccessorName) (interfaceEnums interface)
+    pure (descriptor : requests <> ["decode" <> interfaceType <> "Event" | hasEvents interface] <> accessors)
+
+  hasEvents = not . null . interfaceEvents
+
+-- | Reject arguments of one message that normalize to the same parameter name.
+ensureUniqueArguments :: Protocol -> Either GenerationError ()
+ensureUniqueArguments protocol =
+  mapM_
+    (\(path, message) -> mapM argumentValueName (messageArguments message) >>= ensureUniqueNames . map ((path <> ".") <>))
+    (protocolMessages protocol)
+
+{- | A server-created object is routed by the static type of its @new_id@, so an
+event cannot introduce an object whose interface is known only at run time.
+-}
+rejectDynamicEventNewIds :: Protocol -> Either GenerationError ()
+rejectDynamicEventNewIds protocol =
+  mapM_
+    (Left . GenerationDynamicEventNewId)
+    [ Text.intercalate "." [interfaceName interface, messageName message, argumentName argument]
+    | interface <- protocolInterfaces protocol
+    , message <- interfaceEvents interface
+    , argument <- messageArguments message
+    , argumentType argument == ArgumentNewId
+    , isNothing (argumentInterface argument)
+    ]
+
+ensureUniqueNames :: [Text] -> Either GenerationError ()
+ensureUniqueNames names = case firstDuplicate names of
   Nothing -> Right ()
   Just duplicate -> Left (GenerationNameCollision duplicate)
 
@@ -650,11 +703,14 @@ firstDuplicate = go Set.empty
     | otherwise = go (Set.insert value seen) rest
 
 protocolArguments :: Protocol -> [Argument]
-protocolArguments protocol =
-  [ argument
+protocolArguments = concatMap (messageArguments . snd) . protocolMessages
+
+-- | Every request and event with its @interface.message@ path.
+protocolMessages :: Protocol -> [(Text, Message)]
+protocolMessages protocol =
+  [ (interfaceName interface <> "." <> messageName message, message)
   | interface <- protocolInterfaces protocol
   , message <- interfaceRequests interface <> interfaceEvents interface
-  , argument <- messageArguments message
   ]
 
 protocolEnums :: Protocol -> [EnumDefinition]

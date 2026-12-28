@@ -62,6 +62,10 @@ tests =
     , testCase "references foreign protocols by their configured modules" testReferenceModules
     , testCase "rejects invalid module names" testInvalidModuleNames
     , testCase "splits a module mapping from a reference path" testSplitModuleReference
+    , testCase "rejects colliding types and data constructors" testDeclarationCollisions
+    , testCase "rejects argument names that normalize to one parameter" testArgumentCollisions
+    , testCase "accepts one name in separate Haskell namespaces" testSeparateNamespaces
+    , testCase "rejects event new IDs that no route can handle" testDynamicEventNewId
     ]
 
 testGeneratedBindingFreshness :: Assertion
@@ -304,6 +308,78 @@ testSplitModuleReference = do
   check "lower=base.xml" (Nothing, "lower=base.xml")
  where
   check argument expected = assertEqual argument expected (splitModuleReference argument)
+
+testDeclarationCollisions :: Assertion
+testDeclarationCollisions = do
+  check
+    "event constructors of two interfaces"
+    "FooBarBaz"
+    "<interface name=\"foo_bar\" version=\"1\"><event name=\"baz\"/></interface>\
+    \<interface name=\"foo\" version=\"1\"><event name=\"bar_baz\"/></interface>"
+  check
+    "event and enum constructors"
+    "FooBarEnum"
+    "<interface name=\"foo\" version=\"1\"><event name=\"bar_enum\"/><enum name=\"bar\"/></interface>"
+  check
+    "event and entry constructors"
+    "FooBarEnumOne"
+    "<interface name=\"foo\" version=\"1\"><event name=\"bar_enum_one\"/><enum name=\"bar\"><entry name=\"one\" value=\"1\"/></enum></interface>"
+  check
+    "event type and interface marker"
+    "FooEvent"
+    "<interface name=\"foo\" version=\"1\"><event name=\"done\"/></interface><interface name=\"foo_event\" version=\"1\"/>"
+  check
+    "request encoders of two interfaces"
+    "encodeFooBarBaz"
+    "<interface name=\"foo_bar\" version=\"1\"><request name=\"baz\"/></interface>\
+    \<interface name=\"foo\" version=\"1\"><request name=\"bar_baz\"/></interface>"
+ where
+  check label name = expectGenerationError label (GenerationNameCollision name)
+
+testArgumentCollisions :: Assertion
+testArgumentCollisions = do
+  check "a_b" "a__b" "thing.use.aBValue"
+  check "1" "n1" "thing.use.n1Value"
+ where
+  check left right name =
+    mapM_
+      ( \kind ->
+          expectGenerationError
+            (show kind)
+            (GenerationNameCollision name)
+            ( "<interface name=\"thing\" version=\"1\"><"
+                <> kind
+                <> " name=\"use\"><arg name=\""
+                <> left
+                <> "\" type=\"uint\"/><arg name=\""
+                <> right
+                <> "\" type=\"uint\"/></"
+                <> kind
+                <> "></interface>"
+            )
+      )
+      ["request", "event"]
+
+testSeparateNamespaces :: Assertion
+testSeparateNamespaces = do
+  protocol <-
+    expectProtocol
+      "<protocol name=\"fixture\"><interface name=\"foo\" version=\"1\"><event name=\"bar\"/></interface>\
+      \<interface name=\"foo_bar\" version=\"1\"/></protocol>"
+  _ <- expectGenerated (fixtureConfig "Fixture") [protocol] protocol
+  pure ()
+
+testDynamicEventNewId :: Assertion
+testDynamicEventNewId =
+  expectGenerationError
+    "dynamic event new_id"
+    (GenerationDynamicEventNewId "thing.made.child")
+    "<interface name=\"thing\" version=\"1\"><event name=\"made\"><arg name=\"child\" type=\"new_id\"/></event></interface>"
+
+expectGenerationError :: String -> GenerationError -> ByteString.ByteString -> Assertion
+expectGenerationError label expected interfaces = do
+  protocol <- expectProtocol ("<protocol name=\"fixture\">" <> interfaces <> "</protocol>")
+  assertEqual label (Left expected) (generateProtocolModule (fixtureConfig "Fixture") [protocol] protocol)
 
 generateWlrLayerShell :: IO Text
 generateWlrLayerShell = do

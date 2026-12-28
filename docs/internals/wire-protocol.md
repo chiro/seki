@@ -761,8 +761,15 @@ The scanner validates at least:
 - argument types and nullability rules;
 - local and cross-protocol interface references;
 - local, qualified, and cross-protocol enum references;
+- `uint` arguments for every bitfield enum;
+- enum entries no older than their enum;
 - destructor placement; and
 - numeric enum values, including hexadecimal and negative values.
+
+Before generating a module, it also rejects protocol names that normalize to the
+same Haskell type, data constructor, value, or parameter, and events whose
+`new_id` names no interface, because section 7 routes server-created objects by
+their static type.
 
 Unknown XML elements or attributes are errors by default. Explicitly ignored
 documentation-only constructs are listed in one place, so an upstream schema
