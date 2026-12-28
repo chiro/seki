@@ -205,6 +205,13 @@ tests =
               assertBool "invalid pad box is diagnosed" (FloatBoxInvalid (WindowKey "stable-pad") `elem` notes)
           )
           [inv, inv{liveOutputs = M.empty}]
+    , testCase "an invalid box is reported once, and only for a pad that is restored" $ do
+        let bad = SavedFloatAt 0 0 (-1) 100
+            record name k = SavedScratchpad name (WindowKey k) False bad Nothing
+            notesOf pads floats = snd (restoreCore inv (saveCore inv shown){savedScratchpads = pads, savedFloats = floats} initial)
+            reported = [FloatBoxInvalid (WindowKey "stable-pad")]
+        notesOf [record "term" "stable-pad"] [(WindowKey "stable-pad", bad)] @?= reported
+        notesOf [record "term" "stable-pad", record "other" "stable-pad", record "term" "extra", record "other" "gone"] [] @?= reported
     , testCase "client-sized pad marker retains an explicit generic float box" $ do
         let saved = (saveCore inv shown){savedScratchpads = [SavedScratchpad "term" (WindowKey "stable-pad") False SavedClientSized Nothing]}
         padFloat (fst (restoreCore inv saved initial)) @?= Just (W.FloatAt box)

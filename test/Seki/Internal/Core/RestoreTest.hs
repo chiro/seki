@@ -1,6 +1,8 @@
+{-# LANGUAGE LambdaCase #-}
+
 module Seki.Internal.Core.RestoreTest (tests) where
 
-import Data.List (sort)
+import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
@@ -10,6 +12,7 @@ import Seki.Internal.Core.Geometry (OutputRect (..), Point (..), mkRect, mkSize)
 import Seki.Internal.Core.Layout (CLR (..), ChangeLayout (..), Choose (..), IncMasterN (..), LayoutClass (..), Mirror (..), ModifiedLayout, Resize (..), SomeMessage (..), Tolerant, tolerant)
 import Seki.Internal.Core.ManageHook (ManageHook, doShift, idHook, noWindowProps)
 import Seki.Internal.Core.Restore
+import Seki.Internal.Core.Scratchpad.Types (ScratchpadState (..))
 import Seki.Internal.Core.StackSet (FloatGeom (..), OutputId (..), Screen (..), Stack (..), StackSet (..), WindowId (..), Workspace (..), integrate')
 import Seki.Internal.Core.StackSetGen (DefaultLayout, EventHistory (..), EventStep (..), coreFloating, coreInvariant, historyStart, sortedWorkspaces)
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Workspaces (..), newCoreState)
@@ -46,7 +49,13 @@ tests =
     , testProperty "survivors keep their place, gone windows are dropped, and new windows place normally" (checkCoverage propKeepsSurvivors)
     , testProperty "any saved state restores over any inventory to a valid core" $
         forAll restoreStates $ \saved -> forAll liveInventories $ \inv ->
-          restoredInvariant [1, 2, 3] (fst (restoreCore inv saved (freshCore [1, 2, 3])))
+          let (st, notes) = restoreCore inv saved (freshCore [1, 2, 3]){coreScratchpadDefinitions = Map.singleton "term" ("foot", ClientSized)}
+              invalid = [k | FloatBoxInvalid k <- notes]
+           in conjoin
+                [ restoredInvariant [1, 2, 3] st
+                , counterexample "each invalid box is reported once" (invalid === nub invalid)
+                , counterexample "an invalid box belongs to a live window" (all (`Map.member` liveWindows inv) invalid)
+                ]
     , testCase "a workspace whose output is unknown stays hidden" testUnknownOutput
     , testCase "a headless save shows the remembered workspace on the first output" testHeadless
     , testCase "a dropped shown tag gives its output to the first configured workspace" testDroppedShownTag
@@ -149,11 +158,16 @@ restoredInvariant configured st =
     , counterexample "the raise order holds each float once" (sort (coreRaiseOrder st) === Map.keys floats)
     , counterexample "fullscreen windows focus their workspace" (all (`elem` focuses) (Set.toList (coreFullscreen st)))
     , counterexample "no pointer op survives" (isNothing (corePointerOp st))
+    , counterexample "a hidden pad is not managed and a shown one is" (all placedPad (Map.elems (coreScratchpads st)))
     ]
  where
   ws = coreWorkspaces st
   floats = coreFloating ws
   focuses = [focus s | Just s <- map stack (sortedWorkspaces ws)]
+  placedPad = \case
+    HiddenPad w _ -> w `notElem` managed st
+    ShownPad w _ -> w `elem` managed st
+    LaunchPending _ -> False
 
 -- | Any inventory, including two keys on one window and two names on one output.
 liveInventories :: Gen LiveInventory
@@ -170,8 +184,9 @@ restoreStates =
     <*> scale (min 8) (listOf ((,) <$> key <*> saved))
     <*> (Set.fromList <$> scale (min 8) (listOf key))
     <*> (Set.fromList <$> scale (min 8) (listOf command))
-    <*> pure []
+    <*> scale (min 4) (listOf pad)
  where
+  pad = SavedScratchpad <$> elements ["term", "removed"] <*> key <*> arbitrary <*> saved <*> oneof [pure Nothing, Just <$> key]
   workspace =
     SavedWorkspace
       <$> chooseInt (0, 4)
