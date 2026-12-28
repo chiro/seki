@@ -46,12 +46,12 @@ togglePad name st = case Map.lookup name (coreScratchpadDefinitions st) of
   Just (command, _) -> case Map.lookup name (coreScratchpads st) of
     Nothing ->
       let generation = coreScratchpadGeneration st + 1
-       in (putPad name (LaunchPending generation) st{coreScratchpadGeneration = generation}, [LaunchPad name generation command])
+       in (putPad name (LaunchPending generation) st{coreScratchpadGeneration = generation}, [ReclaimPadFocus, LaunchPad name generation command])
     Just LaunchPending{} -> (st, [])
-    Just (HiddenPad w geom) -> (showPad name w geom st, [])
+    Just (HiddenPad w geom) -> (showPad name w geom st, [ReclaimPadFocus])
     Just (ShownPad w prior)
-      | onCurrent w ss -> (putPad name (HiddenPad w (box w)) (onStack (hide w prior) st){coreFullscreen = Set.delete w (coreFullscreen st)}, [])
-      | otherwise -> (showPad name w (box w) st, [])
+      | onCurrent w ss -> (putPad name (HiddenPad w (box w)) (onStack (hide w prior) st){coreFullscreen = Set.delete w (coreFullscreen st)}, [ReclaimPadFocus])
+      | otherwise -> (showPad name w (box w) st, [ReclaimPadFocus])
  where
   ss = stackSet st
   box w = Map.findWithDefault (padGeometry name st) w (W.floating ss)

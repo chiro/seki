@@ -137,12 +137,14 @@ kill = record $ \st -> case coreWorkspaces st of
   _ -> []
 
 {- | Make a window fullscreen on its workspace's output, or end its fullscreen.
-Only a workspace's focused window can be fullscreen, so for any other window
-this does nothing.
+Only a workspace's focused window can be fullscreen, so any other window stays
+as it is. Like 'windows', this reclaims non-exclusive layer focus.
 -}
 toggleFullscreen :: WindowId -> Action i l ()
-toggleFullscreen w = modify $ \st ->
-  st{coreFullscreen = (if w `Set.member` coreFullscreen st then Set.delete else Set.insert) w (coreFullscreen st)}
+toggleFullscreen w = do
+  record (const [ReclaimFocus])
+  modify $ \st ->
+    st{coreFullscreen = (if w `Set.member` coreFullscreen st then Set.delete else Set.insert) w (coreFullscreen st)}
 
 {- | Restart seki in place once the action has run, keeping workspaces,
 stacks, focus, layouts, floats, fullscreen windows, and the spawned-once set.
@@ -167,9 +169,11 @@ screenWorkspace n = Action $ \st -> (find st, st, [])
     (o : _, AttachedState ss _) | n >= 0 -> lookupWorkspace o ss
     _ -> Nothing
 
--- | Toggle a named pad; unresolved attempts coalesce until a match or reset.
+{- | Toggle a named pad; unresolved attempts coalesce until a match or reset.
+Only a toggle that launches, shows, or hides reclaims non-exclusive layer focus.
+-}
 toggleScratchpad :: (Eq i) => String -> Action i l ()
-toggleScratchpad name = record (const [ReclaimFocus]) >> padAction (togglePad name)
+toggleScratchpad name = padAction (togglePad name)
 
 -- | Permit another launch after operator cleanup. Does not terminate processes.
 resetScratchpad :: String -> Action i l ()
@@ -182,3 +186,4 @@ scratchpadIntents :: [ScratchpadEffect] -> [Intent]
 scratchpadIntents = map $ \effect -> case effect of
   LaunchPad name generation command -> LaunchScratchpad name generation command
   PadNotice message -> ScratchpadNotice message
+  ReclaimPadFocus -> ReclaimFocus
