@@ -30,10 +30,10 @@ module Seki.Internal.Core.Restore (
 import Control.Monad (mfilter)
 import Data.Foldable (find, toList)
 import Data.Function (on)
-import Data.List (nubBy, partition)
+import Data.List (nub, nubBy, partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Traversable (mapAccumL)
@@ -162,14 +162,13 @@ for restored windows and outputs, while every other window is placed
 normally, its manage hook included.
 -}
 restoreCore :: (Eq i, Read l) => LiveInventory -> RestoreState i -> CoreState i l -> (CoreState i l, [RestoreNote i])
-restoreCore inventory saved fresh = (normalizeCore restored restoredPads, walkNotes ++ map TagAdded added ++ gone ++ boxNotes ++ padBoxNotes)
+restoreCore inventory saved fresh = (normalizeCore restored restoredPads, walkNotes ++ map TagAdded added ++ gone ++ nub (boxNotes ++ padBoxNotes))
  where
-  restoredPads = fst (foldl' restorePad (restored, Set.empty) (savedScratchpads saved))
-  padBoxNotes = [FloatBoxInvalid key | SavedScratchpad _ key _ geom _ <- savedScratchpads saved, floatGeom geom == Nothing]
+  (restoredPads, _, padBoxNotes) = foldl' restorePad (restored, Set.empty, []) (savedScratchpads saved)
   setFloat w geom = overWorkspaces $ \ws -> case ws of
     AttachedState ss waiting -> AttachedState (W.float w geom ss) waiting
     HeadlessState h -> HeadlessState h{headlessFloating = Map.insert w geom (headlessFloating h)}
-  restorePad (st, seen) (SavedScratchpad name key isHidden savedGeom prior) = case Map.lookup key (liveWindows inventory) of
+  restorePad (st, seen, notes) (SavedScratchpad name key isHidden savedGeom prior) = case Map.lookup key (liveWindows inventory) of
     Just w
       | w `Set.notMember` seen && Map.notMember name (coreScratchpads st) ->
           let geom = maybe ClientSized id (floatGeom savedGeom)
@@ -190,8 +189,8 @@ restoreCore inventory saved fresh = (normalizeCore restored restoredPads, walkNo
                   if isHidden
                     then (overWorkspaces (unmanageWindow w) st){coreScratchpads = Map.insert name (HiddenPad w geom) (coreScratchpads st)}
                     else shown{coreScratchpads = Map.insert name (ShownPad w previous) (coreScratchpads shown)}
-           in (next, Set.insert w seen)
-    _ -> (st, seen)
+           in (next, Set.insert w seen, notes ++ [FloatBoxInvalid key | isNothing (floatGeom savedGeom)])
+    _ -> (st, seen, notes)
   configured = case coreWorkspaces fresh of
     AttachedState ss _ -> map workspace (current ss : visible ss) ++ hidden ss
     HeadlessState (HeadlessWorkspaces c hs _) -> c : hs
