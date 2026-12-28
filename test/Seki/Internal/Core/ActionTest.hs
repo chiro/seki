@@ -188,7 +188,7 @@ withStack :: Stack WindowId -> CoreState Int L
 withStack s = onCurrent (\w -> w{stack = Just s})
 
 withFloating :: Map.Map WindowId FloatGeom -> CoreState Int L
-withFloating fl = overWorkspaces onAttached attached
+withFloating fl = (overWorkspaces onAttached attached){coreRaiseOrder = Map.keys fl}
  where
   onAttached (AttachedState ss u) = AttachedState ss{floating = fl} u
   onAttached HeadlessState{} = error "attached is attached"

@@ -162,7 +162,7 @@ for restored windows and outputs, while every other window is placed
 normally, its manage hook included.
 -}
 restoreCore :: (Eq i, Read l) => LiveInventory -> RestoreState i -> CoreState i l -> (CoreState i l, [RestoreNote i])
-restoreCore inventory saved fresh = (normalizeCore restoredPads, walkNotes ++ map TagAdded added ++ gone ++ boxNotes ++ padBoxNotes)
+restoreCore inventory saved fresh = (normalizeCore restored restoredPads, walkNotes ++ map TagAdded added ++ gone ++ boxNotes ++ padBoxNotes)
  where
   restoredPads = fst (foldl' restorePad (restored, Set.empty) (savedScratchpads saved))
   padBoxNotes = [FloatBoxInvalid key | SavedScratchpad _ key _ geom _ <- savedScratchpads saved, floatGeom geom == Nothing]

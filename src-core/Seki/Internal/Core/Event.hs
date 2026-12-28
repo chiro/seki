@@ -13,7 +13,6 @@ module Seki.Internal.Core.Event (
 ) where
 
 import Control.Monad (mfilter)
-import Data.Bifunctor (first)
 import Data.Set qualified as Set
 import Seki.Internal.Core.Action (Action, Intent, runAction, scratchpadIntents)
 import Seki.Internal.Core.ManageHook (ManageHook, WindowProps)
@@ -47,14 +46,13 @@ data CoreEvent i l
   | RunAction (Action i l ())
 
 {- | Apply one event, returning the new state and the intents it recorded. Every
-event ends by raising a focused float, dropping fullscreen windows that no
-longer focus their workspace, and ending an op whose window no longer allows it.
+event ends with 'normalizeCore'.
 -}
 stepCore :: (Eq i) => ManageHook i l -> CoreEvent i l -> CoreState i l -> (CoreState i l, [Intent])
 stepCore = stepCoreWithScratchpads []
 
 stepCoreWithScratchpads :: (Eq i) => [Scratchpad] -> ManageHook i l -> CoreEvent i l -> CoreState i l -> (CoreState i l, [Intent])
-stepCoreWithScratchpads definitions hook event = first normalizeCore . reduce definitions hook event
+stepCoreWithScratchpads definitions hook event st = let (next, intents) = reduce definitions hook event st in (normalizeCore st next, intents)
 
 reduce :: (Eq i) => [Scratchpad] -> ManageHook i l -> CoreEvent i l -> CoreState i l -> (CoreState i l, [Intent])
 reduce definitions hook event st = case event of

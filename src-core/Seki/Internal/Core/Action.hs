@@ -35,7 +35,7 @@ import Seki.Internal.Core.Scratchpad (resetPad, togglePad)
 import Seki.Internal.Core.Scratchpad.Types (ScratchpadEffect (..))
 import Seki.Internal.Core.StackSet (FloatGeom (..), StackSet (..), WindowId, lookupWorkspace, member, peek)
 import Seki.Internal.Core.StackSet qualified as StackSet
-import Seki.Internal.Core.State (CoreState (..), Workspaces (..), overWorkspaces)
+import Seki.Internal.Core.State (CoreState (..), Workspaces (..), normalizeCore, overWorkspaces)
 
 -- | An effect an action asks the runtime to perform.
 data Intent
@@ -72,8 +72,11 @@ instance Monad (Action i l) where
 runAction :: Action i l a -> CoreState i l -> (a, CoreState i l, [Intent])
 runAction (Action g) = g
 
+{- | Change the state and normalize it, so the next action in a sequence sees
+what it would see as the next event.
+-}
 modify :: (CoreState i l -> CoreState i l) -> Action i l ()
-modify f = Action (\s -> ((), f s, []))
+modify f = Action (\s -> ((), normalizeCore s (f s), []))
 
 record :: (CoreState i l -> [Intent]) -> Action i l ()
 record f = Action (\s -> ((), s, f s))
@@ -180,7 +183,7 @@ resetScratchpad :: String -> Action i l ()
 resetScratchpad name = padAction (resetPad name)
 
 padAction :: (CoreState i l -> (CoreState i l, [ScratchpadEffect])) -> Action i l ()
-padAction f = Action $ \st -> let (next, effects) = f st in ((), next, scratchpadIntents effects)
+padAction f = Action $ \st -> let (next, effects) = f st in ((), normalizeCore st next, scratchpadIntents effects)
 
 scratchpadIntents :: [ScratchpadEffect] -> [Intent]
 scratchpadIntents = map $ \effect -> case effect of
