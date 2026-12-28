@@ -252,6 +252,16 @@ tests =
     , testCase "malformed v2 and malformed v1 are rejected" $ do
         (decodeRestoreState "seki-restore 2\nnot-state" :: Either RestoreError (RestoreState String)) @?= Left RestoreUnreadable
         (decodeRestoreState "seki-restore 1\nnot-state" :: Either RestoreError (RestoreState String)) @?= Left RestoreUnreadable
+    , testCase "a toggle reclaims focus only when it launches, shows, or hides" $ do
+        let toggle = act (toggleScratchpad "term")
+            (hidden, hiding) = run [toggle] shown
+            (pending, launching) = run [toggle] attached
+        launching @?= [ReclaimFocus, LaunchScratchpad "term" 1 "foot -a pad"]
+        hiding @?= [ReclaimFocus]
+        snd (run [toggle] hidden) @?= [ReclaimFocus]
+        snd (run [act (windows (W.view "2")), toggle] shown) @?= [ReclaimFocus, ReclaimFocus]
+        snd (run [toggle] pending) @?= []
+        snd (run [act (toggleScratchpad "missing")] shown) @?= [ScratchpadNotice "unknown scratchpad: missing"]
     , testCase "public insertion cannot expose an owned hidden identity" $ do
         let (st, _) = run [act (toggleScratchpad "term" >> windows (W.insertUp pad))] shown
         slot st @?= Just (HiddenPad pad (W.FloatAt box))
