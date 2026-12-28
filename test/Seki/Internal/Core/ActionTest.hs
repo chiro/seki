@@ -2,7 +2,7 @@ module Seki.Internal.Core.ActionTest (tests) where
 
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
-import Seki.Internal.Core.Action (Action, Intent (..), exitSession, float, kill, restart, runAction, screenWorkspace, sendMessage, sink, spawn, spawnOnce, windows, withFocused)
+import Seki.Internal.Core.Action (Action, Intent (..), exitSession, float, kill, restart, runAction, screenWorkspace, sendMessage, sink, spawn, spawnOnce, toggleFullscreen, windows, withFocused)
 import Seki.Internal.Core.Geometry (OutputRect (..), Point (..), mkRect, mkSize)
 import Seki.Internal.Core.Layout (CLR (..), ChangeLayout (..), Choose (..), IncMasterN (..), Mirror (..), Resize (..))
 import Seki.Internal.Core.StackSet (
@@ -117,6 +117,9 @@ tests =
             runAction (float (WindowId 9)) attached @?= ((), attached, [ReclaimFocus])
         , testCase "sink tiles a floating window again" $
             runAction (sink w2) (withFloating (Map.singleton w2 stored)) @?= ((), attached, [ReclaimFocus])
+        , testCase "toggleFullscreen reclaims focus, entering and leaving" $ do
+            runAction (toggleFullscreen w2) attached @?= ((), attached{coreFullscreen = Set.singleton w2}, [ReclaimFocus])
+            runAction (toggleFullscreen w2) attached{coreFullscreen = Set.singleton w2} @?= ((), attached, [ReclaimFocus])
         , testCase "spawnOnce launches the same command once" $
             intentsOf (spawnOnce "bar" >> spawnOnce "bar") attached @?= [Spawn "bar"]
         , testCase "spawnOnce launches each different command" $
