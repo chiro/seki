@@ -9,6 +9,8 @@ Adapted properties:
   zero-height tile has no area, so it overlaps nothing.
 * @split_horizontal@ drops xmonad's overflow precondition, since every 'Rect'
   keeps its far edges inside 'Data.Int.Int32'.
+* @shrink_tall@ starts from a ratio within 0 and 1, as xmonad's @expand_tall@
+  does, since every message leaves the ratio there.
 -}
 module Seki.Internal.Layout.TallTest (tests) where
 
@@ -68,6 +70,7 @@ tests =
         , testCase "ratio 0 omits the masters" testRatioZero
         , testCase "ratio 1 omits the stack" testRatioOne
         , testCase "zero masters tile one column" testZeroMasters
+        , testCase "negative masters count as none" testNegativeMasters
         , testCase "zero masters at ratio 1 place nothing" testZeroMastersRatioOne
         , testCase "more masters than windows tile one column" testMoreMasters
         , testCase "a ratio that floors to zero keeps a zero-width master" testZeroWidthMaster
@@ -156,13 +159,14 @@ prop_purelayout_tall n d r rect =
             && noOverlaps (map snd ts)
             && description layout == "Tall"
 
-prop_shrink_tall :: NonNegative Int -> Positive Rational -> NonNegative Rational -> Bool
-prop_shrink_tall (NonNegative n) (Positive delta) (NonNegative frac) =
+prop_shrink_tall :: NonNegative Int -> Positive Rational -> NonNegative Integer -> Positive Integer -> Bool
+prop_shrink_tall (NonNegative n) (Positive delta) (NonNegative n1) (Positive d1) =
   n == n'
     && delta == delta'
     && frac' <= frac
     && (if frac' < frac then frac' == 0 || frac' == frac - delta else frac == 0)
  where
+  frac = min 1 (n1 % d1)
   Tall n' delta' frac' = fromJust (pureMessage (Tall n delta frac) (SomeMessage Shrink))
 
 prop_expand_tall :: NonNegative Int -> Positive Rational -> NonNegative Integer -> Positive Integer -> Bool
@@ -186,8 +190,16 @@ testMessageBounds = do
   assertEqual "Shrink" (Just (Tall 1 (3 / 100) 0)) (send Shrink (Tall 1 (3 / 100) (1 / 100)))
   assertEqual "Expand" (Just (Tall 1 (3 / 100) 1)) (send Expand (Tall 1 (3 / 100) (99 / 100)))
   assertEqual "IncMasterN" (Just (Tall 0 (3 / 100) (1 / 2))) (send (IncMasterN (-5)) (Tall 1 (3 / 100) (1 / 2)))
+  assertEqual "IncMasterN maxBound" (Just (Tall maxBound (3 / 100) (1 / 2))) (send (IncMasterN maxBound) (Tall 1 (3 / 100) (1 / 2)))
+  assertEqual "Shrink by a negative increment" (Just (Tall 1 (-3 / 4) 1)) (send Shrink (Tall 1 (-3 / 4) (1 / 2)))
+  assertEqual "Expand by a negative increment" (Just (Tall 1 (-3 / 4) 0)) (send Expand (Tall 1 (-3 / 4) (1 / 2)))
  where
   send m l = pureMessage l (SomeMessage m)
+
+testNegativeMasters :: Assertion
+testNegativeMasters = do
+  assertEqual "placements" (placements (Tall 0 (3 / 100) (1 / 2)) screen 3) (placements (Tall (-2) (3 / 100) (1 / 2)) screen 3)
+  assertEqual "one more master" (Just (Tall 1 (3 / 100) (1 / 2))) (pureMessage (Tall (-2) (3 / 100) (1 / 2)) (SomeMessage (IncMasterN 1)))
 
 prop_desc_mirror :: Int -> Rational -> Rational -> Property
 prop_desc_mirror n r1 r2 = description (Mirror (Tall n r1 r2)) === "Mirror Tall"
