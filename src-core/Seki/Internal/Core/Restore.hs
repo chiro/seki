@@ -27,10 +27,13 @@ module Seki.Internal.Core.Restore (
   restoreCore,
 ) where
 
+import Control.Monad (mfilter)
 import Data.Foldable (find, toList)
+import Data.Function (on)
+import Data.List (nubBy, partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Traversable (mapAccumL)
@@ -148,6 +151,11 @@ tags and layout. Total: any saved state, including a hand-edited one with
 repeated keys, tags, or outputs, yields a core that keeps every core
 invariant, since the first claim of a tag, window, or output wins.
 
+A workspace that was shown, or that a headless session remembered, gives its
+place to the first configured workspace not already shown when its own tag is
+no longer configured. The saved form does not record the configured order, so
+the position of the old tag is unknown here.
+
 Saved windows with no live window are dropped here, since no close event
 would ever remove them. The next drain's creation events then change nothing
 for restored windows and outputs, while every other window is placed
@@ -187,25 +195,35 @@ restoreCore inventory saved fresh = (normalizeCore restoredPads, walkNotes ++ ma
   configured = case coreWorkspaces fresh of
     AttachedState ss _ -> map workspace (current ss : visible ss) ++ hidden ss
     HeadlessState (HeadlessWorkspaces c hs _) -> c : hs
-  (claims, placed, walkNotes) = foldl' place (Claims [] Set.empty Set.empty, [], []) (savedWorkspaces saved)
-  place (cl, acc, notes) sw = case find ((== savedTag sw) . tag) configured of
+  (claims, slots, walkNotes) = foldl' place (Claims [] Set.empty Set.empty, [], []) (zip (True : repeat False) (savedWorkspaces saved))
+  place (cl, acc, notes) (isFirst, sw) = case find ((== savedTag sw) . tag) configured of
     Just base
       | savedTag sw `notElem` claimedTags cl ->
           let (windowClaims, marked) = maybe (claimedWindows cl, Nothing) (fmap Just . mapAccumL claimWindow (claimedWindows cl)) (savedStack sw)
-              shownOn = savedOutput sw >>= (`Map.lookup` liveOutputs inventory) >>= \o -> if o `Set.member` claimedOutputs cl then Nothing else Just o
               (l, layoutNotes) = maybe (layout base, [LayoutFallback (savedTag sw)]) (,[]) (readMaybe (savedLayout sw))
               outputNotes = [OutputUnknown k | Just k <- [savedOutput sw], Map.notMember k (liveOutputs inventory)]
-           in ( Claims (savedTag sw : claimedTags cl) windowClaims (maybe id Set.insert shownOn (claimedOutputs cl))
-              , acc ++ [(Workspace (savedTag sw) l (marked >>= mapMaybeStack id), shownOn)]
+           in ( Claims (savedTag sw : claimedTags cl) windowClaims outputClaims
+              , acc ++ [(Just (Workspace (savedTag sw) l (marked >>= mapMaybeStack id)), shownOn)]
               , notes ++ layoutNotes ++ outputNotes
               )
     Just _ -> (cl, acc, notes)
-    Nothing -> (cl, acc, notes ++ [TagDropped (savedTag sw)])
+    Nothing -> (cl{claimedOutputs = outputClaims}, acc ++ [(Nothing, shownOn) | isFirst || isJust (savedOutput sw)], notes ++ [TagDropped (savedTag sw)])
+   where
+    shownOn = mfilter (`Set.notMember` claimedOutputs cl) (savedOutput sw >>= (`Map.lookup` liveOutputs inventory))
+    outputClaims = maybe id Set.insert shownOn (claimedOutputs cl)
   claimWindow claimed k = case Map.lookup k (liveWindows inventory) of
     Just w | w `Set.notMember` claimed -> (Set.insert w claimed, Just w)
     _ -> (claimed, Nothing)
   added = [tag w | w <- configured, tag w `notElem` claimedTags claims]
-  everyWorkspace = placed ++ [(w{stack = Nothing}, Nothing) | w <- configured, tag w `elem` added]
+  sameTag a b = tag a == tag b
+  placed = mapMaybe fst slots
+  rebuilt = [fromMaybe w{stack = Nothing} (find (sameTag w) placed) | w <- configured]
+  unshown = [w | w <- rebuilt, not (any (sameTag w) [v | (Just v, Just _) <- slots])]
+  filled = catMaybes (snd (mapAccumL fill unshown slots))
+  fill (w : ws) (Nothing, o) = (ws, Just (w, o))
+  fill ws (slot, o) = (ws, (,o) <$> slot)
+  (onOutput, offOutput) = partition (isJust . snd) filled
+  everyWorkspace = nubBy (sameTag `on` fst) (onOutput ++ offOutput ++ map (,Nothing) rebuilt)
   gone = [WindowsGone n | let n = Set.size (Set.filter (`Map.notMember` liveWindows inventory) savedKeys), n > 0]
   savedKeys = Set.fromList (concatMap (maybe [] toList . savedStack) (savedWorkspaces saved))
   restoredWindows = claimedWindows claims
