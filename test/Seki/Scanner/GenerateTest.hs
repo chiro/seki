@@ -14,7 +14,7 @@ import Seki.Protocol.RiverXkbConfigV1 qualified as XkbConfig
 import Seki.Protocol.Wayland qualified as Wayland
 import Seki.Scanner.Generate (GenerationConfig (..), generateProtocolModule)
 import Seki.Scanner.IR (Protocol)
-import Seki.Scanner.Parse (parseProtocolFile)
+import Seki.Scanner.Parse (parseProtocolBytes, parseProtocolFile)
 import Seki.Wire.Arguments (
   ArgumentEncoder,
   DecodeResult (..),
@@ -52,6 +52,7 @@ tests =
     , testCase "compiles representative cross-protocol river bindings" testRiverBindings
     , testCase "types layer-shell children by the river objects they extend" testLayerShellObjectReferences
     , testCase "resolves wlr-layer-shell's xdg_popup only with xdg-shell" testWlrLayerShellReferences
+    , testCase "keeps line breaks in documentation inside comments" testDocumentationLineBreaks
     ]
 
 testGeneratedBindingFreshness :: Assertion
@@ -223,6 +224,30 @@ testWlrLayerShellReferences = do
   _ <- generateWlrLayerShell
   pure ()
 
+testDocumentationLineBreaks :: Assertion
+testDocumentationLineBreaks = do
+  protocol <-
+    expectProtocol
+      "<protocol name=\"fixture\">\
+      \<copyright>copyright&#13;split&#13;&#10;twice</copyright>\
+      \<interface name=\"thing\" version=\"1\">\
+      \<description summary=\"summary&#10;split\">body&#13;split</description>\
+      \<request name=\"use\"><arg name=\"value\" type=\"uint\" summary=\"argument&#10;split&#13;twice\"/></request>\
+      \</interface>\
+      \</protocol>"
+  generated <- expectGenerated (fixtureConfig "Fixture") [protocol] protocol
+  assertBool "no carriage return" (not (Text.any (== '\r') generated))
+  let documentation = filter (\line -> any (`Text.isInfixOf` line) ["split", "twice"]) (Text.lines generated)
+  assertEqual
+    "documentation lines"
+    [ "-- split"
+    , "-- twice"
+    , "-- | summary split"
+    , "-- split"
+    , "-- @valueValue@: argument split twice"
+    ]
+    documentation
+
 generateWlrLayerShell :: IO Text
 generateWlrLayerShell = do
   wayland <- expectProtocolFile waylandProtocolPath
@@ -249,6 +274,11 @@ expectProtocolFile path = do
     Left errorValue -> assertFailure ("unexpected scanner error: " <> show errorValue)
     Right protocol -> pure protocol
 
+expectProtocol :: ByteString.ByteString -> IO Protocol
+expectProtocol bytes = case parseProtocolBytes bytes of
+  Left errorValue -> assertFailure ("unexpected scanner error: " <> show errorValue)
+  Right protocol -> pure protocol
+
 expectEncoded :: BindingRequest -> IO ByteString.ByteString
 expectEncoded encoder = case runArgumentEncoder encoder of
   Left errorValue -> assertFailure ("unexpected argument encoding error: " <> show errorValue)
@@ -261,6 +291,14 @@ requireObjectId :: Word -> IO ObjectId
 requireObjectId value = case mkObjectId (fromIntegral value) of
   Nothing -> assertFailure "test object ID must be non-zero"
   Just objectId -> pure objectId
+
+fixtureConfig :: Text -> GenerationConfig
+fixtureConfig moduleName =
+  GenerationConfig
+    { generationModuleName = moduleName
+    , generationSourcePath = "fixture.xml"
+    , generationSourcePin = "fixture 1"
+    }
 
 waylandConfig :: GenerationConfig
 waylandConfig =

@@ -138,7 +138,7 @@ renderCopyright protocol = case protocolCopyright protocol of
   Nothing -> []
   Just copyrightValue ->
     ["-- Protocol copyright and license text:"]
-      <> map commentLine (Text.lines copyrightValue)
+      <> commentLines copyrightValue
       <> [""]
 
 interfaceExports :: ProtocolIndex -> Protocol -> Interface -> Either GenerationError [Text]
@@ -536,7 +536,7 @@ argumentDocumentation arguments = case map renderArgument arguments of
     "-- @"
       <> fromMaybe (argumentName argument) (either (const Nothing) (Just . (<> "Value")) (lowerName (argumentName argument)))
       <> "@: "
-      <> fromMaybe ("@" <> Text.pack (show (argumentType argument)) <> "@ argument") (argumentSummary argument)
+      <> fromMaybe ("@" <> Text.pack (show (argumentType argument)) <> "@ argument") (singleLine <$> argumentSummary argument)
 
 renderDescription :: Maybe Description -> [Text]
 renderDescription = renderDescriptionWithDefault "Generated Wayland protocol bindings."
@@ -565,7 +565,11 @@ renderEntryDocumentation entry = case enumEntryDescription entry of
 bodyComments :: Text -> [Text]
 bodyComments body
   | Text.null body = []
-  | otherwise = ["--"] <> map commentLine (Text.lines body)
+  | otherwise = ["--"] <> commentLines body
+
+-- | Comment out every line, treating CR and CRLF as line breaks like LF.
+commentLines :: Text -> [Text]
+commentLines = map commentLine . Text.lines . Text.replace "\r" "\n" . Text.replace "\r\n" "\n"
 
 commentLine :: Text -> Text
 commentLine line
