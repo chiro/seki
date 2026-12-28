@@ -302,28 +302,29 @@ applyOpInput seat running input st = case corePointerOp st of
     OpReleased -> st{corePointerOp = Nothing}
   _ -> st
 
-{- | Raise a focused float, drop fullscreen windows that no longer focus their
+{- | Finish a change from the first state to the second: hide a deleted pad,
+raise a focused float, drop fullscreen windows that no longer focus their
 workspace, and end an op whose window no longer allows it. Normalizing twice
 changes nothing more.
 -}
-normalizeCore :: CoreState i l -> CoreState i l
-normalizeCore = syncPointerOp . syncFullscreen . syncRaiseOrder . syncScratchpads
+normalizeCore :: CoreState i l -> CoreState i l -> CoreState i l
+normalizeCore before = syncPointerOp . syncFullscreen . syncRaiseOrder . syncScratchpads before
 
 {- | Hidden owners stay outside public StackSet operations. Deleting a shown
-owner hides it; a retained float box wins, otherwise its definition supplies it.
+owner hides it. It keeps the box it still has, else the box it had before the
+change, since 'delete' forgets it, else the box from its definition.
 -}
-syncScratchpads :: CoreState i l -> CoreState i l
-syncScratchpads st
+syncScratchpads :: CoreState i l -> CoreState i l -> CoreState i l
+syncScratchpads before st
   | Map.null (coreScratchpads st) = st
   | otherwise = (overWorkspaces (\ws -> foldl' (flip unmanageWindow) ws hiddenPads) st){coreScratchpads = slots}
  where
   slots = Map.mapWithKey sync (coreScratchpads st)
   hiddenPads = [w | HiddenPad w _ <- Map.elems slots]
-  (present, floats) = case coreWorkspaces st of
-    AttachedState ss _ -> ((`member` ss), floating ss)
-    HeadlessState h -> (\w -> any ((w `elem`) . StackSet.integrate' . stack) (headlessCurrent h : headlessHidden h), headlessFloating h)
+  ss = asStackSet (coreWorkspaces st)
+  floats = Map.union (floating ss) (floating (asStackSet (coreWorkspaces before)))
   sync name slot@(ShownPad w _)
-    | not (present w) = HiddenPad w (Map.findWithDefault (maybe ClientSized snd (Map.lookup name (coreScratchpadDefinitions st))) w floats)
+    | not (member w ss) = HiddenPad w (Map.findWithDefault (maybe ClientSized snd (Map.lookup name (coreScratchpadDefinitions st))) w floats)
     | otherwise = slot
   sync _ slot = slot
 
