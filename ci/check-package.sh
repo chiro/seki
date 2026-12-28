@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Checks that the source distribution ships every module and documentation
-# input exactly once, that the public Haddock index documents every public
-# module on its own page, and that every export of a public module has a
-# Haddock comment. Extra arguments are passed to cabal haddock.
+# Checks that git-tracked package inputs and modules are declared in seki.cabal
+# and shipped in the source distribution exactly once, that the public Haddock
+# index documents every public module on its own page, and that every export of
+# a public module has a Haddock comment. Extra arguments are passed to cabal
+# haddock.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -11,6 +12,13 @@ failures=0
 fail() {
   echo "check-package: $*" >&2
   failures=$((failures + 1))
+}
+
+haddock_stamp=$(mktemp)
+trap 'rm -f -- "$haddock_stamp"' EXIT
+
+cabal_version() {
+  awk '$1 == "version:" { print $2; exit }' seki.cabal
 }
 
 cabal_modules() {
@@ -36,6 +44,20 @@ cabal_files() {
   ' seki.cabal
 }
 
+cabal_c_sources() {
+  awk '
+    /^[^ ]/ { field = "" }
+    /^  [a-z-]+:/ { field = $1 }
+    /^  c-sources:/ {
+      for (i = 2; i <= NF; i++) print $i
+      next
+    }
+    /^    [^ ]/ && field == "c-sources:" {
+      print $1
+    }
+  ' seki.cabal
+}
+
 tarball=$(cabal sdist | tail -n 1)
 tarball=${tarball#Wrote tarball sdist to }
 listing=$(tar -tzf "$tarball" | sed 's|^[^/]*/||')
@@ -47,12 +69,53 @@ while IFS=$'\t' read -r section module; do
 done < <(cabal_modules)
 
 while read -r file; do
+  [ -n "$file" ] || continue
   count=$(grep -c -x -F "$file" <<<"$listing" || true)
   [ "$count" -eq 1 ] || fail "$file appears $count times in $tarball"
-done < <(cabal_files)
+done < <({ cabal_files; cabal_c_sources; })
 
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  declared=$(
+    cabal_files
+    cabal_c_sources
+  )
+  while read -r tracked; do
+    [ -n "$tracked" ] || continue
+    grep -q -x -F "$tracked" <<<"$declared" || fail "git-tracked file $tracked is missing from seki.cabal"
+    grep -q -x -F "$tracked" <<<"$listing" || fail "git-tracked file $tracked is missing from $tarball"
+  done < <(
+    git ls-files -- ci/ docs/ protocol/ cbits/ examples/ proofs/ test/cbits/
+    git ls-files -- integration/ tools/ | grep -v '\.hs$' || true
+  )
+
+  while read -r tracked_hs; do
+    [ -n "$tracked_hs" ] || continue
+    grep -q -x -F "$tracked_hs" <<<"$listing" || fail "git-tracked Haskell source $tracked_hs is missing from $tarball"
+  done < <(git ls-files -- '*.hs')
+fi
+
+version=$(cabal_version)
+clear_public_docs() {
+  if [ -d dist-newstyle/build ]; then
+    find dist-newstyle/build -maxdepth 5 \
+      \( -path "*/seki-$version/doc" -o -path "*/seki-$version/opt/doc" \) \
+      -exec rm -rf -- {} +
+  fi
+}
+
+clear_all_seki_docs() {
+  clear_public_docs
+  if [ -d dist-newstyle/build ]; then
+    find dist-newstyle/build -maxdepth 7 \
+      \( -path "*/seki-$version/l/*/doc" -o -path "*/seki-$version/l/*/opt/doc" \) \
+      -exec rm -rf -- {} +
+  fi
+}
+
+clear_all_seki_docs
+touch "$haddock_stamp"
 cabal haddock all "$@" >/dev/null
-index=$(find dist-newstyle/build \( -path '*/seki-0.1.0.0/doc/html/seki/index.html' -o -path '*/seki-0.1.0.0/opt/doc/html/seki/index.html' \) -not -path '*/l/*' -newer "$tarball" -printf '%T@ %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)
+index=$(find dist-newstyle/build \( -path "*/seki-$version/doc/html/seki/index.html" -o -path "*/seki-$version/opt/doc/html/seki/index.html" \) -not -path '*/l/*' -newer "$haddock_stamp" -printf '%T@ %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)
 if [ -z "$index" ]; then
   fail "public Haddock index was not regenerated"
 else
@@ -81,7 +144,7 @@ public_dependencies() {
 # the comments on the definitions it re-exports.
 interfaces=()
 while read -r dependency; do
-  interface=$(find "$PWD/dist-newstyle/build" \( -path "*/l/$dependency/doc/html/seki/$dependency/$dependency.haddock" -o -path "*/l/$dependency/opt/doc/html/seki/$dependency/$dependency.haddock" \) -newer "$tarball" | head -n 1)
+  interface=$(find "$PWD/dist-newstyle/build" \( -path "*/seki-$version/l/$dependency/doc/html/seki/$dependency/$dependency.haddock" -o -path "*/seki-$version/l/$dependency/opt/doc/html/seki/$dependency/$dependency.haddock" \) -newer "$haddock_stamp" -printf '%T@ %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)
   if [ -z "$interface" ]; then
     fail "Haddock interface of seki:$dependency was not regenerated"
   else
@@ -90,6 +153,7 @@ while read -r dependency; do
 done < <(public_dependencies)
 
 public=$(cabal_modules | awk -F '\t' '$1 == "library" { print $2 }')
+clear_public_docs
 if ! log=$(cabal haddock seki:lib:seki --haddock-options="${interfaces[*]}" "$@" 2>&1); then
   printf '%s\n' "$log" >&2
   fail "cabal haddock seki:lib:seki failed"

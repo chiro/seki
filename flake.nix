@@ -74,6 +74,8 @@
           nativeBuildInputs = [
             cabal
             pkgs.cbmc
+            pkgs.coreutils
+            pkgs.python3
             toolchainPkgs.fourmolu
             haskellPackages.weeder
           ];

@@ -13,6 +13,7 @@ CI does not run this script, because it needs two delivery builds and river.
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,6 +33,8 @@ def delivery_info(delivery):
 
 
 def check(work, first, second):
+    river_executable = shutil.which("river")
+    assert river_executable is not None, "river executable not found on PATH"
     first_compiler, first_lib = delivery_info(first)
     second_compiler, second_lib = delivery_info(second)
     compilers = {"first": first_compiler, "second": second_compiler}
@@ -89,7 +92,7 @@ def check(work, first, second):
         return linked, label(compilers, exported)
 
     with (work / "river.log").open("w") as log:
-        river = subprocess.Popen(["river", "-no-xwayland", "-c", str(init)], env=env, stdout=log, stderr=subprocess.STDOUT)
+        river = subprocess.Popen([river_executable, "-no-xwayland", "-c", str(init)], env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
         def first_handover():
             build = build_status()
