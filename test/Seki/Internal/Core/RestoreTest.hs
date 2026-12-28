@@ -49,6 +49,9 @@ tests =
           restoredInvariant [1, 2, 3] (fst (restoreCore inv saved (freshCore [1, 2, 3])))
     , testCase "a workspace whose output is unknown stays hidden" testUnknownOutput
     , testCase "a headless save shows the remembered workspace on the first output" testHeadless
+    , testCase "a dropped shown tag gives its output to the first configured workspace" testDroppedShownTag
+    , testCase "each output that loses its tag shows the next configured workspace not already shown" testDroppedShownTags
+    , testCase "a dropped remembered tag leaves the first configured workspace for the first output" testDroppedRememberedTag
     , testCase "a dropped tag's windows go through the manage hook" testDroppedTag
     , testCase "a layout that does not read falls back to the configured layout" testLayoutFallback
     , testCase "without identifiers every window is new and goes through the manage hook" testNoIdentifiers
@@ -208,6 +211,12 @@ windowsOf ws = Map.fromList [(WindowKey (Text.pack k), WindowId (fromIntegral w)
 stacks :: CoreState Int l -> [(Int, [WindowId])]
 stacks st = [(tag w, integrate' (stack w)) | w <- allWorkspaces (coreWorkspaces st)]
 
+-- | Each screen's tag and output, the current screen first.
+shownTags :: CoreState Int l -> [(Int, OutputId)]
+shownTags st = case coreWorkspaces st of
+  AttachedState ss _ -> [(tag (workspace s), output s) | s <- current ss : visible ss]
+  HeadlessState _ -> []
+
 testUnknownOutput :: Assertion
 testUnknownOutput = do
   let saved = savedOf [workspaceAt 1 (Just (OutputKey 1)) ["a"], workspaceAt 2 (Just (OutputKey 2)) ["b"], workspaceAt 3 Nothing []]
@@ -231,6 +240,33 @@ testHeadless = do
   case coreWorkspaces shown of
     AttachedState ss [] -> (tag (workspace (current ss)), integrate' (stack (workspace (current ss))), output (current ss)) @?= (2, [WindowId 5], OutputId 10)
     other -> assertFailure ("expected workspace 2 shown, got " <> show other)
+
+-- | The handover from @seki-default@ to a configuration that shares only later tags with it.
+testDroppedShownTag :: Assertion
+testDroppedShownTag = do
+  let saved = savedOf [workspaceAt 1 (Just (OutputKey 1)) ["a"], workspaceAt 2 Nothing [], workspaceAt 4 Nothing ["b"], workspaceAt 5 Nothing []]
+      inv = LiveInventory (windowsOf [("a", 5), ("b", 6)]) (Map.singleton (OutputKey 1) (OutputId 10))
+      (st, notes) = restoreCore inv saved (freshCore [7, 8, 4, 5])
+      (placed, _) = drainCore idHook [OutputCreated (OutputId 10), WindowCreated (WindowId 5) noWindowProps, WindowCreated (WindowId 6) noWindowProps] st
+  notes @?= [TagDropped 1, TagDropped 2, TagAdded 7, TagAdded 8]
+  shownTags placed @?= [(7, OutputId 10)]
+  Map.fromList (stacks placed) @?= Map.fromList [(7, [WindowId 5]), (8, []), (4, [WindowId 6]), (5, [])]
+
+testDroppedShownTags :: Assertion
+testDroppedShownTags = do
+  let saved = savedOf [workspaceAt 1 (Just (OutputKey 1)) [], workspaceAt 4 (Just (OutputKey 2)) [], workspaceAt 2 (Just (OutputKey 3)) [], workspaceAt 5 Nothing []]
+      inv = LiveInventory Map.empty (Map.fromList [(OutputKey n, OutputId (10 * fromIntegral n)) | n <- [1, 2, 3]])
+      (st, _) = restoreCore inv saved (freshCore [4, 7, 8, 5])
+      (placed, _) = drainCore idHook [OutputCreated (OutputId o) | o <- [30, 20, 10]] st
+  shownTags placed @?= [(7, OutputId 10), (4, OutputId 20), (8, OutputId 30)]
+
+testDroppedRememberedTag :: Assertion
+testDroppedRememberedTag = do
+  let saved = savedOf [workspaceAt 1 Nothing [], workspaceAt 4 Nothing [], workspaceAt 5 Nothing []]
+      inv = LiveInventory Map.empty (Map.singleton (OutputKey 1) (OutputId 10))
+      (st, _) = restoreCore inv saved (freshCore [7, 4, 5])
+      (shown, _) = drainCore idHook [OutputCreated (OutputId 10)] st
+  shownTags shown @?= [(7, OutputId 10)]
 
 testDroppedTag :: Assertion
 testDroppedTag = do
