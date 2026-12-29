@@ -635,8 +635,8 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
                 Wayland.decodeWlOutputEvent
                 ( \_ event -> do
                     void (updateInventory sequenceStatus inventoryState (applyWlOutputEvent output event))
-                    refreshInputs
                     case event of
+                      Wayland.WlOutputName _ -> refreshInputs
                       Wayland.WlOutputDone -> do
                         state <- readIORef lifecycle
                         when (state == Managing) $ readIORef managerState >>= mapM_ (`submitManagerRequest` River.encodeRiverWindowManagerV1ManageDirty)
