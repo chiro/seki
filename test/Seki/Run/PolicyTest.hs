@@ -36,11 +36,13 @@ import Seki.Internal.Core.StackSet (
   view,
  )
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), WorkspaceTagError (..), Workspaces (..), fromWorkspaces, newCoreState)
-import Seki.Internal.Input (InputRectangle (..), InputRule (..), InputSetting (..), SettingError (..), compileDevicePattern)
+import Seki.Internal.Input (InputRectangle (..), InputRule (..), InputSetting (..), SettingError (..), SettingKey (..), compileDevicePattern)
 import Seki.Internal.Layout.Full (Full (..))
+import Seki.Protocol.RiverInputManagementV1 qualified as Input
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
+import Seki.Protocol.Wayland qualified as Wayland
 import Seki.Run.External qualified as External
-import Seki.Run.Input (emptyInputInventory)
+import Seki.Run.Input (InputDevice (..), InputGeneration (..), InputInventory (..), SettingOutcome (..), SettingResult (..), discoverInput, emptyInputInventory, updateInput)
 import Seki.Run.Inventory (RiverWindowState (..), emptyRiverInventory, riverInventoryWindows)
 import Seki.Run.MockRiver (
   FrameReader,
@@ -83,9 +85,10 @@ import Seki.Run.Runtime (
   runRiverSession,
  )
 import Seki.Run.Xkb (RiverKeyBinding (..))
+import Seki.Run.XkbConfig (XkbFacet (..), XkbState (..))
 import Seki.TestSupport (ProcessLock, withProcessExclusive, withProcessShared)
 import Seki.Wire.Arguments (putInt, putNewId, putNullableString, putObject)
-import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, objectId)
+import Seki.Wire.Connection.ObjectTable (allocateClientObject, defaultObjectLimit, newObjectTable, objectId)
 import Seki.Wire.Transport (ConnectionTarget, Transport, closeTransport)
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..), objectIdValue)
 import System.Directory (createDirectory)
@@ -740,6 +743,23 @@ testInputChangeLog = do
   manage (InputAvailable emptyInputInventory)
   manage (InputAvailable emptyInputInventory)
   inputLines >>= assertEqual "a change logs once more" 2
+  keyboard <- readyKeyboard
+  let withKeyboard change = InputAvailable emptyInputInventory{inputDevices = Map.singleton (inputGeneration keyboard) (change keyboard)}
+      feedback change = withKeyboard (\d -> d{inputXkb = (inputXkb d){xkbCurrent = change (xkbCurrent (inputXkb d))}})
+  manage (withKeyboard id)
+  inputLines >>= assertEqual "a new device logs" 3
+  manage (feedback (\current -> current{xkbLayout = Just (1, Just "Japanese")}))
+  manage (feedback (\current -> current{xkbCapsLock = Just True}))
+  inputLines >>= assertEqual "layout and lock feedback does not log" 3
+  manage (withKeyboard (\d -> d{inputResults = Map.singleton RepeatInfoKey (SettingResult (RepeatInfo 25 600) 0 Nothing Nothing SettingSent)}))
+  inputLines >>= assertEqual "a setting result logs" 4
+ where
+  readyKeyboard = do
+    (table, _) <- expectRight (newObjectTable defaultObjectLimit Wayland.wlDisplayInterface)
+    (_, object) <- expectRight (allocateClientObject Input.riverInputDeviceV1Interface 2 table)
+    let device = InputGeneration 0
+        events = [Input.RiverInputDeviceV1Name "keyboard", Input.RiverInputDeviceV1Type Input.RiverInputDeviceV1TypeEnumKeyboard, Input.RiverInputDeviceV1Done]
+    maybe (assertFailure "missing device") pure (Map.lookup device (inputDevices (foldl (flip (updateInput device)) (discoverInput object emptyInputInventory) events)))
 
 testExternalManage :: Assertion
 testExternalManage = do
