@@ -42,33 +42,33 @@ import Data.Word (Word32)
 data DeviceType = Keyboard | Pointer | Touch | Tablet deriving (Eq, Ord, Show)
 
 -- | Whether the device sends events: always, never, or only while no external mouse is plugged in.
-data SendEventsMode = EventsEnabled | EventsDisabled | EventsDisabledOnExternalMouse deriving (Eq, Ord, Show)
+data SendEventsMode = EventsEnabled | EventsDisabled | EventsDisabledOnExternalMouse deriving (Bounded, Enum, Eq, Ord, Show)
 
 -- | Which buttons a one-, two-, and three-finger tap or click press: left, right, and middle, or left, middle, and right.
-data ButtonMap = LeftRightMiddle | LeftMiddleRight deriving (Eq, Ord, Show)
+data ButtonMap = LeftRightMiddle | LeftMiddleRight deriving (Bounded, Enum, Eq, Ord, Show)
 
 {- | Whether a tap-and-drag survives lifting the finger: never, until a timeout,
 or until the next tap.
 -}
-data DragLockMode = DragLockDisabled | DragLockTimeout | DragLockSticky deriving (Eq, Ord, Show)
+data DragLockMode = DragLockDisabled | DragLockTimeout | DragLockSticky deriving (Bounded, Enum, Eq, Ord, Show)
 
 -- | Whether a three- or four-finger swipe drags, as if a button were held.
-data ThreeFingerDragMode = ThreeFingerDragDisabled | ThreeFingerDragEnabled | FourFingerDragEnabled deriving (Eq, Ord, Show)
+data ThreeFingerDragMode = ThreeFingerDragDisabled | ThreeFingerDragEnabled | FourFingerDragEnabled deriving (Bounded, Enum, Eq, Ord, Show)
 
 {- | How a touchpad press picks its button: by the area of the pad pressed, or
 by the number of fingers on it.
 -}
-data ClickMethod = ClickNone | ClickButtonAreas | ClickFinger deriving (Eq, Ord, Show)
+data ClickMethod = ClickNone | ClickButtonAreas | ClickFinger deriving (Bounded, Enum, Eq, Ord, Show)
 
 {- | How the device scrolls: not at all, with two fingers, along the touchpad
 edge, or by moving while a button is held.
 -}
-data ScrollMethod = ScrollNone | ScrollTwoFinger | ScrollEdge | ScrollOnButton deriving (Eq, Ord, Show)
+data ScrollMethod = ScrollNone | ScrollTwoFinger | ScrollEdge | ScrollOnButton deriving (Bounded, Enum, Eq, Ord, Show)
 
 {- | libinput's pointer acceleration profile. 'AccelCustom' uses the curves of
 'AccelerationCurves'.
 -}
-data AccelProfile = AccelNone | AccelFlat | AccelAdaptive | AccelCustom deriving (Eq, Ord, Show)
+data AccelProfile = AccelNone | AccelFlat | AccelAdaptive | AccelCustom deriving (Bounded, Enum, Eq, Ord, Show)
 
 -- | The movement a custom acceleration curve applies to: pointer motion, scrolling, or any movement without a curve of its own.
 data CurveType = CurveFallback | CurveMotion | CurveScroll deriving (Eq, Ord, Show)
