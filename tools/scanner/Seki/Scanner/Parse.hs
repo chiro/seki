@@ -134,7 +134,11 @@ validateXmlStructure bytes
 
   attribute state _ _ = state
   endOpen state _ = state
-  cdata = textNode
+
+  cdata state _
+    | hasProblem state = state
+    | null (structureStack state) = state{structureProblem = Just XmlTextOutsideRoot}
+    | otherwise = state
 
   textNode state value
     | hasProblem state = state
