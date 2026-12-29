@@ -32,12 +32,15 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Concurrent.STM (newEmptyTMVarIO)
 import Control.Exception (finally, mask, onException)
-import Control.Monad (void, when, (<=<), (>=>))
+import Control.Monad (void, when, (<=<))
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Either (fromRight)
 import Data.Foldable (for_)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import GHC.Clock (getMonotonicTimeNSec)
 import Seki.Internal.Input (InputRule (..))
 import Seki.Protocol.RiverLayerShellV1 qualified as LayerShell
@@ -119,7 +122,7 @@ import Seki.Run.Xkb (
   createRiverKeyBinding,
   selectRiverXkbBindingsGlobal,
  )
-import Seki.Wire.Binding (requestSince)
+import Seki.Wire.Binding (Interface, RequestEncoder, requestSince)
 import Seki.Wire.Connection (
   Connection,
   ConnectionError,
@@ -360,27 +363,17 @@ bindRuntimeGlobals ::
         )
     )
 bindRuntimeGlobals wayland handlers =
-  readWaylandGlobalCatalog wayland >>= \case
-    Left errorValue -> pure (Left (RiverRuntimeRegistryError errorValue))
-    Right catalog -> case selectRiverWindowManagerGlobal catalog of
-      Left errorValue -> pure (Left (RiverRuntimeBootstrapError errorValue))
-      Right _ -> case selectRiverXkbBindingsGlobal catalog of
-        Left errorValue -> pure (Left (RiverRuntimeXkbBootstrapError errorValue))
-        Right _ -> case selectRiverLayerShellGlobal catalog of
-          Left errorValue -> pure (Left (RiverRuntimeLayerShellBootstrapError errorValue))
-          Right _ ->
-            bindRiverWindowManager connection registry catalog handlers >>= \case
-              Left errorValue -> pure (Left (RiverRuntimeBootstrapError errorValue))
-              Right manager ->
-                bindRiverXkbBindings connection registry catalog >>= \case
-                  Left errorValue -> pure (Left (RiverRuntimeXkbBootstrapError errorValue))
-                  Right xkbBindings ->
-                    bindRiverLayerShell connection registry catalog >>= \case
-                      Left errorValue -> pure (Left (RiverRuntimeLayerShellBootstrapError errorValue))
-                      Right layerShell ->
-                        bindBackdropGlobals connection registry catalog >>= \case
-                          Left errorValue -> pure (Left (RiverRuntimeConnectionError errorValue))
-                          Right backdropGlobals -> pure (Right (manager, xkbBindings, layerShell, backdropGlobals))
+  runExceptT $ do
+    catalog <- withExceptT RiverRuntimeRegistryError (ExceptT (readWaylandGlobalCatalog wayland))
+    -- Every required global is checked before the first bind.
+    _ <- withExceptT RiverRuntimeBootstrapError (except (selectRiverWindowManagerGlobal catalog))
+    _ <- withExceptT RiverRuntimeXkbBootstrapError (except (selectRiverXkbBindingsGlobal catalog))
+    _ <- withExceptT RiverRuntimeLayerShellBootstrapError (except (selectRiverLayerShellGlobal catalog))
+    manager <- withExceptT RiverRuntimeBootstrapError (ExceptT (bindRiverWindowManager connection registry catalog handlers))
+    xkbBindings <- withExceptT RiverRuntimeXkbBootstrapError (ExceptT (bindRiverXkbBindings connection registry catalog))
+    layerShell <- withExceptT RiverRuntimeLayerShellBootstrapError (ExceptT (bindRiverLayerShell connection registry catalog))
+    backdropGlobals <- connectionStep (bindBackdropGlobals connection registry catalog)
+    pure (manager, xkbBindings, layerShell, backdropGlobals)
  where
   connection = waylandConnection wayland
   registry = waylandRegistry wayland
@@ -398,24 +391,20 @@ runRiverSession session = do
     modifyMVar (riverEventLoopClaim session) $ \alreadyClaimed ->
       pure (True, not alreadyClaimed)
   if claimed
-    then eventLoop `finally` closeRiverSession session
+    then runExceptT eventLoop `finally` closeRiverSession session
     else pure (Left RiverRuntimeEventLoopAlreadyOwned)
  where
   wayland = riverWaylandSession session
   eventLoop =
-    dispatchNextEvent (waylandConnection wayland) >>= \case
-      Left errorValue -> pure (Left (RiverRuntimeConnectionError errorValue))
-      Right DispatchFinished -> pure (Right RiverEnded)
-      Right (EventDispatched _) ->
-        readIORef (riverSequenceStatus session) >>= \case
-          Left errorValue -> pure (Left errorValue)
-          Right _ ->
-            readIORef (riverLifecycle session) >>= \case
-              Finished requested -> pure (Right (if requested then RiverStopped else RiverEnded))
-              _ ->
-                readWaylandGlobalCatalog wayland >>= \case
-                  Left errorValue -> pure (Left (RiverRuntimeRegistryError errorValue))
-                  Right _ -> eventLoop
+    connectionStep (dispatchNextEvent (waylandConnection wayland)) >>= \case
+      DispatchFinished -> pure RiverEnded
+      EventDispatched _ -> do
+        _ <- ExceptT (readIORef (riverSequenceStatus session))
+        lift (readIORef (riverLifecycle session)) >>= \case
+          Finished requested -> pure (if requested then RiverStopped else RiverEnded)
+          _ -> do
+            _ <- withExceptT RiverRuntimeRegistryError (ExceptT (readWaylandGlobalCatalog wayland))
+            eventLoop
 
 -- | Close a runtime without running it. Repeated calls are safe.
 closeRiverSession :: RiverSession -> IO ()
@@ -516,105 +505,61 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
       atomicModifyIORef' seatBindingsState (\seats -> (fmap (\seat -> seat{riverSeatFocusRevision = riverSeatFocusRevision seat + 1}) seats, ()))
       handleRiverWindowManagerEvent handlers manager event
     _ -> handleRiverWindowManagerEvent handlers manager event
-  handleWindowCreated window = do
-    added <- updateInventory sequenceStatus inventoryState (addRiverWindow window)
-    when added $
-      submitInheritedObjectRequest
-        connection
-        River.riverWindowV1Interface
-        window
-        River.riverNodeV1Interface
-        (River.encodeRiverWindowV1GetNode . objectId)
-        >>= \case
-          Left errorValue ->
-            recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-          Right node -> do
-            attached <-
-              updateInventory
-                sequenceStatus
-                inventoryState
-                (attachRiverWindowNode window node)
-            when attached (handleRiverWindowCreated handlers window)
-  handleWindowEvent window event = do
-    previous <- lookupRiverWindow (objectId window) <$> readIORef inventoryState
-    updated <-
-      updateInventory
-        sequenceStatus
-        inventoryState
-        (applyRiverWindowEvent window event)
-    when updated $ do
-      handleRiverWindowEvent handlers window event
+  handleWindowCreated window =
+    runSteps $ do
+      updateInventory inventoryState (addRiverWindow window)
+      node <-
+        connectionStep $
+          submitInheritedObjectRequest
+            connection
+            River.riverWindowV1Interface
+            window
+            River.riverNodeV1Interface
+            (River.encodeRiverWindowV1GetNode . objectId)
+      updateInventory inventoryState (attachRiverWindowNode window node)
+      lift (handleRiverWindowCreated handlers window)
+  handleWindowEvent window event =
+    runSteps $ do
+      previous <- lift (lookupRiverWindow (objectId window) <$> readIORef inventoryState)
+      updateInventory inventoryState (applyRiverWindowEvent window event)
+      lift (handleRiverWindowEvent handlers window event)
       case event of
         River.RiverWindowV1Closed -> do
-          atomicModifyIORef' seatBindingsState (\seats -> (fmap (unhover window) seats, ()))
+          lift (atomicModifyIORef' seatBindingsState (\seats -> (fmap (unhover window) seats, ())))
           for_ previous destroyWindow
         _ -> pure ()
-  handleOutputCreated output = do
-    added <- updateInventory sequenceStatus inventoryState (addRiverOutput output)
-    when added $
-      readIORef layerShellGlobalState >>= \case
-        Nothing ->
-          recordRuntimeError sequenceStatus RiverRuntimeLayerShellGlobalUnavailable
-        Just layerShell ->
-          createRiverLayerShellOutput
-            connection
-            layerShell
-            output
-            (handleLayerShellOutputEvent output)
-            >>= \case
-              Left errorValue ->
-                recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-              Right layerShellOutput -> do
-                attached <-
-                  updateInventory
-                    sequenceStatus
-                    inventoryState
-                    (attachRiverOutputLayerShell output layerShellOutput)
-                when attached $ do
-                  backdropAttached <- attachBackdrop output
-                  when backdropAttached (handleRiverOutputCreated handlers output)
+  handleOutputCreated output =
+    runSteps $ do
+      updateInventory inventoryState (addRiverOutput output)
+      layerShell <- requireGlobal RiverRuntimeLayerShellGlobalUnavailable layerShellGlobalState
+      layerShellOutput <- connectionStep (createRiverLayerShellOutput connection layerShell output (handleLayerShellOutputEvent output))
+      updateInventory inventoryState (attachRiverOutputLayerShell output layerShellOutput)
+      attachBackdrop output
+      lift (handleRiverOutputCreated handlers output)
   attachBackdrop output =
-    (,) <$> readIORef backdropGlobalsState <*> readIORef managerState >>= \case
-      (Just globals, Just manager) ->
-        createOutputBackdrop connection globals manager >>= \case
-          Left errorValue -> do
-            recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-            pure False
-          Right backdrop ->
-            updateInventory sequenceStatus inventoryState (attachRiverOutputBackdrop output backdrop)
-      _ -> pure True
+    lift ((,) <$> readIORef backdropGlobalsState <*> readIORef managerState) >>= \case
+      (Just globals, Just manager) -> do
+        backdrop <- connectionStep (createOutputBackdrop connection globals manager)
+        updateInventory inventoryState (attachRiverOutputBackdrop output backdrop)
+      _ -> pure ()
   handleLayerShellOutputEvent output event =
-    void $
-      updateInventory
-        sequenceStatus
-        inventoryState
-        (applyRiverLayerShellOutputEvent output event)
-  handleOutputEvent output event = do
-    previous <- lookupRiverOutput (objectId output) <$> readIORef inventoryState
-    updated <-
-      updateInventory
-        sequenceStatus
-        inventoryState
-        (applyRiverOutputEvent output event)
-    when updated $ do
-      handleRiverOutputEvent handlers output event
+    runSteps (updateInventory inventoryState (applyRiverLayerShellOutputEvent output event))
+  handleOutputEvent output event =
+    runSteps $ do
+      previous <- lift (lookupRiverOutput (objectId output) <$> readIORef inventoryState)
+      updateInventory inventoryState (applyRiverOutputEvent output event)
+      lift (handleRiverOutputEvent handlers output event)
       case event of
-        River.RiverOutputV1WlOutput name -> bindOutputName output name
+        River.RiverOutputV1WlOutput name -> lift (bindOutputName output name)
         River.RiverOutputV1Removed -> do
-          refreshInputs
-          mapM_ (\obj -> submitRequest connection Wayland.wlOutputInterface obj Wayland.encodeWlOutputRelease >>= recordConnectionResult) (previous >>= riverOutputWlOutput)
-          destroyBackdrop (previous >>= riverOutputBackdrop) >>= \case
-            False -> pure ()
-            True ->
-              destroyLayerShellOutput (previous >>= riverOutputLayerShell) >>= \case
-                False -> pure ()
-                True ->
-                  submitRequest
-                    connection
-                    River.riverOutputV1Interface
-                    output
-                    River.encodeRiverOutputV1Destroy
-                    >>= recordConnectionResult
+          lift refreshInputs
+          -- A failed release is recorded, and the river objects are still destroyed.
+          for_ (previous >>= riverOutputWlOutput) $ \obj ->
+            lift (runSteps (request Wayland.wlOutputInterface obj Wayland.encodeWlOutputRelease))
+          for_ (previous >>= riverOutputBackdrop) (connectionStep . destroyOutputBackdrop connection)
+          for_ (previous >>= riverOutputLayerShell) $ \layerShellOutput ->
+            request LayerShell.riverLayerShellOutputV1Interface layerShellOutput LayerShell.encodeRiverLayerShellOutputV1Destroy
+          request River.riverOutputV1Interface output River.encodeRiverOutputV1Destroy
         _ -> pure ()
   refreshInputs = do
     inventory <- readIORef inventoryState
@@ -625,129 +570,87 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
     case catalog >>= selectGlobal Wayland.wlOutputInterface 4 (globalNameFromWord name) of
       Left _ -> pure ()
       Right global | globalVersion global < 3 -> pure ()
-      Right global -> do
-        bound <-
-          bindGlobalWithRoute
-            connection
-            (waylandRegistry wayland)
-            global
-            ( eventRoute
-                Wayland.decodeWlOutputEvent
-                ( \_ event -> do
-                    void (updateInventory sequenceStatus inventoryState (applyWlOutputEvent output event))
-                    case event of
-                      Wayland.WlOutputName _ -> refreshInputs
-                      Wayland.WlOutputDone -> do
-                        state <- readIORef lifecycle
-                        when (state == Managing) $ readIORef managerState >>= mapM_ (`submitManagerRequest` River.encodeRiverWindowManagerV1ManageDirty)
-                      _ -> pure ()
-                )
-            )
-        case bound of
-          Left e -> recordRuntimeError sequenceStatus (RiverRuntimeConnectionError e)
-          Right obj -> void (updateInventory sequenceStatus inventoryState (attachRiverOutputWlOutput output obj))
-  destroyBackdrop = \case
-    Nothing -> pure True
-    Just backdrop ->
-      destroyOutputBackdrop connection backdrop >>= \case
-        Left errorValue -> do
-          recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-          pure False
-        Right () -> pure True
-  destroyLayerShellOutput = \case
-    Nothing -> pure True
-    Just layerShellOutput ->
-      submitRequest
-        connection
-        LayerShell.riverLayerShellOutputV1Interface
-        layerShellOutput
-        LayerShell.encodeRiverLayerShellOutputV1Destroy
-        >>= \case
-          Left errorValue -> do
-            recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-            pure False
-          Right () -> pure True
-  handleSeatCreated seat = do
-    untracked <- requireSeatUntracked seat
-    when untracked $
-      readIORef layerShellGlobalState >>= \case
-        Nothing ->
-          recordRuntimeError sequenceStatus RiverRuntimeLayerShellGlobalUnavailable
-        Just layerShell ->
-          createRiverLayerShellSeat connection layerShell seat (handleLayerShellSeatEvent seat)
-            >>= \case
-              Left errorValue ->
-                recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-              Right layerShellSeat -> do
-                reserved <- reserveSeat seat layerShellSeat
-                when reserved $
-                  readIORef xkbGlobalState >>= \case
-                    Nothing ->
-                      recordRuntimeError sequenceStatus RiverRuntimeXkbGlobalUnavailable
-                    Just xkbBindings -> do
-                      created <- createBindings xkbBindings seat (riverKeyBindings runtimeHandlers)
-                      pointerCreated <- if created then createPointerBindings seat (riverPointerBindings runtimeHandlers) else pure False
-                      when pointerCreated (handleRiverSeatCreated handlers seat)
+      Right global -> runSteps $ do
+        obj <-
+          connectionStep $
+            bindGlobalWithRoute
+              connection
+              (waylandRegistry wayland)
+              global
+              ( eventRoute
+                  Wayland.decodeWlOutputEvent
+                  ( \_ event -> do
+                      runSteps (updateInventory inventoryState (applyWlOutputEvent output event))
+                      case event of
+                        Wayland.WlOutputName _ -> refreshInputs
+                        Wayland.WlOutputDone -> do
+                          state <- readIORef lifecycle
+                          when (state == Managing) $ readIORef managerState >>= mapM_ (`submitManagerRequest` River.encodeRiverWindowManagerV1ManageDirty)
+                        _ -> pure ()
+                  )
+              )
+        updateInventory inventoryState (attachRiverOutputWlOutput output obj)
+  handleSeatCreated seat =
+    runSteps $ do
+      requireSeatUntracked seat
+      layerShell <- requireGlobal RiverRuntimeLayerShellGlobalUnavailable layerShellGlobalState
+      layerShellSeat <- connectionStep (createRiverLayerShellSeat connection layerShell seat (handleLayerShellSeatEvent seat))
+      reserveSeat seat layerShellSeat
+      xkbBindings <- requireGlobal RiverRuntimeXkbGlobalUnavailable xkbGlobalState
+      for_ (riverKeyBindings runtimeHandlers) (createKeyBinding xkbBindings seat)
+      for_ (riverPointerBindings runtimeHandlers) (createPointerBinding seat)
+      lift (handleRiverSeatCreated handlers seat)
   handleLayerShellSeatEvent seat event = do
     let focus = case event of
           LayerShell.RiverLayerShellSeatV1FocusExclusive -> RiverLayerFocusExclusive
           LayerShell.RiverLayerShellSeatV1FocusNonExclusive -> RiverLayerFocusNonExclusive
           LayerShell.RiverLayerShellSeatV1FocusNone -> RiverLayerFocusNone
-    result <-
+    runSteps . ExceptT $
       atomicModifyIORef' seatBindingsState $ \seats ->
         case Map.lookup (objectId seat) seats of
           Nothing -> (seats, Left (RiverRuntimeSeatNotTracked (objectId seat)))
           Just state ->
             (Map.insert (objectId seat) state{riverSeatLayerFocus = focus, riverSeatFocusRevision = riverSeatFocusRevision state + 1} seats, Right ())
-    void (recordStateResult result)
-  handleSeatEvent seat event = do
-    tracked <- requireSeat seat
-    when tracked $ do
-      previous <- Map.lookup (objectId seat) <$> readIORef seatBindingsState
-      validInteraction <- case event of
+  handleSeatEvent seat event =
+    runSteps $ do
+      requireSeat seat
+      previous <- lift (Map.lookup (objectId seat) <$> readIORef seatBindingsState)
+      case event of
         River.RiverSeatV1WindowInteraction identifier -> do
-          window <- lookupRiverWindow identifier <$> readIORef inventoryState
-          recordStateResult $ case window of
-            Nothing -> Left (RiverRuntimeInventoryError (RiverInventoryWindowNotTracked identifier))
-            Just _ -> Right ()
-        _ -> pure True
-      when validInteraction $ do
-        case event of
-          River.RiverSeatV1WlSeat name -> bindSeatCursorFor seat name
-          River.RiverSeatV1PointerEnter identifier ->
-            hover seat . fmap riverWindowObject . lookupRiverWindow identifier =<< readIORef inventoryState
-          River.RiverSeatV1PointerLeave -> hover seat Nothing
-          _ -> pure ()
-        case event of
-          River.RiverSeatV1Removed -> do
-            removed <- removeSeat seat
-            when removed $ do
-              handleRiverSeatEvent handlers seat event
-              cursor <- atomicModifyIORef' seatCursorState (\cursors -> (Map.delete (objectId seat) cursors, Map.lookup (objectId seat) cursors))
-              mapM_ (destroySeatCursor connection >=> recordConnectionResult) cursor
-              for_ previous destroySeat
-          _ -> handleRiverSeatEvent handlers seat event
-  bindSeatCursorFor seat name =
-    readIORef backdropGlobalsState >>= \case
-      Just BackdropGlobals{backdropCursorShapeManager = Just cursorShapeManager} ->
-        readWaylandGlobalCatalog wayland >>= \case
-          Left _ -> pure ()
-          Right catalog ->
-            bindSeatCursor connection (waylandRegistry wayland) catalog cursorShapeManager name (recordRuntimeError sequenceStatus . RiverRuntimeConnectionError) >>= \case
-              Left errorValue -> recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-              Right Nothing -> pure ()
-              Right (Just cursor) -> atomicModifyIORef' seatCursorState (\cursors -> (Map.insert (objectId seat) cursor cursors, ()))
+          window <- lift (lookupRiverWindow identifier <$> readIORef inventoryState)
+          when (isNothing window) $
+            throwE (RiverRuntimeInventoryError (RiverInventoryWindowNotTracked identifier))
+        River.RiverSeatV1WlSeat name -> lift (bindSeatCursorFor seat name)
+        River.RiverSeatV1PointerEnter identifier ->
+          lift (hover seat . fmap riverWindowObject . lookupRiverWindow identifier =<< readIORef inventoryState)
+        River.RiverSeatV1PointerLeave -> lift (hover seat Nothing)
+        River.RiverSeatV1Removed -> removeSeat seat
+        _ -> pure ()
+      lift (handleRiverSeatEvent handlers seat event)
+      case event of
+        River.RiverSeatV1Removed -> do
+          cursor <- lift (atomicModifyIORef' seatCursorState (\cursors -> (Map.delete (objectId seat) cursors, Map.lookup (objectId seat) cursors)))
+          -- A failed cursor teardown is recorded, and the seat's river objects are still destroyed.
+          for_ cursor (lift . runSteps . connectionStep . destroySeatCursor connection)
+          for_ previous destroySeat
+        _ -> pure ()
+  bindSeatCursorFor seat name = do
+    globals <- readIORef backdropGlobalsState
+    catalog <- readWaylandGlobalCatalog wayland
+    case (globals >>= backdropCursorShapeManager, catalog) of
+      (Just cursorShapeManager, Right announced) -> runSteps $ do
+        cursor <- connectionStep (bindSeatCursor connection (waylandRegistry wayland) announced cursorShapeManager name (recordRuntimeError sequenceStatus . RiverRuntimeConnectionError))
+        for_ cursor $ \bound ->
+          lift (atomicModifyIORef' seatCursorState (\cursors -> (Map.insert (objectId seat) bound cursors, ())))
       _ -> pure ()
   hover seat window =
     atomicModifyIORef' seatBindingsState (\seats -> (Map.adjust (\state -> state{riverSeatPointerWindow = window}) (objectId seat) seats, ()))
   requireSeatUntracked seat = do
-    seats <- readIORef seatBindingsState
-    recordStateResult $
-      if Map.member (objectId seat) seats
-        then Left (RiverRuntimeSeatAlreadyTracked (objectId seat))
-        else Right ()
-  reserveSeat seat layerShellSeat = do
-    result <-
+    seats <- lift (readIORef seatBindingsState)
+    when (Map.member (objectId seat) seats) $
+      throwE (RiverRuntimeSeatAlreadyTracked (objectId seat))
+  reserveSeat seat layerShellSeat =
+    ExceptT $
       atomicModifyIORef' seatBindingsState $ \seats ->
         if Map.member (objectId seat) seats
           then (seats, Left (RiverRuntimeSeatAlreadyTracked (objectId seat)))
@@ -758,71 +661,31 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
                 seats
             , Right ()
             )
-    recordStateResult result
   requireSeat seat = do
-    seats <- readIORef seatBindingsState
-    recordStateResult $ case Map.lookup (objectId seat) seats of
-      Nothing -> Left (RiverRuntimeSeatNotTracked (objectId seat))
-      Just state
-        | riverBindingsSeat state /= seat ->
-            Left (RiverRuntimeSeatHandleMismatch (objectId seat))
-        | otherwise -> Right ()
-  removeSeat seat = do
-    result <-
+    seats <- lift (readIORef seatBindingsState)
+    except (trackedSeat seat seats)
+  removeSeat seat =
+    ExceptT $
       atomicModifyIORef' seatBindingsState $ \seats ->
-        case Map.lookup (objectId seat) seats of
-          Nothing -> (seats, Left (RiverRuntimeSeatNotTracked (objectId seat)))
-          Just state
-            | riverBindingsSeat state /= seat ->
-                (seats, Left (RiverRuntimeSeatHandleMismatch (objectId seat)))
-            | otherwise -> (Map.delete (objectId seat) seats, Right ())
-    recordStateResult result
-  recordStateResult = \case
-    Left errorValue -> recordRuntimeError sequenceStatus errorValue >> pure False
-    Right () -> pure True
-  createBindings _ _ [] = pure True
-  createBindings xkbBindings seat (definition : rest) =
-    createRiverKeyBinding
-      connection
-      xkbBindings
-      seat
-      definition
-      (handleBindingEvent definition)
-      >>= \case
-        Left errorValue -> do
-          recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-          pure False
-        Right binding -> do
-          atomicModifyIORef' seatBindingsState $ \seats ->
-            ( Map.adjust
-                ( \state ->
-                    state
-                      { riverSeatKeyBindings =
-                          riverSeatKeyBindings state
-                            <> [RiverKeyBindingState definition binding False]
-                      }
-                )
-                (objectId seat)
-                seats
-            , ()
-            )
-          createBindings xkbBindings seat rest
+        case trackedSeat seat seats of
+          Left errorValue -> (seats, Left errorValue)
+          Right () -> (Map.delete (objectId seat) seats, Right ())
+  trackedSeat seat seats = case Map.lookup (objectId seat) seats of
+    Nothing -> Left (RiverRuntimeSeatNotTracked (objectId seat))
+    Just state
+      | riverBindingsSeat state /= seat -> Left (RiverRuntimeSeatHandleMismatch (objectId seat))
+      | otherwise -> Right ()
+  createKeyBinding xkbBindings seat definition = do
+    binding <- connectionStep (createRiverKeyBinding connection xkbBindings seat definition (handleBindingEvent definition))
+    adjustSeat seat $ \state ->
+      state{riverSeatKeyBindings = riverSeatKeyBindings state <> [RiverKeyBindingState definition binding False]}
+  createPointerBinding seat definition = do
+    binding <- connectionStep (createRiverPointerBinding connection seat definition (\_ event -> handlePointerBindingEvent seat definition event))
+    adjustSeat seat $ \state ->
+      state{riverSeatPointerBindings = riverSeatPointerBindings state <> [RiverPointerBindingState definition binding False]}
+  adjustSeat seat update =
+    lift (atomicModifyIORef' seatBindingsState (\seats -> (Map.adjust update (objectId seat) seats, ())))
   handleBindingEvent = handleRiverKeyBindingEvent runtimeHandlers
-  createPointerBindings _ [] = pure True
-  createPointerBindings seat (definition : rest) =
-    createRiverPointerBinding connection seat definition (\_ event -> handlePointerBindingEvent seat definition event) >>= \case
-      Left errorValue -> do
-        recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-        pure False
-      Right binding -> do
-        atomicModifyIORef' seatBindingsState $ \seats ->
-          ( Map.adjust
-              (\state -> state{riverSeatPointerBindings = riverSeatPointerBindings state <> [RiverPointerBindingState definition binding False]})
-              (objectId seat)
-              seats
-          , ()
-          )
-        createPointerBindings seat rest
   handlePointerBindingEvent seat definition event = do
     hovered <- (riverSeatPointerWindow <=< Map.lookup (objectId seat)) <$> readIORef seatBindingsState
     handleRiverPointerBindingEvent runtimeHandlers definition seat $ case event of
@@ -881,82 +744,26 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
           seats
       , ()
       )
-  destroySeat state =
-    destroyBindings (riverSeatKeyBindings state) >>= \case
-      False -> pure ()
-      True ->
-        destroyPointerBindings (riverSeatPointerBindings state) >>= \case
-          False -> pure ()
-          True ->
-            submitRequest
-              connection
-              LayerShell.riverLayerShellSeatV1Interface
-              (riverSeatLayerShell state)
-              LayerShell.encodeRiverLayerShellSeatV1Destroy
-              >>= \case
-                Left errorValue ->
-                  recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-                Right () ->
-                  submitRequest
-                    connection
-                    River.riverSeatV1Interface
-                    (riverBindingsSeat state)
-                    River.encodeRiverSeatV1Destroy
-                    >>= recordConnectionResult
-  destroyPointerBindings [] = pure True
-  destroyPointerBindings (bindingState : rest) =
-    submitRequest
-      connection
-      River.riverPointerBindingV1Interface
-      (riverPointerBindingObject bindingState)
-      River.encodeRiverPointerBindingV1Destroy
-      >>= \case
-        Left errorValue -> do
-          recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-          pure False
-        Right () -> destroyPointerBindings rest
-  destroyBindings [] = pure True
-  destroyBindings (bindingState : rest) =
-    submitRequest
-      connection
-      Xkb.riverXkbBindingV1Interface
-      (riverKeyBindingObject bindingState)
-      Xkb.encodeRiverXkbBindingV1Destroy
-      >>= \case
-        Left errorValue -> do
-          recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-          pure False
-        Right () -> destroyBindings rest
-  destroyWindow state =
-    destroyNode >>= \case
-      False -> pure ()
-      True ->
-        submitRequest
-          connection
-          River.riverWindowV1Interface
-          (riverWindowObject state)
-          River.encodeRiverWindowV1Destroy
-          >>= recordConnectionResult
-   where
-    destroyNode = case riverWindowNode state of
-      Nothing -> pure True
-      Just node ->
-        submitRequest
-          connection
-          River.riverNodeV1Interface
-          node
-          River.encodeRiverNodeV1Destroy
-          >>= \case
-            Left errorValue -> do
-              recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-              pure False
-            Right () -> pure True
-  recordConnectionResult = \case
-    Left errorValue ->
-      recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
-    Right () -> pure ()
-  submitManagerRequest manager request =
-    submitRequest connection River.riverWindowManagerV1Interface manager request >>= recordConnectionResult
+  destroySeat state = do
+    for_ (riverSeatKeyBindings state) $ \binding ->
+      request Xkb.riverXkbBindingV1Interface (riverKeyBindingObject binding) Xkb.encodeRiverXkbBindingV1Destroy
+    for_ (riverSeatPointerBindings state) $ \binding ->
+      request River.riverPointerBindingV1Interface (riverPointerBindingObject binding) River.encodeRiverPointerBindingV1Destroy
+    request LayerShell.riverLayerShellSeatV1Interface (riverSeatLayerShell state) LayerShell.encodeRiverLayerShellSeatV1Destroy
+    request River.riverSeatV1Interface (riverBindingsSeat state) River.encodeRiverSeatV1Destroy
+  destroyWindow state = do
+    for_ (riverWindowNode state) $ \node ->
+      request River.riverNodeV1Interface node River.encodeRiverNodeV1Destroy
+    request River.riverWindowV1Interface (riverWindowObject state) River.encodeRiverWindowV1Destroy
+  requireGlobal unavailable state =
+    lift (readIORef state) >>= maybe (throwE unavailable) pure
+  request :: Interface interface -> Object interface -> RequestEncoder OwnedFd -> ExceptT RiverRuntimeError IO ()
+  request interface object = connectionStep . submitRequest connection interface object
+  -- The first failure skips the remaining steps and ends the session.
+  runSteps steps =
+    runExceptT steps >>= either (recordRuntimeError sequenceStatus) pure
+  submitManagerRequest manager encoder =
+    runSteps (request River.riverWindowManagerV1Interface manager encoder)
   handlers = riverProtocolHandlers runtimeHandlers
   connection = waylandConnection wayland
 
@@ -966,20 +773,17 @@ unhover window state
   | otherwise = state
 
 updateInventory ::
-  IORef (Either RiverRuntimeError RiverSequenceState) ->
   IORef RiverInventory ->
   (RiverInventory -> Either RiverInventoryError RiverInventory) ->
-  IO Bool
-updateInventory runtimeStatus inventoryState transition = do
-  result <-
+  ExceptT RiverRuntimeError IO ()
+updateInventory inventoryState transition =
+  withExceptT RiverRuntimeInventoryError . ExceptT $
     atomicModifyIORef' inventoryState $ \inventory -> case transition inventory of
       Left errorValue -> (inventory, Left errorValue)
       Right next -> (next, Right ())
-  case result of
-    Left errorValue -> do
-      recordRuntimeError runtimeStatus (RiverRuntimeInventoryError errorValue)
-      pure False
-    Right () -> pure True
+
+connectionStep :: IO (Either ConnectionError value) -> ExceptT RiverRuntimeError IO value
+connectionStep = withExceptT RiverRuntimeConnectionError . ExceptT
 
 recordRuntimeError ::
   IORef (Either RiverRuntimeError RiverSequenceState) ->
@@ -1021,7 +825,6 @@ runSequence recorder kind connection sequenceStatus handlers manager event start
       writeIORef sequenceStatus (Right next)
       afterFinish outcome
  where
-  failed errorValue = writeIORef sequenceStatus (Left errorValue) >> pure Nothing
   submit = do
     started <-
       atomicModifyIORef' sequenceStatus $ \current -> case current of
@@ -1033,17 +836,14 @@ runSequence recorder kind connection sequenceStatus handlers manager event start
           Right active -> (Right active, Right active)
     case started of
       Left _ -> pure Nothing
-      Right active -> do
-        handleRiverWindowManagerEvent handlers manager event
-        runPlan >>= \case
-          Left errorValue -> failed (RiverRuntimeConnectionError errorValue)
-          Right outcome ->
-            case completeRiverSequence active of
-              Left errorValue -> failed (RiverRuntimeSequenceError errorValue)
-              Right (completion, next) ->
-                submitSequenceCompletion connection manager completion >>= \case
-                  Left errorValue -> failed (RiverRuntimeConnectionError errorValue)
-                  Right () -> pure (Just (next, outcome))
+      Right active -> runExceptT (runActive active) >>= either failed (pure . Just)
+  runActive active = do
+    lift (handleRiverWindowManagerEvent handlers manager event)
+    outcome <- connectionStep runPlan
+    (completion, next) <- withExceptT RiverRuntimeSequenceError (except (completeRiverSequence active))
+    connectionStep (submitSequenceCompletion connection manager completion)
+    pure (next, outcome)
+  failed errorValue = writeIORef sequenceStatus (Left errorValue) >> pure Nothing
 
 submitSequenceCompletion ::
   Connection ->
