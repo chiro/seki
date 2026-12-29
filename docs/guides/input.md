@@ -64,6 +64,7 @@ Keymap files are loaded asynchronously so disk I/O does not block window managem
 
 - **Up-front validation**: Invalid numeric values, matrices, acceleration curves, or selectors fail before seki connects to river. You can also check individual settings with `validateInputSetting`.
 - **Non-fatal runtime failures**: Missing optional compositor protocols or unsupported device capabilities never crash seki. Inspect per-device defaults, current values, and setting results (`applied`, `sent`, `observed`, `rejected_invalid`, `unavailable`, `unsupported`) with `sekictl snapshot`. See the [IPC Protocol Reference](../reference/ipc.md#input-devices) for status meanings.
+- **Status log**: With `inputRules` set, seki logs an `input:` line to stderr when a device or a setting result changes. Layout switches and lock keys do not log one.
 - **Missing keymap files**: If a `Keymap` path fails to load, seki records it as `unavailable` and does not poll or retry automatically. Fix the file and restart seki (or change the path) to retry.
 - **Protocol bounds**:
   - `MapRectangle (Just (InputRectangle x y width height))` requires positive `width` and `height` whose far edges `x + width` and `y + height` fit in `Int32`. Use `MapRectangle Nothing` to clear a mapping.
