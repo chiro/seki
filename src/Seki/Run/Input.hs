@@ -174,9 +174,9 @@ planInput rules outputs inventory =
         FacetRemoved -> SettingUnavailable
         FacetDiscovering -> SettingPending
         FacetReady -> case supportsSetting (inputLibinput device) setting of
-          Nothing -> SettingPending
           Just False -> SettingUnsupported
-          Just True -> SettingPending
+          -- River settles unknown support with the request's result.
+          _ -> SettingPending
     | otherwise = classify kind setting
   classify kind setting = case setting of
     RepeatInfo _ _ -> result (kind == Keyboard)
@@ -510,8 +510,7 @@ sendLibinput managerRef state connection apply failed device =
   generation = inputGeneration device
   send object (key, desired)
     | libinputKey key
-    , settingOutcome desired == SettingPending
-    , supportsSetting facet (settingDesired desired) == Just True = do
+    , settingOutcome desired == SettingPending = do
         count <- awaitingLibinput <$> readIORef state
         when (count < 256) $ do
           modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputResults = Map.adjust (\r -> r{settingOutcome = SettingInFlight}) key (inputResults d)}) generation (inputDevices i)})
@@ -547,7 +546,7 @@ sendLibinput managerRef state connection apply failed device =
                       1
                       (\config -> L.encodeRiverLibinputConfigV1CreateAccelConfig (objectId config) L.RiverLibinputDeviceV1AccelProfileEnumCustom)
                   case allocated of
-                    Left e -> failed e
+                    Left e -> complete SettingUnavailable >> failed e
                     Right config -> do
                       retired <- newIORef False
                       let destroy = do

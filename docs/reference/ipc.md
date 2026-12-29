@@ -110,7 +110,7 @@ Text fields are never truncated (river already caps protocol strings at 4096 byt
 
 | Status | Meaning |
 | --- | --- |
-| `pending` | Request not yet sent, or awaiting keymap load, compilation, or libinput acknowledgement |
+| `pending` | Request not yet sent, or awaiting keymap load, compilation, or libinput acknowledgement (including when the device never reported whether it supports the capability) |
 | `applied` | Libinput acknowledged success |
 | `sent` | Sent over a protocol without success feedback (generic input management, or keymap assignment after compilation succeeded) |
 | `observed` | Matching XKB layout/lock feedback observed from compositor |
