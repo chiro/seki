@@ -36,6 +36,7 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar, withMVar)
 import Control.Exception (IOException, SomeException, displayException, fromException, mask, mask_, onException, throwIO, try)
 import Control.Monad (foldM, void)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
 import Data.Bifunctor (first)
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
@@ -524,30 +525,28 @@ receiveNextFrame ::
   (forall value. IO value -> IO value) ->
   Connection ->
   IO (Either ConnectionError (Maybe RawFrame))
-receiveNextFrame restore connection =
-  pollFrame (connectionReceiveBuffer connection) >>= \case
-    Left errorValue -> pure (Left (ConnectionReceiveBufferError errorValue))
-    Right (FrameReady frame) -> pure (Right (Just frame))
-    Right ReceiveStreamFinished -> pure (Right Nothing)
-    Right (AwaitingFrameBytes _) ->
-      receiveIntoBuffer restore connection >>= \case
-        Left errorValue -> pure (Left errorValue)
-        Right () -> receiveNextFrame restore connection
+receiveNextFrame restore connection = runExceptT poll
+ where
+  poll =
+    bufferStep (pollFrame (connectionReceiveBuffer connection)) >>= \case
+      FrameReady frame -> pure (Just frame)
+      ReceiveStreamFinished -> pure Nothing
+      AwaitingFrameBytes _ -> receiveIntoBuffer restore connection >> poll
 
 receiveIntoBuffer ::
   (forall value. IO value -> IO value) ->
   Connection ->
-  IO (Either ConnectionError ())
-receiveIntoBuffer restore connection =
-  receiveChunkMasked restore (connectionTransport connection) receiveChunkSize >>= \case
-    Left errorValue -> pure (Left (ConnectionTransportError errorValue))
-    Right Nothing ->
-      firstConnectionBufferError <$> markReceiveEof (connectionReceiveBuffer connection)
-    Right (Just chunk) ->
-      firstConnectionBufferError
-        <$> ( appendReceivedChunk (connectionReceiveBuffer connection) chunk
-                `onException` closeOwnedDescriptors (receivedFds chunk)
-            )
+  ExceptT ConnectionError IO ()
+receiveIntoBuffer restore connection = do
+  received <- withExceptT ConnectionTransportError (ExceptT (receiveChunkMasked restore (connectionTransport connection) receiveChunkSize))
+  bufferStep $ case received of
+    Nothing -> markReceiveEof (connectionReceiveBuffer connection)
+    Just chunk ->
+      appendReceivedChunk (connectionReceiveBuffer connection) chunk
+        `onException` closeOwnedDescriptors (receivedFds chunk)
+
+bufferStep :: IO (Either ReceiveBufferError value) -> ExceptT ConnectionError IO value
+bufferStep = withExceptT ConnectionReceiveBufferError . ExceptT
 
 decodePreparedEvent ::
   (forall value. IO value -> IO value) ->
@@ -572,14 +571,12 @@ receivePendingArguments ::
   (ReceiveBuffer -> ArgumentDecoder OwnedFd decoded -> IO (Either ReceiveBufferError (ArgumentPoll result))) ->
   ArgumentDecoder OwnedFd decoded ->
   IO (Either ConnectionError result)
-receivePendingArguments restore connection consume decoder =
-  consume (connectionReceiveBuffer connection) decoder >>= \case
-    Left errorValue -> pure (Left (ConnectionReceiveBufferError errorValue))
-    Right (ArgumentsReady value) -> pure (Right value)
-    Right (AwaitingArgumentFds _) ->
-      receiveIntoBuffer restore connection >>= \case
-        Left errorValue -> pure (Left errorValue)
-        Right () -> receivePendingArguments restore connection consume decoder
+receivePendingArguments restore connection consume decoder = runExceptT poll
+ where
+  poll =
+    bufferStep (consume (connectionReceiveBuffer connection) decoder) >>= \case
+      ArgumentsReady value -> pure value
+      AwaitingArgumentFds _ -> receiveIntoBuffer restore connection >> poll
 
 -- | 'Nothing' means the frame was dropped.
 dispatchFrame :: Connection -> RawFrame -> IO (Maybe (Either ConnectionError DispatchResult))
@@ -795,9 +792,6 @@ pruneRoutes table = Map.mapMaybe retainRoute
       case validateObjectHandle interface object table of
         Right info | objectInfoLifecycle info == ObjectRetired -> Just route
         _ -> Nothing
-
-firstConnectionBufferError :: Either ReceiveBufferError value -> Either ConnectionError value
-firstConnectionBufferError = either (Left . ConnectionReceiveBufferError) Right
 
 rethrowOrReturn :: ConnectionError -> SomeException -> IO (Either ConnectionError value)
 rethrowOrReturn recordedError exception

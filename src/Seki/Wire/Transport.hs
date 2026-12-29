@@ -36,6 +36,8 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (IOException, mask, mask_, onException, try)
 import Control.Monad (void)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
 import Data.Char (isDigit)
@@ -278,22 +280,18 @@ openTransport target =
 
 openInheritedSocket :: (forall value. IO value -> IO value) -> Fd -> IO (Either TransportError Transport)
 openInheritedSocket restore fd@(Fd descriptor) =
-  validateRawUnixStream restore fd >>= \case
-    Left errorValue -> pure (Left errorValue)
-    Right () -> do
-      configured <-
-        try @IOException $ do
-          connection <- mkSocket descriptor
-          restore
-            ( do
-                setCloseOnExecIfNeeded descriptor
-                setNonBlockIfNeeded descriptor
-            )
-            `onException` close connection
-          pure connection
-      case configured of
-        Left exception -> pure (Left (TransportOpenFailed (show exception)))
-        Right connection -> Right . Transport connection <$> newMVar ()
+  runExceptT $ do
+    ExceptT (validateRawUnixStream restore fd)
+    connection <- withExceptT (TransportOpenFailed . show) . ExceptT . try @IOException $ do
+      connection <- mkSocket descriptor
+      restore
+        ( do
+            setCloseOnExecIfNeeded descriptor
+            setNonBlockIfNeeded descriptor
+        )
+        `onException` close connection
+      pure connection
+    lift (Transport connection <$> newMVar ())
 
 validateRawUnixStream :: (forall value. IO value -> IO value) -> Fd -> IO (Either TransportError ())
 validateRawUnixStream restore fd@(Fd descriptor) = do
