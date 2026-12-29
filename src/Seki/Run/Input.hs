@@ -287,7 +287,7 @@ openInputSession rules wayland failed = do
                                                 modifyIORef' state (\i -> i{inputDevices = fmap (\d -> if matchesToken token d then d{inputXkb = (inputXkb d){xkbDiagnostics = take 16 (Text.take 1024 message : xkbDiagnostics (inputXkb d))}} else d) (inputDevices i)})
                                             retireKeymap keymap
                                             apply
-                                      createdKeymap <- submitNewObjectRequestWithRoute connection X.riverXkbConfigV1Interface manager X.riverXkbKeymapV1Interface (objectVersion manager) (\keymap -> X.encodeRiverXkbConfigV1CreateKeymap (objectId keymap) fd X.RiverXkbConfigV1KeymapFormatEnumTextV1) (eventRoute X.decodeRiverXkbKeymapV1Event response) `onException` void (closeOwnedFd fd)
+                                      createdKeymap <- submitInheritedObjectRequestWithRoute connection X.riverXkbConfigV1Interface manager X.riverXkbKeymapV1Interface (\keymap -> X.encodeRiverXkbConfigV1CreateKeymap (objectId keymap) fd X.RiverXkbConfigV1KeymapFormatEnumTextV1) (eventRoute X.decodeRiverXkbKeymapV1Event response) `onException` void (closeOwnedFd fd)
                                       case createdKeymap of
                                         Left e -> modifyIORef' keymapOutstanding (subtract 1) >> void (closeOwnedFd fd) >> setKeymapOutcome token SettingUnavailable >> failed e
                                         Right keymap -> modifyIORef' keymapObjects (Map.insert (objectId keymap) keymap)
