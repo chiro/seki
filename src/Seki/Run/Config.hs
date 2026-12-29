@@ -17,6 +17,8 @@ module Seki.Run.Config (
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, finally, try)
 import Control.Monad (void, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), catchE, except, runExceptT, throwE, withExceptT)
 import System.Directory (removeFile)
 
 import Seki.Internal.Config (BorderConfig (..), Button (..), Config (..), KeyBinding (..), Keysym (..), Mods (..), PointerAction (..), PointerBinding (..))
@@ -135,41 +137,40 @@ runSessions launch configFor = runSessionsWith launch configFor False
 
 -- | Like 'runSessions', optionally triggering one build on the first manage sequence.
 runSessionsWith :: (LayoutClass l) => Launch -> (Maybe (RestoreState String) -> PolicyConfig String l) -> Bool -> Maybe (RestoreState String) -> IO (Either ConfigRunError ())
-runSessionsWith launch configFor = pass (launchFirstTarget launch) unavailableRetries Nothing
+runSessionsWith launch configFor startupRequested = runExceptT . pass (launchFirstTarget launch) unavailableRetries Nothing startupRequested
  where
   logLine message = void (try @IOException (policyLog (configFor Nothing) message))
-  pass target retries previousFailure startupBuild restore = case target of
-    Left e -> pure (Left (ConfigRuntimeError (RiverRuntimeStartupError (WaylandConnectionDiscoveryError e))))
-    Right connection ->
-      newPolicy (configFor restore){policyRestore = restore} >>= \case
-        Left e -> pure (Left (ConfigPolicyError e))
-        Right policy -> do
-          context <- try @IOException installedContext
-          case context of
-            Right (Just buildContext) -> do
-              configureBuild policy buildContext
-              when startupBuild (configureStartupBuild policy)
-            Left err -> do
-              configureBuildFailure policy ("build context unavailable: " <> show err)
-              when startupBuild (configureStartupBuild policy)
-            Right Nothing -> when startupBuild (logLine "startup build skipped: no installed build resources")
-          mapM_ (recordPolicyRecoveryFailure policy) previousFailure
-          openRiverSessionAt connection defaultObjectLimit (policyRuntimeHandlers policy) >>= \case
-            Left e -> closePolicy policy >> pure (Left (ConfigRuntimeError e))
-            Right session ->
-              (withIPC logLine policy (runRiverSession session) `finally` (closeRiverSession session >> closePolicy policy)) >>= \case
-                Left RiverRuntimeWindowManagerUnavailable
-                  | retries > 0 -> do
-                      logLine "window management unavailable, retrying"
-                      threadDelay 100000
-                      pass (launchReconnectTarget launch) (retries - 1) previousFailure startupBuild restore
-                Left e -> pure (Left (ConfigRuntimeError e))
-                Right RiverEnded -> pure (Right ())
-                Right RiverStopped -> do
-                  saved <- readRestoreState policy
-                  candidate <- policyValidatedTarget policy
-                  failure <- handOver candidate saved
-                  pass (launchReconnectTarget launch) unavailableRetries failure False (Just saved)
+  pass target retries previousFailure startupBuild restore = do
+    connection <- withExceptT (ConfigRuntimeError . RiverRuntimeStartupError . WaylandConnectionDiscoveryError) (except target)
+    policy <- withExceptT ConfigPolicyError (ExceptT (newPolicy (configFor restore){policyRestore = restore}))
+    lift (prepareBuild policy startupBuild)
+    lift (mapM_ (recordPolicyRecoveryFailure policy) previousFailure)
+    session <-
+      ExceptT (openRiverSessionAt connection defaultObjectLimit (policyRuntimeHandlers policy))
+        `catchE` \e -> lift (closePolicy policy) >> throwE (ConfigRuntimeError e)
+    ended <- lift (withIPC logLine policy (runRiverSession session) `finally` (closeRiverSession session >> closePolicy policy))
+    case ended of
+      Left RiverRuntimeWindowManagerUnavailable
+        | retries > 0 -> do
+            lift (logLine "window management unavailable, retrying")
+            lift (threadDelay 100000)
+            pass (launchReconnectTarget launch) (retries - 1) previousFailure startupBuild restore
+      Left e -> throwE (ConfigRuntimeError e)
+      Right RiverEnded -> pure ()
+      Right RiverStopped -> do
+        saved <- lift (readRestoreState policy)
+        candidate <- lift (policyValidatedTarget policy)
+        failure <- lift (handOver candidate saved)
+        pass (launchReconnectTarget launch) unavailableRetries failure False (Just saved)
+  prepareBuild policy startupBuild =
+    try @IOException installedContext >>= \case
+      Right (Just buildContext) -> do
+        configureBuild policy buildContext
+        when startupBuild (configureStartupBuild policy)
+      Left err -> do
+        configureBuildFailure policy ("build context unavailable: " <> show err)
+        when startupBuild (configureStartupBuild policy)
+      Right Nothing -> when startupBuild (logLine "startup build skipped: no installed build resources")
   handOver candidate saved = case launchStateDir launch of
     Left refusal -> reportFailure ("restart: no state directory (" <> show refusal <> "); restoring in this process")
     Right dir ->
