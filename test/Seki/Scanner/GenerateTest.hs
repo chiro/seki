@@ -51,6 +51,7 @@ tests =
     , testCase "matches the committed layer-surface fixture binding" testGeneratedFixtureBindingFreshness
     , testCase "matches the committed native probe bindings" testProbeBindingsFreshness
     , testCase "matches the committed virtual pointer binding" testVirtualPointerBindingFreshness
+    , testCase "matches the committed wayland-protocols bindings" testWaylandProtocolsBindingsFreshness
     , testCase "produces identical output on repeated runs" testDeterministicGeneration
     , testCase "resolves cross-protocol enums to qualified modules" testCrossProtocolEnum
     , testCase "encodes static and dynamic new IDs" testRequestEncoders
@@ -563,6 +564,31 @@ testProbeBindingsFreshness = do
     let references = if stem == "ext-image-copy-capture-v1" then [wayland, foreignList, source] else [wayland, foreignList]
     generated <- expectGenerated config (target : references) target
     committed <- Utf8.readFile ("tools-generated/layer-surface-fixture/Seki/Fixture/Protocol/" <> moduleSuffix <> ".hs")
+    assertEqual (moduleSuffix <> " generated binding") committed generated
+
+testWaylandProtocolsBindingsFreshness :: Assertion
+testWaylandProtocolsBindingsFreshness = do
+  wayland <- expectProtocolFile waylandProtocolPath
+  tablet <- expectProtocolFile "protocol/wayland-protocols/tablet-unstable-v2.xml"
+  mapM_
+    (check wayland)
+    [ ("Viewporter", "viewporter", [])
+    , ("SinglePixelBufferV1", "single-pixel-buffer-v1", [])
+    , ("CursorShapeV1", "cursor-shape-v1", [tablet])
+    ]
+ where
+  check wayland (moduleSuffix, stem, extraReferences) = do
+    let path = "protocol/wayland-protocols/" <> stem <> ".xml"
+        config =
+          GenerationConfig
+            { generationModuleName = "Seki.Protocol." <> Text.pack moduleSuffix
+            , generationSourcePath = Text.pack path
+            , generationSourcePin = "wayland-protocols 1.49, commit ee78491a237eaff9389a0ccf8680521d074407d3"
+            , generationReferenceModules = Map.empty
+            }
+    target <- expectProtocolFile path
+    generated <- expectGenerated config (target : wayland : extraReferences) target
+    committed <- Utf8.readFile ("src-generated/Seki/Protocol/" <> moduleSuffix <> ".hs")
     assertEqual (moduleSuffix <> " generated binding") committed generated
 
 testInputBindingsFreshness :: Assertion

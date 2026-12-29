@@ -45,6 +45,7 @@ import Seki.Run.SessionsTest qualified as SessionsTest
 import Seki.Run.StartupTest qualified as StartupTest
 import Seki.Scanner.GenerateTest qualified as GeneratorTest
 import Seki.Scanner.ParseTest qualified as ScannerTest
+import Seki.Scanner.ProtocolBindingsTest qualified as ProtocolBindingsTest
 import Seki.TestSupport (newProcessLock, orderedTestGroup)
 import Seki.Wire.ArgumentsTest qualified as ArgumentsTest
 import Seki.Wire.CodecTest qualified as CodecTest
@@ -122,6 +123,7 @@ main =
             , InventoryTest.tests
             , ScannerTest.tests
             , GeneratorTest.tests
+            , ProtocolBindingsTest.tests
             , LayerSurfaceFixtureTest.tests
             , ProbeFixtureTest.tests
             ]

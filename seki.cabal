@@ -381,6 +381,7 @@ test-suite seki-test
     Seki.Internal.Layout.TallTest
     Seki.Scanner.GenerateTest
     Seki.Scanner.ParseTest
+    Seki.Scanner.ProtocolBindingsTest
     Seki.Run.BackdropTest
     Seki.Run.IPCClientTest
     Seki.Run.IPCTest
