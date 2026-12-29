@@ -11,9 +11,13 @@ module Seki.Internal.Layout.Tall (
 ) where
 
 import Control.Applicative ((<|>))
+import Data.Ratio ((%))
+import GHC.Read (expectP, parens, readField)
 import Seki.Internal.Core.Geometry (Rect, splitHorizontallyBy, splitVertically)
 import Seki.Internal.Core.Layout (IncMasterN (..), LayoutClass (..), Resize (..), fromMessage)
 import Seki.Internal.Core.StackSet (integrate)
+import Text.ParserCombinators.ReadPrec (ReadPrec, pfail, prec, reset, step)
+import Text.Read (Lexeme (Ident, Punc, Symbol), Read (..), readListDefault, readListPrecDefault)
 
 {- | A master column on the left and the other windows stacked on the right.
 'Shrink' and 'Expand' change the ratio, and t'IncMasterN' changes the number of
@@ -27,7 +31,35 @@ data Tall = Tall
   , tallRatio :: !Rational
   -- ^ The master column's share of the width.
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Show)
+
+instance Read Tall where
+  readPrec =
+    parens $
+      prec 11 $ do
+        expectP (Ident "Tall")
+        expectP (Punc "{")
+        nmaster <- readField "tallNMaster" (reset readPrec)
+        expectP (Punc ",")
+        delta <- readField "tallRatioIncrement" (reset readRationalPrec)
+        expectP (Punc ",")
+        frac <- readField "tallRatio" (reset readRationalPrec)
+        expectP (Punc "}")
+        pure (Tall nmaster delta frac)
+   where
+    readRationalPrec :: ReadPrec Rational
+    readRationalPrec =
+      parens $
+        prec 7 $ do
+          num <- step readPrec
+          expectP (Symbol "%")
+          den <- step readPrec
+          if den <= (0 :: Integer)
+            then pfail
+            else pure (num % den)
+
+  readList = readListDefault
+  readListPrec = readListPrecDefault
 
 {- | A ratio of exactly 0 omits the masters and a ratio of exactly 1 omits the
 other windows, so neither gets a zero-width column.

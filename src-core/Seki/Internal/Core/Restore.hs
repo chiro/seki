@@ -28,9 +28,10 @@ module Seki.Internal.Core.Restore (
 ) where
 
 import Control.Monad (mfilter)
-import Data.Foldable (find, toList)
+import Data.Char (isAlpha, isAlphaNum, isAsciiUpper, isDigit, isHexDigit, isOctDigit, isSpace)
+import Data.Foldable (asum, find, toList)
 import Data.Function (on)
-import Data.List (nub, nubBy, partition)
+import Data.List (nub, nubBy, partition, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
@@ -67,12 +68,119 @@ decodeRestoreState text = case break (== '\n') text of
   (line, '\n' : body)
     | ["seki-restore", version] <- words line ->
         case version of
-          "2" -> maybe (Left RestoreUnreadable) Right (readMaybe body)
-          "1" -> case readMaybe body of
-            Nothing -> Left RestoreUnreadable
-            Just old -> Right (RestoreState (Legacy.savedWorkspaces old) (Legacy.savedFloats old) (Legacy.savedFullscreen old) (Legacy.savedSpawnedOnce old) [])
+          "2"
+            | withinDelimiterBound body -> maybe (Left RestoreUnreadable) Right (readMaybe body)
+            | otherwise -> Left RestoreUnreadable
+          "1"
+            | withinDelimiterBound body -> case readMaybe body of
+                Nothing -> Left RestoreUnreadable
+                Just old -> Right (RestoreState (Legacy.savedWorkspaces old) (Legacy.savedFloats old) (Legacy.savedFullscreen old) (Legacy.savedSpawnedOnce old) [])
+            | otherwise -> Left RestoreUnreadable
           _ -> Left (RestoreUnknownVersion version)
   _ -> Left RestoreUnreadable
+
+maxDelimiterDepth :: Int
+maxDelimiterDepth = 32
+
+{- | Single-pass structural preflight before 'readMaybe': unquoted @(@, @[@,
+and @{@ must match their closing delimiter, close completely, and stay within
+'maxDelimiterDepth', while skipping Haskell string and character literals and
+identifier primes.
+-}
+withinDelimiterBound :: String -> Bool
+withinDelimiterBound = scan 0 []
+ where
+  scan :: Int -> [Char] -> String -> Bool
+  scan !depth closers = \case
+    [] -> depth == 0
+    '(' : rest -> push depth ')' closers rest
+    '[' : rest -> push depth ']' closers rest
+    '{' : rest -> push depth '}' closers rest
+    ')' : rest -> pop depth ')' closers rest
+    ']' : rest -> pop depth ']' closers rest
+    '}' : rest -> pop depth '}' closers rest
+    '"' : rest -> scanString depth closers rest
+    '\'' : rest -> scanChar depth closers rest
+    c : rest
+      | isAlpha c || c == '_' -> scan depth closers (dropWhile isIdChar rest)
+      | otherwise -> scan depth closers rest
+
+  push !depth closer closers rest
+    | depth >= maxDelimiterDepth = False
+    | otherwise = scan (depth + 1) (closer : closers) rest
+
+  pop !depth closer closers rest = case closers of
+    expected : closers' | closer == expected -> scan (depth - 1) closers' rest
+    _ -> False
+
+  isIdChar c = isAlphaNum c || c == '_' || c == '\''
+
+  scanString !depth closers = \case
+    [] -> False
+    '"' : rest -> scan depth closers rest
+    '\\' : rest -> case rest of
+      '&' : rest' -> scanString depth closers rest'
+      c : rest'
+        | isSpace c -> case dropWhile isSpace rest' of
+            '\\' : afterGap -> scanString depth closers afterGap
+            _ -> False
+      _ -> maybe False (scanString depth closers) (skipCharEscape rest)
+    _ : rest -> scanString depth closers rest
+
+  scanChar !depth closers = \case
+    [] -> False
+    '\'' : _ -> False
+    '\\' : rest -> case skipCharEscape rest of
+      Just ('\'' : after) -> scan depth closers after
+      _ -> False
+    _ : '\'' : after -> scan depth closers after
+    _ -> False
+
+  skipCharEscape = \case
+    c : rest | c `elem` ("abfnrtv\\\"'" :: String) -> Just rest
+    '^' : c : rest | c >= '@' && c <= '_' -> Just rest
+    x : c : rest | (x == 'x' || x == 'X') && isHexDigit c -> Just (dropWhile isHexDigit rest)
+    o : c : rest | (o == 'o' || o == 'O') && isOctDigit c -> Just (dropWhile isOctDigit rest)
+    c : rest | isDigit c -> Just (dropWhile isDigit rest)
+    s@(c : _) | isAsciiUpper c -> asum [stripPrefix code s | code <- asciiEscapes]
+    _ -> Nothing
+
+  asciiEscapes =
+    [ "NUL"
+    , "SOH"
+    , "STX"
+    , "ETX"
+    , "EOT"
+    , "ENQ"
+    , "ACK"
+    , "BEL"
+    , "DLE"
+    , "DC1"
+    , "DC2"
+    , "DC3"
+    , "DC4"
+    , "NAK"
+    , "SYN"
+    , "ETB"
+    , "CAN"
+    , "SUB"
+    , "ESC"
+    , "DEL"
+    , "BS"
+    , "HT"
+    , "LF"
+    , "VT"
+    , "FF"
+    , "CR"
+    , "SO"
+    , "SI"
+    , "EM"
+    , "FS"
+    , "GS"
+    , "RS"
+    , "US"
+    , "SP"
+    ]
 
 -- | How every state file starts, whatever its version.
 restoreMagic :: String

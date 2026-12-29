@@ -2,9 +2,11 @@
 
 module Seki.Internal.Core.RestoreTest (tests) where
 
+import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, tryJust)
 import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
+import Data.Ratio ((%))
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Seki.Internal.Core.Event (CoreEvent (..), drainCore)
@@ -12,16 +14,19 @@ import Seki.Internal.Core.Geometry (OutputRect (..), Point (..), mkRect, mkSize)
 import Seki.Internal.Core.Layout (CLR (..), ChangeLayout (..), Choose (..), IncMasterN (..), LayoutClass (..), Mirror (..), ModifiedLayout, Resize (..), SomeMessage (..), Tolerant, tolerant)
 import Seki.Internal.Core.ManageHook (ManageHook, doShift, idHook, noWindowProps)
 import Seki.Internal.Core.Restore
+import Seki.Internal.Core.Restore.Legacy qualified as Legacy
 import Seki.Internal.Core.Scratchpad.Types (ScratchpadState (..))
 import Seki.Internal.Core.StackSet (FloatGeom (..), OutputId (..), Screen (..), Stack (..), StackSet (..), WindowId (..), Workspace (..), integrate')
 import Seki.Internal.Core.StackSetGen (DefaultLayout, EventHistory (..), EventStep (..), coreFloating, coreInvariant, historyStart, sortedWorkspaces)
 import Seki.Internal.Core.State (CoreState (..), HeadlessWorkspaces (..), Workspaces (..), newCoreState)
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Internal.Layout.Tall (Tall (..))
-import Test.QuickCheck (Gen, Property, arbitrary, checkCoverage, chooseInt, conjoin, counterexample, cover, elements, forAll, listOf, oneof, scale, sublistOf, (===))
+import System.Timeout (timeout)
+import Test.QuickCheck (Args (chatty), Gen, Positive (..), Property, arbitrary, checkCoverage, chooseInt, conjoin, counterexample, cover, elements, forAll, frequency, ioProperty, isSuccess, listOf, once, oneof, property, quickCheckWithResult, scale, stdArgs, sublistOf, vectorOf, (===))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
+import Text.Read (readMaybe)
 
 tests :: TestTree
 tests =
@@ -33,6 +38,9 @@ tests =
     , testProperty "a tolerant layout reached by messages reads back from its show" $
         forAll (messaged (tolerant defaultLayout)) $
           \l -> read (show l) === (l :: ModifiedLayout Tolerant DefaultLayout)
+    , testProperty "any Tall layout including negative ratios reads back from its show" $
+        forAll arbitraryTall $
+          \t -> read (show t) === t
     , testProperty "a saved state decodes from its encoding" $ forAll restoreStates $ \s -> decodeRestoreState (encodeRestoreState s) === Right s
     , testProperty "a saved generated core decodes from its encoding" $ \h ->
         let st = finalCore h
@@ -63,6 +71,11 @@ tests =
     , testCase "a dropped remembered tag leaves the first configured workspace for the first output" testDroppedRememberedTag
     , testCase "a dropped tag's windows go through the manage hook" testDroppedTag
     , testCase "a layout that does not read falls back to the configured layout" testLayoutFallback
+    , testCase "zero-denominator Tall ratios fail Read cleanly and fall back without throwing" testZeroDenominatorTallFallback
+    , testCase "deeply nested or mismatched unquoted delimiters are rejected quickly" testDeepNestedDelimiters
+    , testCase "quoted delimiters, backslashes, and escapes round-trip cleanly" testQuotedDelimitersRoundTrip
+    , testProperty "decodeRestoreState is total and bounded on arbitrary and mutated v1/v2 inputs" propAdversarialDecodeRestoreState
+    , testProperty "restoreCore is total and keeps invariants under adversarial savedLayout strings" propAdversarialSavedLayouts
     , testCase "without identifiers every window is new and goes through the manage hook" testNoIdentifiers
     , testCase "an invalid float box lets the client pick its size" testInvalidFloatBox
     ]
@@ -270,7 +283,7 @@ testDroppedShownTag = do
 testDroppedShownTags :: Assertion
 testDroppedShownTags = do
   let saved = savedOf [workspaceAt 1 (Just (OutputKey 1)) [], workspaceAt 4 (Just (OutputKey 2)) [], workspaceAt 2 (Just (OutputKey 3)) [], workspaceAt 5 Nothing []]
-      inv = LiveInventory Map.empty (Map.fromList [(OutputKey n, OutputId (10 * fromIntegral n)) | n <- [1, 2, 3]])
+      inv = LiveInventory Map.empty (Map.fromList [(OutputKey n, OutputId (10 * n)) | n <- [1, 2, 3]])
       (st, _) = restoreCore inv saved (freshCore [4, 7, 8, 5])
       (placed, _) = drainCore idHook [OutputCreated (OutputId o) | o <- [30, 20, 10]] st
   shownTags placed @?= [(7, OutputId 10), (4, OutputId 20), (8, OutputId 30)]
@@ -355,3 +368,431 @@ testPopulatedV1 =
       , savedScratchpads = []
       }
   windowKey = WindowKey . Text.pack
+
+forceShow :: (Show a) => a -> ()
+forceShow x = foldl' (\acc c -> acc `seq` c `seq` ()) () (show x)
+
+evaluateBounded :: (Show a) => a -> IO (Maybe (Either SomeException a))
+evaluateBounded x =
+  timeout
+    500000
+    ( tryJust
+        (\ex -> case fromException @SomeAsyncException ex of Just _ -> Nothing; Nothing -> Just ex)
+        (evaluate (forceShow x `seq` x))
+    )
+
+assertBounded :: (Show a) => String -> a -> IO a
+assertBounded label value = do
+  outcome <- evaluateBounded value
+  case outcome of
+    Nothing -> assertFailure (label <> ": exceeded 500ms timeout")
+    Just (Left ex) -> assertFailure (label <> ": threw exception: " <> displayException ex)
+    Just (Right evaluated) -> pure evaluated
+
+propBounded :: (Show a) => a -> (a -> Property) -> Property
+propBounded value check = ioProperty $ do
+  outcome <- evaluateBounded value
+  pure $ case outcome of
+    Nothing -> counterexample "evaluation exceeded 500ms timeout" (property False)
+    Just (Left ex) -> counterexample ("evaluation threw exception: " <> displayException ex) (property False)
+    Just (Right evaluated) -> check evaluated
+
+arbitraryTall :: Gen Tall
+arbitraryTall = Tall <$> arbitrary <*> signedRatio <*> signedRatio
+ where
+  signedRatio = do
+    num <- arbitrary :: Gen Integer
+    Positive den <- arbitrary :: Gen (Positive Integer)
+    pure (num % den)
+
+testDeepNestedDelimiters :: Assertion
+testDeepNestedDelimiters = do
+  let emptyInt = RestoreState [] [] Set.empty Set.empty [] :: RestoreState Int
+      decodeInt = decodeRestoreState :: String -> Either RestoreError (RestoreState Int)
+      topMatched = "seki-restore 2\n" <> replicate 5000 '(' <> show emptyInt <> replicate 5000 ')'
+      topUnmatched = "seki-restore 2\n" <> replicate 5000 '(' <> show emptyInt
+      floatsMatched =
+        "seki-restore 2\nRestoreState {savedWorkspaces = [], savedFloats = ["
+          <> replicate 5000 '('
+          <> "WindowKey \"a\", Bogus"
+          <> replicate 5000 ')'
+          <> "], savedFullscreen = fromList [], savedSpawnedOnce = fromList [], savedScratchpads = []}"
+      floatsUnmatched =
+        "seki-restore 2\nRestoreState {savedWorkspaces = [], savedFloats = ["
+          <> replicate 5000 '('
+          <> "WindowKey \"a\", SavedClientSized], savedFullscreen = fromList [], savedSpawnedOnce = fromList [], savedScratchpads = []}"
+      v1FloatsMatched =
+        "seki-restore 1\nRestoreState {savedWorkspaces = [], savedFloats = ["
+          <> replicate 5000 '('
+          <> "WindowKey \"a\", Bogus"
+          <> replicate 5000 ')'
+          <> "], savedFullscreen = fromList [], savedSpawnedOnce = fromList []}"
+      overDepth33 = "seki-restore 2\n" <> replicate 33 '(' <> show emptyInt <> replicate 33 ')'
+      mismatched = "seki-restore 2\nRestoreState {savedWorkspaces = [)}"
+      unclosedString = "seki-restore 2\nRestoreState {savedWorkspaces = [], savedFloats = [(WindowKey \"unclosed, SavedClientSized)]}"
+      stringGapBypass =
+        "seki-restore 2\nRestoreState {savedWorkspaces = [], savedFloats = [(WindowKey \"gap\\   \\\"\", SavedClientSized), "
+          <> replicate 5000 '('
+          <> "WindowKey \"a\", Bogus"
+          <> replicate 5000 ')'
+          <> "]}"
+      identPrimeBypass =
+        "seki-restore 2\nRestoreState {savedWorkspaces = [], savedFloats = [x'"
+          <> replicate 5000 '('
+          <> "WindowKey \"a\", Bogus"
+          <> replicate 5000 ')'
+          <> "']}"
+      ctrlBackslashBypass =
+        "seki-restore 2\nRestoreState {savedWorkspaces = [], savedFloats = [(WindowKey \"\\^\\\"\", SavedClientSized), "
+          <> replicate 5000 '('
+          <> "WindowKey \"a\", Bogus"
+          <> replicate 5000 ')'
+          <> "]}"
+      cases =
+        [ ("5000 top-level matched parens", topMatched)
+        , ("5000 top-level unmatched parens", topUnmatched)
+        , ("5000 savedFloats matched parens", floatsMatched)
+        , ("5000 savedFloats unmatched parens", floatsUnmatched)
+        , ("5000 v1 savedFloats matched parens", v1FloatsMatched)
+        , ("depth 33 matched parens", overDepth33)
+        , ("mismatched delimiters", mismatched)
+        , ("unclosed string literal", unclosedString)
+        , ("string gap quote exit + 5000 parens", stringGapBypass)
+        , ("identifier prime + 5000 parens", identPrimeBypass)
+        , ("control-backslash escape + 5000 parens", ctrlBackslashBypass)
+        ]
+  mapM_
+    ( \(label, payload) -> do
+        res <- assertBounded label (decodeInt payload)
+        res @?= Left RestoreUnreadable
+    )
+    cases
+
+testQuotedDelimitersRoundTrip :: Assertion
+testQuotedDelimitersRoundTrip = do
+  let noisyKey =
+        WindowKey
+          ( Text.pack
+              ( replicate 200 '('
+                  <> replicate 150 '['
+                  <> replicate 150 '{'
+                  <> ")\"}]\\\"\\\\'('\"\\^\x1c\NUL\x30429\SOH\SOH"
+              )
+          )
+      noisyCmd =
+        "sh -c "
+          <> show (replicate 250 '(' <> "{{[[\\\"\\\\'))'\"" <> replicate 100 '}')
+      stString :: RestoreState String
+      stString =
+        RestoreState
+          { savedWorkspaces =
+              [ SavedWorkspace
+                  { savedTag = "tag-(((({{{{[[[[\"\\'"
+                  , savedOutput = Just (OutputKey 7)
+                  , savedLayout = show defaultLayout
+                  , savedStack = Just (Stack noisyKey [WindowKey (Text.pack "))))]]]]}}}}\"\\")] [])
+                  }
+              ]
+          , savedFloats = [(noisyKey, SavedFloatAt (-10) 20 640 480)]
+          , savedFullscreen = Set.singleton noisyKey
+          , savedSpawnedOnce = Set.fromList [noisyCmd, replicate 300 ')' <> "\\\"\\\\'[({"]
+          , savedScratchpads = [SavedScratchpad ("pad-" <> replicate 120 '(' <> "\"\\") noisyKey False SavedClientSized (Just noisyKey)]
+          }
+      stChar :: RestoreState Char
+      stChar =
+        RestoreState
+          { savedWorkspaces =
+              [ SavedWorkspace '(' Nothing "Full" Nothing
+              , SavedWorkspace '\'' Nothing "Full" Nothing
+              , SavedWorkspace '"' Nothing "Full" Nothing
+              , SavedWorkspace '\\' Nothing "Full" Nothing
+              ]
+          , savedFloats = [(noisyKey, SavedClientSized)]
+          , savedFullscreen = Set.empty
+          , savedSpawnedOnce = Set.singleton noisyCmd
+          , savedScratchpads = []
+          }
+  decodedString <- assertBounded "quoted delimiters RestoreState String" (decodeRestoreState (encodeRestoreState stString))
+  decodedString @?= Right stString
+  decodedChar <- assertBounded "char delimiters RestoreState Char" (decodeRestoreState (encodeRestoreState stChar))
+  decodedChar @?= Right stChar
+
+testZeroDenominatorTallFallback :: Assertion
+testZeroDenominatorTallFallback = do
+  let badInc = "Tall {tallNMaster = 1, tallRatioIncrement = 1 % 0, tallRatio = 1 % 2}"
+      badRatio = "Tall {tallNMaster = 1, tallRatioIncrement = 3 % 100, tallRatio = 1 % 0}"
+      badNegZero = "Tall {tallNMaster = 1, tallRatioIncrement = 1 % (-0), tallRatio = 1 % 2}"
+      badNegDen = "Tall {tallNMaster = 1, tallRatioIncrement = 3 % 100, tallRatio = 1 % (-2)}"
+      badChooseLeft =
+        "Choose CL (" <> badInc <> ") (Choose CL (Mirror (Tall {tallNMaster = 1, tallRatioIncrement = 3 % 100, tallRatio = 1 % 2})) Full)"
+      badChooseMirror =
+        "Choose CL (Tall {tallNMaster = 1, tallRatioIncrement = 3 % 100, tallRatio = 1 % 2}) (Choose CR (Mirror (" <> badNegZero <> ")) Full)"
+  mapM_
+    ( \raw -> do
+        parsedTall <- assertBounded ("readMaybe @Tall " <> raw) (readMaybe @Tall raw)
+        parsedTall @?= Nothing
+    )
+    [badInc, badRatio, badNegZero, badNegDen]
+  mapM_
+    ( \raw -> do
+        parsedDefault <- assertBounded ("readMaybe @DefaultLayout " <> raw) (readMaybe @DefaultLayout raw)
+        parsedDefault @?= Nothing
+    )
+    [badInc, badNegZero, badChooseLeft, badChooseMirror]
+  let negTall = Tall 1 ((-3) % 100) ((-1) % 2)
+  parsedNeg <- assertBounded "negative numerator Tall round-trip" (readMaybe @Tall (show negTall))
+  parsedNeg @?= Just negTall
+  let saved =
+        savedOf
+          [ (workspaceAt 1 (Just (OutputKey 1)) ["a"]){savedLayout = badInc}
+          , (workspaceAt 2 Nothing ["b"]){savedLayout = badChooseLeft}
+          , (workspaceAt 3 Nothing []){savedLayout = badChooseMirror}
+          ]
+      inv = LiveInventory (windowsOf [("a", 5), ("b", 6)]) (Map.singleton (OutputKey 1) (OutputId 10))
+  (st, notes) <- assertBounded "restoreCore zero-denominator layouts" (restoreCore inv saved (freshCore [1, 2, 3]))
+  notes @?= [LayoutFallback 1, LayoutFallback 2, LayoutFallback 3]
+  [(tag w, layout w) | w <- allWorkspaces (coreWorkspaces st)] @?= [(1, defaultLayout), (2, defaultLayout), (3, defaultLayout)]
+  qcResult <- quickCheckWithResult stdArgs{chatty = False} (once (restoredInvariant [1, 2, 3] st))
+  assertBool ("restoredInvariant failed: " <> show qcResult) (isSuccess qcResult)
+
+propAdversarialDecodeRestoreState :: Property
+propAdversarialDecodeRestoreState =
+  forAll adversarialRestoreInputs $ \payload ->
+    propBounded
+      ( decodeRestoreState payload :: Either RestoreError (RestoreState Int)
+      , decodeRestoreState payload :: Either RestoreError (RestoreState String)
+      )
+      $ \(resInt, resString) ->
+        conjoin
+          [ validDecodeOutcome resInt
+          , validDecodeOutcome resString
+          ]
+ where
+  validDecodeOutcome :: (Eq i, Read i, Show i) => Either RestoreError (RestoreState i) -> Property
+  validDecodeOutcome = \case
+    Left RestoreUnreadable -> property True
+    Left (RestoreUnknownVersion v) -> counterexample ("unexpected version in error: " <> show v) (property (not (null v) && v /= "1" && v /= "2"))
+    Right decoded -> decodeRestoreState (encodeRestoreState decoded) === Right decoded
+
+propAdversarialSavedLayouts :: Property
+propAdversarialSavedLayouts =
+  forAll restoreStates $ \baseSaved ->
+    forAll liveInventories $ \inv ->
+      forAll (traverse (\sw -> (\bad -> sw{savedLayout = bad}) <$> adversarialSavedLayout) (savedWorkspaces baseSaved)) $ \ws' ->
+        let mutated = baseSaved{savedWorkspaces = ws'}
+            freshDefault = (freshCore [1, 2, 3]){coreScratchpadDefinitions = Map.singleton "term" ("foot", ClientSized)}
+            freshTolerant =
+              (either (error . show) id (newCoreState (tolerant defaultLayout) [1, 2, 3]))
+                { coreScratchpadDefinitions = Map.singleton "term" ("foot", ClientSized)
+                }
+         in propBounded
+              (restoreCore inv mutated freshDefault, restoreCore inv mutated freshTolerant)
+              $ \((stDefault, _), (stTolerant, _)) ->
+                conjoin
+                  [ restoredInvariant [1, 2, 3] stDefault
+                  , restoredInvariant [1, 2, 3] stTolerant
+                  ]
+
+adversarialRestoreInputs :: Gen String
+adversarialRestoreInputs =
+  frequency
+    [ (2, arbitrary)
+    , (4, encodeRestoreState <$> restoreStates >>= mutateText)
+    , (3, encodeRestoreState <$> restoreStringStates >>= mutateText)
+    , (3, encodeLegacyV1 <$> legacyRestoreStates >>= mutateText)
+    , (4, craftedAdversarialPayload)
+    ]
+ where
+  encodeLegacyV1 st = "seki-restore 1\n" <> show st
+  restoreStringStates :: Gen (RestoreState String)
+  restoreStringStates = do
+    st <- restoreStates
+    let toStr sw = sw{savedTag = "ws-" <> show (savedTag sw)}
+    pure st{savedWorkspaces = map toStr (savedWorkspaces st)}
+  legacyRestoreStates :: Gen (Legacy.RestoreState Int)
+  legacyRestoreStates = do
+    st <- restoreStates
+    pure (Legacy.RestoreState (savedWorkspaces st) (savedFloats st) (savedFullscreen st) (savedSpawnedOnce st))
+
+mutateText :: String -> Gen String
+mutateText start = do
+  steps <- chooseInt (1, 4)
+  go steps start
+ where
+  go 0 currentText = pure currentText
+  go k currentText = mutateOnce currentText >>= go (k - 1)
+
+mutateOnce :: String -> Gen String
+mutateOnce s =
+  oneof
+    [ do
+        cut <- chooseInt (0, length s)
+        pure (take cut s)
+    , do
+        at <- chooseInt (0, length s)
+        dropCount <- chooseInt (1, 24)
+        pure (take at s <> drop (at + dropCount) s)
+    , do
+        at <- chooseInt (0, length s)
+        ch <- adversarialChar
+        pure (take at s <> [ch] <> drop at s)
+    , if null s
+        then pure s
+        else do
+          at <- chooseInt (0, length s - 1)
+          ch <- adversarialChar
+          pure (take at s <> [ch] <> drop (at + 1) s)
+    , do
+        at <- chooseInt (0, length s)
+        frag <- adversarialFragment
+        pure (take at s <> frag <> drop at s)
+    , do
+        hdr <-
+          elements
+            [ "seki-restore 0\n"
+            , "seki-restore 1\n"
+            , "seki-restore 2\n"
+            , "seki-restore 99\n"
+            , "seki-restore -1\n"
+            , "seki-restore \NUL\n"
+            , "seki-restore 2 trailing\n"
+            , "seki-restore\n"
+            , ""
+            ]
+        pure (hdr <> drop 1 (dropWhile (/= '\n') s))
+    , do
+        suffix <- elements [" trailing", "\nextra", ")", "}", "\"", " % 0", "\NUL"]
+        pure (s <> suffix)
+    ]
+
+adversarialChar :: Gen Char
+adversarialChar =
+  elements
+    [ '('
+    , ')'
+    , '['
+    , ']'
+    , '{'
+    , '}'
+    , '"'
+    , '\''
+    , '\\'
+    , '\NUL'
+    , '\n'
+    , '%'
+    , '0'
+    , '-'
+    , '^'
+    , '&'
+    , ' '
+    ]
+
+adversarialFragment :: Gen String
+adversarialFragment =
+  oneof
+    [ pure "\"\\999999999\""
+    , pure "'\\999999999'"
+    , pure "\"\\x110000\""
+    , pure "\"\\55296\""
+    , pure "\"\\57343\""
+    , pure "'\\55296'"
+    , pure "\"\\^\\\"\""
+    , pure "\"\\   \\\"\""
+    , pure "\"\\&\""
+    , pure "\NUL"
+    , pure "1 % 0"
+    , pure "1 % (-0)"
+    , pure "1e999999"
+    , do
+        digits <- chooseInt (40, 400)
+        sign <- elements ["", "-"]
+        pure (sign <> replicate digits '9')
+    , do
+        depth <- chooseInt (20, 1200)
+        opener <- elements ['(', '[', '{']
+        closer <- elements [')', ']', '}']
+        matched <- arbitrary
+        pure (replicate depth opener <> "WindowKey \"a\", SavedClientSized" <> if matched then replicate depth closer else "")
+    ]
+
+craftedAdversarialPayload :: Gen String
+craftedAdversarialPayload = do
+  ver <- elements ["1", "2"]
+  keyLit <-
+    oneof
+      [ pure "\"\\999999999\""
+      , pure "\"\\55296\""
+      , pure "\"\\NUL\\55296((((\""
+      , pure "\"\\^\\\"\""
+      , pure "\"\\   \\\\a\""
+      , show <$> vectorOf 80 adversarialChar
+      ]
+  numLit <-
+    oneof
+      [ pure "0"
+      , pure "-1"
+      , do
+          digits <- chooseInt (30, 400)
+          sign <- elements ["", "(-"]
+          let body = replicate digits '9'
+          pure (if sign == "(-" then "(-" <> body <> ")" else body)
+      , pure "1e999999"
+      ]
+  floatEntry <-
+    oneof
+      [ pure ("(WindowKey " <> keyLit <> ", SavedFloatAt " <> numLit <> " 0 100 100)")
+      , do
+          depth <- chooseInt (1, 1200)
+          closeCount <- oneof [pure depth, chooseInt (0, depth)]
+          inner <- elements ["WindowKey \"a\", SavedClientSized", "WindowKey \"a\", Bogus"]
+          pure (replicate depth '(' <> inner <> replicate closeCount ')')
+      ]
+  let padsField = if ver == "2" then ", savedScratchpads = []" else ""
+  pure
+    ( "seki-restore "
+        <> ver
+        <> "\nRestoreState {savedWorkspaces = [SavedWorkspace {savedTag = "
+        <> numLit
+        <> ", savedOutput = Just (OutputKey "
+        <> numLit
+        <> "), savedLayout = \"Full\", savedStack = Nothing}], savedFloats = ["
+        <> floatEntry
+        <> "], savedFullscreen = fromList [WindowKey "
+        <> keyLit
+        <> "], savedSpawnedOnce = fromList ["
+        <> keyLit
+        <> "]"
+        <> padsField
+        <> "}"
+    )
+
+adversarialSavedLayout :: Gen String
+adversarialSavedLayout =
+  frequency
+    [ (2, pure "Tall {tallNMaster = 1, tallRatioIncrement = 1 % 0, tallRatio = 1 % 2}")
+    , (2, pure "Tall {tallNMaster = 1, tallRatioIncrement = 3 % 100, tallRatio = 1 % (-0)}")
+    , (2, pure "Choose CL (Tall {tallNMaster = 1, tallRatioIncrement = 0 % 0, tallRatio = 1 % 2}) (Choose CL (Mirror (Tall {tallNMaster = 1, tallRatioIncrement = 3 % 100, tallRatio = 1 % (-3)})) Full)")
+    , (3, show <$> messaged defaultLayout >>= mutateOnce)
+    ,
+      ( 3
+      , do
+          depth <- chooseInt (1, 1000)
+          closeCount <- oneof [pure depth, chooseInt (0, depth)]
+          core <-
+            elements
+              [ "Full"
+              , show defaultLayout
+              , "Tall {tallNMaster = 1, tallRatioIncrement = 1 % 0, tallRatio = 1 % 2}"
+              , "Bogus"
+              ]
+          pure (replicate depth '(' <> core <> replicate closeCount ')')
+      )
+    ,
+      ( 2
+      , do
+          digits <- chooseInt (30, 300)
+          den <- elements ["0", "(-0)", "1", replicate digits '9']
+          pure ("Tall {tallNMaster = 1, tallRatioIncrement = " <> replicate digits '9' <> " % " <> den <> ", tallRatio = 1 % 2}")
+      )
+    , (2, arbitrary)
+    ]
