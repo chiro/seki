@@ -6,21 +6,26 @@ module Seki.Run.RuntimeTest (tests) where
 import Control.Concurrent (forkFinally, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Exception (ErrorCall (..), IOException, finally, onException, throwIO, try)
-import Control.Monad (forM_)
+import Control.Monad (forM_, replicateM_)
 import Data.Binary.Get qualified as Get
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as Lazy
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Data.Word (Word32)
+import Data.Maybe (mapMaybe)
+import Data.Word (Word16, Word32)
 import Foreign.C.Error (Errno (..), eAGAIN, eWOULDBLOCK)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.IO.Exception (IOException (..))
 import Seki.Internal.Core.Geometry (GeometryError (..), Point (..), mkRect, mkSize)
 import Seki.Internal.Input
+import Seki.Protocol.RiverLayerShellV1 qualified as LayerShell
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.RiverXkbBindingsV1 qualified as Xkb
+import Seki.Protocol.Viewporter qualified as Viewporter
+import Seki.Protocol.Wayland qualified as Wayland
+import Seki.Run.Backdrop (RiverOutputBackdrop (..))
 import Seki.Run.External qualified as External
 import Seki.Run.Input qualified as InputState
 import Seki.Run.Inventory (
@@ -74,7 +79,9 @@ import Seki.Run.Runtime (
   RenderOutcome (..),
   RiverExit (..),
   RiverInputSnapshot (..),
+  RiverKeyBindingState (..),
   RiverLayerFocus (..),
+  RiverPointerBindingState (..),
   RiverRuntimeError (..),
   RiverRuntimeHandlers (..),
   RiverRuntimeSnapshot (..),
@@ -101,9 +108,9 @@ import Seki.Run.Xkb (RiverKeyBinding (..), RiverXkbBootstrapError (..))
 import Seki.Run.XkbConfig
 import Seki.Wire.Arguments (fixedFromRaw, putArray, putFixed, putInt, putNewId, putObject, putString, putUint)
 import Seki.Wire.Arguments qualified as SekiArguments
-import Seki.Wire.Binding (RequestEncoder (..))
+import Seki.Wire.Binding (Interface, RequestEncoder (..))
 import Seki.Wire.Connection (ConnectionError (..), dispatchNextEvent, submitRequest)
-import Seki.Wire.Connection.ObjectTable (ObjectTableError (..), defaultObjectLimit, makeObjectLimit, objectId)
+import Seki.Wire.Connection.ObjectTable (Object, ObjectTableError (..), defaultObjectLimit, makeObjectLimit, objectId)
 import Seki.Wire.Connection.Registry (RegistryError (..), globalNameFromWord)
 import Seki.Wire.Connection.Request (RequestPreparationError (..))
 import Seki.Wire.Transport (ConnectionTarget (..), OwnedFd, ReceivedChunk (..), Transport, closeTransport, receiveChunk)
@@ -142,6 +149,9 @@ tests =
     , testCase "rejects window interactions for untracked windows" testUnknownInteraction
     , testCase "promotes inventory failures before user event delivery" testInventoryFailure
     , testCase "promotes window-node acquisition failures" testNodeAcquisitionFailure
+    , testCase "withholds the creation callback when any child request fails" testFailedCreation
+    , testCase "a failed destructor ends the runtime and leaves the rest of the teardown unsent" testFailedTeardown
+    , testCase "a failed wl_output release ends the runtime after the output's own destructors" testFailedOutputRelease
     , testCase "owns per-seat XKB binding objects" testSeatBindingLifecycle
     , testCase "owns per-seat pointer bindings and passes the hovered window with a press" testPointerBindingLifecycle
     , testCase "owns one layer-shell output per output and plans with its usable area" testOutputLayerShellLifecycle
@@ -592,6 +602,183 @@ testNodeAcquisitionFailure =
       result -> assertFailure ("expected node-acquisition error, got: " <> show result)
     assertEqual "failed creation withheld" 0 =<< readIORef deliveredCreations
     expectMockSuccess mockDone
+
+-- | Boot with the globals that give every output a backdrop.
+bootWithBackdrop :: FrameReader -> Transport -> IO ObjectId
+bootWithBackdrop reader peer = do
+  (registryId, callbackId) <- receiveStartupRequests reader peer
+  sendFrames
+    peer
+    [ registryGlobalFrame registryId 7 "river_window_manager_v1" 4
+    , registryGlobalFrame registryId 8 "river_xkb_bindings_v1" 3
+    , registryGlobalFrame registryId 9 "river_layer_shell_v1" 1
+    , registryGlobalFrame registryId 10 "wl_compositor" 4
+    , registryGlobalFrame registryId 11 "wp_viewporter" 1
+    , registryGlobalFrame registryId 12 "wp_single_pixel_buffer_manager_v1" 1
+    , callbackDoneFrame callbackId 97
+    ]
+  (managerId, _, _) <- receiveRuntimeBinds reader peer
+  -- Three backdrop binds and the transparent buffer.
+  replicateM_ 4 (receiveFrame reader peer)
+  pure managerId
+
+-- | Two key bindings and one pointer binding, so a seat has four children with its layer-shell seat.
+boundHandlers :: RiverWindowManagerHandlers -> RiverRuntimeHandlers
+boundHandlers protocol =
+  (runtimeHandlers (\_ -> pure ()))
+    { riverProtocolHandlers = protocol
+    , riverKeyBindings = [RiverKeyBinding keysym (River.RiverSeatV1ModifiersFlags 64) Nothing | keysym <- [0x71, 0x72]]
+    , riverPointerBindings = [RiverPointerBinding 0x110 (River.RiverSeatV1ModifiersFlags 64)]
+    }
+
+{- | Each limit admits the bootstrap objects, the new object, and a prefix of
+its children, so every child request fails in turn.
+-}
+testFailedCreation :: Assertion
+testFailedCreation =
+  forM_ [("window", 6, 1), ("output", 7, 5), ("seat", 8, 4)] $ \(label, newOpcode, children) ->
+    forM_ [0 .. children - 1] $ \admitted ->
+      withRuntimePair $ \target peer -> do
+        let context = label <> " with " <> show admitted <> " children"
+        created <- newIORef (0 :: Int)
+        limit <- expectRight (makeObjectLimit (11 + admitted))
+        mockDone <- runMock $ flip onException (closeTransport peer) $ do
+          reader <- newFrameReader
+          managerId <- bootWithBackdrop reader peer
+          object <- requireObjectId 0xff000090
+          sendFrames peer [encodedFrame managerId (Opcode newOpcode) (putNewId object)]
+          replicateM_ admitted (receiveFrame reader peer)
+          expectClosed peer
+        let count _ = modifyIORef' created (+ 1)
+            handlers =
+              boundHandlers
+                (protocolHandlers (\_ -> pure ()))
+                  { handleRiverWindowCreated = count
+                  , handleRiverOutputCreated = count
+                  , handleRiverSeatCreated = count
+                  }
+        session <- expectRight =<< openRiverSessionAt target limit handlers
+        expectRequestFailure context =<< runRiverSession session
+        expectMockSuccess mockDone
+        assertEqual (context <> ": creation callbacks") 0 =<< readIORef created
+
+{- | The creation callback destroys one child early, so the runtime's own
+destructor for it fails when river removes the parent.
+-}
+testFailedTeardown :: Assertion
+testFailedTeardown = do
+  failedTeardown "window node" 6 1 $ \session -> do
+    windows <- riverInventoryWindows <$> readRiverInventory session
+    pure [([], destroy session River.riverNodeV1Interface node River.encodeRiverNodeV1Destroy) | Just node <- map riverWindowNode windows]
+  failedTeardown "output backdrop" 7 5 $ \session -> do
+    outputs <- riverInventoryOutputs <$> readRiverInventory session
+    pure [([], destroy session Viewporter.wpViewportInterface (backdropViewport backdrop) Viewporter.encodeWpViewportDestroy) | Just backdrop <- map riverOutputBackdrop outputs]
+  failedTeardown "output layer shell" 7 5 $ \session -> do
+    outputs <- riverInventoryOutputs <$> readRiverInventory session
+    pure
+      [ ( [objectId (backdropViewport backdrop), objectId (backdropNode backdrop), objectId (backdropShellSurface backdrop), objectId (backdropSurface backdrop)]
+        , destroy session LayerShell.riverLayerShellOutputV1Interface layerShell LayerShell.encodeRiverLayerShellOutputV1Destroy
+        )
+      | output <- outputs
+      , Just backdrop <- [riverOutputBackdrop output]
+      , Just layerShell <- [riverOutputLayerShell output]
+      ]
+  forM_ [0 .. 3] $ \child ->
+    failedTeardown ("seat child " <> show child) 8 4 $ \session -> do
+      seats <- readRiverSeatBindings session
+      pure
+        [ (map fst (take child children), snd (children !! child))
+        | seat <- seats
+        , let children =
+                [(objectId key, destroy session Xkb.riverXkbBindingV1Interface key Xkb.encodeRiverXkbBindingV1Destroy) | key <- map riverKeyBindingObject (riverSeatKeyBindings seat)]
+                  <> [(objectId pointer, destroy session River.riverPointerBindingV1Interface pointer River.encodeRiverPointerBindingV1Destroy) | pointer <- map riverPointerBindingObject (riverSeatPointerBindings seat)]
+                  <> [(objectId (riverSeatLayerShell seat), destroy session LayerShell.riverLayerShellSeatV1Interface (riverSeatLayerShell seat) LayerShell.encodeRiverLayerShellSeatV1Destroy)]
+        ]
+ where
+  destroy :: RiverSession -> Interface interface -> Object interface -> RequestEncoder OwnedFd -> IO ()
+  destroy session interface object request =
+    expectRight =<< submitRequest (waylandConnection (riverWaylandSession session)) interface object request
+
+-- | The chosen child is destroyed early; the listed objects are the ones whose destructors still precede it.
+failedTeardown :: String -> Word16 -> Int -> (RiverSession -> IO [([ObjectId], IO ())]) -> Assertion
+failedTeardown label newOpcode children choose =
+  withRuntimePair $ \target peer -> do
+    opened <- newEmptyMVar
+    preceding <- newEmptyMVar
+    mockDone <- runMock $ flip onException (closeTransport peer) $ do
+      reader <- newFrameReader
+      managerId <- bootWithBackdrop reader peer
+      object <- requireObjectId 0xff000090
+      sendFrames peer [encodedFrame managerId (Opcode newOpcode) (putNewId object)]
+      -- The children, then the early destructor.
+      replicateM_ (children + 1) (receiveFrame reader peer)
+      sendFrames peer [encodedFrame object (Opcode 0) (pure ())]
+      expected <- takeMVar preceding
+      forM_ expected $ \sender -> receiveExpectedRequest reader peer sender (Opcode 0) (pure ())
+      expectClosed peer
+    let destroyEarly _ =
+          readMVar opened >>= choose >>= \case
+            [(expected, early)] -> putMVar preceding expected >> early
+            _ -> assertFailure (label <> ": expected one child to destroy")
+        handlers =
+          boundHandlers
+            (protocolHandlers (\_ -> pure ()))
+              { handleRiverWindowCreated = destroyEarly
+              , handleRiverOutputCreated = destroyEarly
+              , handleRiverSeatCreated = destroyEarly
+              }
+    session <- expectRight =<< openRiverSessionAt target defaultObjectLimit handlers
+    putMVar opened session
+    expectRequestFailure label =<< runRiverSession session
+    expectMockSuccess mockDone
+
+{- | The position event's callback releases the @wl_output@ early, so the
+runtime's own release fails when river removes the output.
+-}
+testFailedOutputRelease :: Assertion
+testFailedOutputRelease =
+  withRuntimePair $ \target peer -> do
+    opened <- newEmptyMVar
+    outputId <- requireObjectId 0xff000090
+    mockDone <- runMock $ flip onException (closeTransport peer) $ do
+      reader <- newFrameReader
+      (registryId, callbackId) <- receiveStartupRequests reader peer
+      sendFrames
+        peer
+        [ registryGlobalFrame registryId 7 "river_window_manager_v1" 4
+        , registryGlobalFrame registryId 8 "river_xkb_bindings_v1" 3
+        , registryGlobalFrame registryId 9 "river_layer_shell_v1" 1
+        , registryGlobalFrame registryId 56 "wl_output" 4
+        , callbackDoneFrame callbackId 97
+        ]
+      (managerId, _, layerShellId) <- receiveRuntimeBinds reader peer
+      sendFrames peer [encodedFrame managerId (Opcode 7) (putNewId outputId)]
+      layerShellOutputId <- receiveLayerShellOutputRequest reader peer layerShellId outputId
+      sendFrames peer [encodedFrame outputId (Opcode 1) (putUint 56)]
+      wlOutputId <- receiveGlobalBind reader peer "wl_output" 56 "wl_output" 4
+      sendFrames peer [encodedFrame outputId (Opcode 2) (putInt 0 >> putInt 0)]
+      receiveExpectedRequest reader peer wlOutputId (Opcode 0) (pure ())
+      sendFrames peer [encodedFrame outputId (Opcode 0) (pure ())]
+      receiveExpectedRequest reader peer layerShellOutputId (Opcode 0) (pure ())
+      receiveExpectedRequest reader peer outputId (Opcode 0) (pure ())
+      expectClosed peer
+    let releaseEarly _ = \case
+          River.RiverOutputV1Position _ _ -> do
+            session <- readMVar opened
+            outputs <- riverInventoryOutputs <$> readRiverInventory session
+            forM_ (mapMaybe riverOutputWlOutput outputs) $ \wlOutput ->
+              expectRight =<< submitRequest (waylandConnection (riverWaylandSession session)) Wayland.wlOutputInterface wlOutput Wayland.encodeWlOutputRelease
+          _ -> pure ()
+        handlers = (runtimeHandlers (\_ -> pure ())){riverProtocolHandlers = (protocolHandlers (\_ -> pure ())){handleRiverOutputEvent = releaseEarly}}
+    session <- expectRight =<< openRiverSessionAt target defaultObjectLimit handlers
+    putMVar opened session
+    expectRequestFailure "wl_output release" =<< runRiverSession session
+    expectMockSuccess mockDone
+
+expectRequestFailure :: String -> Either RiverRuntimeError RiverExit -> Assertion
+expectRequestFailure label = \case
+  Left (RiverRuntimeConnectionError (ConnectionRequestError _)) -> pure ()
+  result -> assertFailure (label <> ": expected a request failure, got " <> show result)
 
 testSeatBindingLifecycle :: Assertion
 testSeatBindingLifecycle =

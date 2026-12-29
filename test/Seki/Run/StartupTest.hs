@@ -6,7 +6,7 @@ module Seki.Run.StartupTest (tests) where
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, onException, try)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
 import Data.Text (Text)
@@ -31,8 +31,8 @@ import Seki.Wire.Arguments (
   runCompleteArgumentDecoder,
  )
 import Seki.Wire.Codec (decodeFrame, encodeFrame)
-import Seki.Wire.Connection (DispatchResult (..), dispatchNextEvent)
-import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, objectId)
+import Seki.Wire.Connection (ConnectionError (..), DispatchResult (..), dispatchNextEvent)
+import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, makeObjectLimit, objectId)
 import Seki.Wire.Connection.Registry (
   GlobalAnnouncement (..),
   RegistryError (..),
@@ -61,6 +61,7 @@ tests =
     [ testCase "synchronizes the initial registry and retains live updates" testRegistrySync
     , testCase "rejects an invalid registry announcement" testInvalidRegistryEvent
     , testCase "rejects EOF before the sync barrier" testEofBeforeSync
+    , testCase "closes the connection when a startup request fails" testStartupRequestFailure
     ]
 
 testRegistrySync :: Assertion
@@ -123,6 +124,21 @@ testEofBeforeSync =
       closeTransport peer
     expectStartupLeft WaylandRegistrySyncFinished =<< openWaylandSessionAt target defaultObjectLimit
     expectMockSuccess mockDone
+
+-- | One object leaves no room for the registry, and two leave none for the sync callback.
+testStartupRequestFailure :: Assertion
+testStartupRequestFailure =
+  forM_ [(1, 0), (2, 1)] $ \(limitValue, sent) ->
+    withStartupPair $ \target peer -> do
+      limit <- expectRight (makeObjectLimit limitValue)
+      openWaylandSessionAt target limit >>= \case
+        Left (WaylandStartupConnectionError (ConnectionRequestError _)) -> pure ()
+        Left errorValue -> assertFailure ("unexpected startup error: " <> show errorValue)
+        Right _ -> assertFailure "expected a startup error"
+      _ <- expectFrames sent =<< receiveBytes peer (12 * sent)
+      receiveChunk peer 8 >>= \case
+        Right Nothing -> pure ()
+        _ -> assertFailure "the connection stayed open after a failed startup"
 
 receiveStartupRequests :: Transport -> IO (ObjectId, ObjectId)
 receiveStartupRequests peer = do
