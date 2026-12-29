@@ -103,8 +103,9 @@ import Seki.Wire.Arguments (fixedFromRaw, putArray, putFixed, putInt, putNewId, 
 import Seki.Wire.Arguments qualified as SekiArguments
 import Seki.Wire.Binding (RequestEncoder (..))
 import Seki.Wire.Connection (ConnectionError (..), dispatchNextEvent, submitRequest)
-import Seki.Wire.Connection.ObjectTable (defaultObjectLimit, makeObjectLimit, objectId)
+import Seki.Wire.Connection.ObjectTable (ObjectTableError (..), defaultObjectLimit, makeObjectLimit, objectId)
 import Seki.Wire.Connection.Registry (RegistryError (..), globalNameFromWord)
+import Seki.Wire.Connection.Request (RequestPreparationError (..))
 import Seki.Wire.Transport (ConnectionTarget (..), OwnedFd, ReceivedChunk (..), Transport, closeTransport, receiveChunk)
 import Seki.Wire.Types (ObjectId, Opcode (..), RawFrame (..))
 import System.Posix.IO.ByteString (fdWrite)
@@ -123,6 +124,8 @@ tests =
     , testCase "retired libinput requests do not exhaust admission (device removal)" (testRetiredLibinputRequests False 257)
     , testCase "retired libinput requests do not exhaust admission (facet removal)" (testRetiredLibinputRequests True 257)
     , testCase "a device removal survives river's libinput removal that follows it" testDeviceRemovalWithLibinputRemoval
+    , testCase "libinput settings with unknown support are sent and settled by river" testUnknownLibinputSupport
+    , testCase "a custom curve whose config cannot be allocated is unavailable" testCurveAllocationFailure
     , testCase "XKB retains two distinct keyboards with empty rules" testTwoXkbKeyboards
     , testCase "XKB synthetic v1/v2/v3 batching, feedback and scrolllock gate" (mapM_ testXkbConfig [1, 2, 3])
     , testCase "libinput full synthetic peer surface and acknowledgements v1/v2" (mapM_ (\v -> mapM_ (testLibinput False v) [0, 1, 2]) [1, 2])
@@ -1641,6 +1644,59 @@ testCustomLibinput version outcome = withRuntimePair $ \target peer -> do
       if outcome == 3
         then assertEqual "removed generation released before late result" [] (Map.elems (InputState.inputDevices inventory))
         else assertEqual "only final acknowledgement applies custom configuration" [case outcome of { 0 -> InputState.SettingApplied; 1 -> InputState.SettingUnsupported; 4 -> InputState.SettingUnavailable; _ -> InputState.SettingRejectedInvalid }] [InputState.settingOutcome result | device <- Map.elems (InputState.inputDevices inventory), result <- Map.elems (InputState.inputResults device)]
+
+-- | The device never reports tap support and reports a scroll method bit that seki does not know.
+testUnknownLibinputSupport :: Assertion
+testUnknownLibinputSupport = withRuntimePair $ \target peer -> do
+  patternValue <- expectRight (compileDevicePattern "*")
+  mockDone <- runMock $ flip onException (closeTransport peer) $ do
+    reader <- newFrameReader
+    (manager, device) <- announceLibinputDevice reader peer (Opcode 39) (putUint 15)
+    tapResult <- receiveLibinputRequest reader peer device (Opcode 2) (putUint 1)
+    scrollResult <- receiveLibinputRequest reader peer device (Opcode 16) (putUint 4)
+    sendFrames peer [encodedFrame tapResult (Opcode 1) (pure ()), encodedFrame scrollResult (Opcode 0) (pure ()), encodedFrame manager (Opcode 2) (pure ())]
+    receiveSequenceCompletion reader peer manager (Opcode 2)
+    closeTransport peer
+  session <- expectRight =<< openRiverSessionAt target defaultObjectLimit ((runtimeHandlers (\_ -> pure ())){riverInputRules = [InputRule patternValue Nothing [Tap True, ScrollMethod ScrollOnButton]]})
+  assertEqual "clean EOF" (Right RiverEnded) =<< runRiverSession session
+  expectMockSuccess mockDone
+  settingOutcomes session >>= assertEqual "river's results settle both settings" [(TapKey, InputState.SettingUnsupported), (ScrollMethodKey, InputState.SettingApplied)]
+
+testCurveAllocationFailure :: Assertion
+testCurveAllocationFailure = withRuntimePair $ \target peer -> do
+  patternValue <- expectRight (compileDevicePattern "*")
+  -- The device and its sync callback fill the table, so the curve config is one object too many.
+  limit <- expectRight (makeObjectLimit 11)
+  mockDone <- runMock $ do
+    reader <- newFrameReader
+    announceLibinputDevice reader peer (Opcode 20) (putUint 7)
+  let settings = [Acceleration (AccelerationCurves [AccelCurve CurveMotion 0.5 [0, 1, 2]])]
+  session <- expectRight =<< openRiverSessionAt target limit ((runtimeHandlers (\_ -> pure ())){riverInputRules = [InputRule patternValue Nothing settings]})
+  assertEqual "the failed request ends the session" (Left (RiverRuntimeConnectionError (ConnectionRequestError (RequestObjectError (ObjectLimitExceeded 11))))) =<< runRiverSession session
+  _ <- expectMockSuccess mockDone
+  settingOutcomes session >>= assertEqual "the setting does not stay pending" [(AccelerationKey, InputState.SettingUnavailable)]
+
+-- | Bring up one ready pointer that reports a single libinput support event.
+announceLibinputDevice :: FrameReader -> Transport -> Opcode -> SekiArguments.ArgumentEncoder () () -> IO (ObjectId, ObjectId)
+announceLibinputDevice reader peer supportEvent support = do
+  (registry, callback) <- receiveStartupRequests reader peer
+  sendFrames peer [registryGlobalFrame registry 7 "river_window_manager_v1" 4, registryGlobalFrame registry 8 "river_xkb_bindings_v1" 3, registryGlobalFrame registry 9 "river_layer_shell_v1" 1, registryGlobalFrame registry 10 "river_input_manager_v1" 2, registryGlobalFrame registry 11 "river_libinput_config_v1" 2, callbackDoneFrame callback 1]
+  input <- receiveGlobalBind reader peer "generic first" 10 "river_input_manager_v1" 2
+  libinput <- receiveGlobalBind reader peer "libinput second" 11 "river_libinput_config_v1" 2
+  (manager, _, _) <- receiveRuntimeBinds reader peer
+  _ <- recordInputWakes reader manager
+  generic <- requireObjectId 0xff000001
+  device <- requireObjectId 0xff000002
+  sendFrames peer [encodedFrame input (Opcode 1) (putNewId generic), encodedFrame generic (Opcode 1) (putUint 1), encodedFrame generic (Opcode 2) (putString "touchpad"), encodedFrame generic (Opcode 3) (pure ()), encodedFrame libinput (Opcode 1) (putNewId device), encodedFrame device (Opcode 1) (putObject generic), encodedFrame device supportEvent support]
+  absence <- receiveFrame reader peer >>= decodeNewId
+  sendFrames peer [callbackDoneFrame absence 2, encodedFrame device (Opcode 55) (pure ())]
+  pure (manager, device)
+
+settingOutcomes :: RiverSession -> IO [(SettingKey, InputState.SettingOutcome)]
+settingOutcomes session =
+  readRiverInputSnapshot session >>= \case
+    InputUnavailable _ -> assertFailure "missing inventory"
+    InputAvailable inventory -> pure [(key, InputState.settingOutcome result) | device <- Map.elems (InputState.inputDevices inventory), (key, result) <- Map.toList (InputState.inputResults device)]
 
 testXkbConfig :: Word32 -> Assertion
 testXkbConfig version = withRuntimePair $ \target peer -> do
