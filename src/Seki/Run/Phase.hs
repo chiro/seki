@@ -1,5 +1,4 @@
 {-# LANGUAGE GADTs #-}
-{-# LANGUAGE LambdaCase #-}
 
 -- | Phase-safe request plans for river manage and render sequences.
 module Seki.Run.Phase (
@@ -44,6 +43,8 @@ module Seki.Run.Phase (
 )
 where
 
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.Foldable (for_)
 import Data.Int (Int32)
 import Data.Sequence (Seq, (><))
 import Data.Sequence qualified as Seq
@@ -108,14 +109,10 @@ runRenderM = runPhaseM
 
 runPhaseM :: Connection -> PhaseM phase a -> IO (Either ConnectionError a)
 runPhaseM connection (PhaseM (PhasePlan requests result)) =
-  submitAll requests
- where
-  submitAll remaining = case Seq.viewl remaining of
-    Seq.EmptyL -> pure (Right result)
-    PlannedRequest interface object request Seq.:< rest ->
-      submitRequest connection interface object request >>= \case
-        Left errorValue -> pure (Left errorValue)
-        Right () -> submitAll rest
+  runExceptT $ do
+    for_ requests $ \(PlannedRequest interface object request) ->
+      ExceptT (submitRequest connection interface object request)
+    pure result
 
 phaseRequest ::
   Interface interface ->

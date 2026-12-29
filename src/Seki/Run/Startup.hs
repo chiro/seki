@@ -15,6 +15,9 @@ module Seki.Run.Startup (
 where
 
 import Control.Exception (mask, onException)
+import Control.Monad (unless)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Seki.Protocol.Wayland qualified as Wayland
 import Seki.Wire.Connection (
@@ -101,12 +104,12 @@ initializeSession ::
   Connection ->
   Object Wayland.WlDisplay ->
   IO (Either WaylandStartupError WaylandSession)
-initializeSession connection display = do
-  registerEventRoute connection Wayland.wlDisplayInterface display (wlDisplayEventRoute (\_ _ -> pure ())) >>= \case
-    Left errorValue -> pure (Left (WaylandStartupConnectionError errorValue))
-    Right () -> do
-      catalogState <- newIORef (Right emptyGlobalCatalog)
-      registryResult <-
+initializeSession connection display =
+  runExceptT $ do
+    connectionStep (registerEventRoute connection Wayland.wlDisplayInterface display (wlDisplayEventRoute (\_ _ -> pure ())))
+    catalogState <- lift (newIORef (Right emptyGlobalCatalog))
+    registry <-
+      connectionStep $
         submitNewObjectRequestWithRoute
           connection
           Wayland.wlDisplayInterface
@@ -115,34 +118,28 @@ initializeSession connection display = do
           1
           (Wayland.encodeWlDisplayGetRegistry . objectId)
           (eventRoute Wayland.decodeWlRegistryEvent (updateCatalog catalogState))
-      case registryResult of
-        Left errorValue -> pure (Left (WaylandStartupConnectionError errorValue))
-        Right registry -> do
-          synchronized <- newIORef False
-          callbackResult <-
-            submitNewObjectRequestWithRoute
-              connection
-              Wayland.wlDisplayInterface
-              display
-              Wayland.wlCallbackInterface
-              1
-              (Wayland.encodeWlDisplaySync . objectId)
-              (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> writeIORef synchronized True))
-          case callbackResult of
-            Left errorValue -> pure (Left (WaylandStartupConnectionError errorValue))
-            Right _ -> do
-              waitForRegistrySync connection catalogState synchronized >>= \case
-                Left errorValue -> pure (Left errorValue)
-                Right () ->
-                  pure
-                    ( Right
-                        WaylandSession
-                          { waylandConnection = connection
-                          , waylandDisplay = display
-                          , waylandRegistry = registry
-                          , waylandCatalogState = catalogState
-                          }
-                    )
+    synchronized <- lift (newIORef False)
+    _ <-
+      connectionStep $
+        submitNewObjectRequestWithRoute
+          connection
+          Wayland.wlDisplayInterface
+          display
+          Wayland.wlCallbackInterface
+          1
+          (Wayland.encodeWlDisplaySync . objectId)
+          (eventRoute Wayland.decodeWlCallbackEvent (\_ _ -> writeIORef synchronized True))
+    waitForRegistrySync connection catalogState synchronized
+    pure
+      WaylandSession
+        { waylandConnection = connection
+        , waylandDisplay = display
+        , waylandRegistry = registry
+        , waylandCatalogState = catalogState
+        }
+
+connectionStep :: IO (Either ConnectionError value) -> ExceptT WaylandStartupError IO value
+connectionStep = withExceptT WaylandStartupConnectionError . ExceptT
 
 updateCatalog ::
   IORef (Either RegistryError GlobalCatalog) ->
@@ -158,16 +155,11 @@ waitForRegistrySync ::
   Connection ->
   IORef (Either RegistryError GlobalCatalog) ->
   IORef Bool ->
-  IO (Either WaylandStartupError ())
+  ExceptT WaylandStartupError IO ()
 waitForRegistrySync connection catalogState synchronized =
-  dispatchNextEvent connection >>= \case
-    Left errorValue -> pure (Left (WaylandStartupConnectionError errorValue))
-    Right DispatchFinished -> pure (Left WaylandRegistrySyncFinished)
-    Right (EventDispatched _) -> do
-      readIORef catalogState >>= \case
-        Left errorValue -> pure (Left (WaylandRegistrySyncError errorValue))
-        Right _ -> do
-          reached <- readIORef synchronized
-          if reached
-            then pure (Right ())
-            else waitForRegistrySync connection catalogState synchronized
+  connectionStep (dispatchNextEvent connection) >>= \case
+    DispatchFinished -> throwE WaylandRegistrySyncFinished
+    EventDispatched _ -> do
+      _ <- withExceptT WaylandRegistrySyncError (ExceptT (readIORef catalogState))
+      reached <- lift (readIORef synchronized)
+      unless reached (waitForRegistrySync connection catalogState synchronized)
