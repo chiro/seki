@@ -1,10 +1,12 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | A scripted river compositor on a socket pair, for runtime tests.
 module Seki.Run.MockRiver (
   FrameReader,
   newFrameReader,
+  acceptDescriptors,
   recordInputWakes,
   awaitInputWake,
   receiveFrame,
@@ -26,6 +28,8 @@ module Seki.Run.MockRiver (
   encodedFrame,
   encodedPayload,
   sendFrames,
+  runtimeHandlers,
+  protocolHandlers,
   runMock,
   expectMockSuccess,
   withRuntimePair,
@@ -46,12 +50,15 @@ import Control.Exception (SomeException, bracket, onException, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Word (Word32)
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, defaultProtocol, socketPair, withFdSocket)
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Run.Pointer (RiverPointerBinding (..))
+import Seki.Run.River (RiverWindowManagerHandlers (..))
+import Seki.Run.Runtime (ManageOutcome (..), RenderOutcome (..), RiverRuntimeHandlers (..))
 import Seki.Run.Xkb (RiverKeyBinding (..))
 import Seki.Wire.Arguments (
   ArgumentEncoder,
@@ -68,6 +75,7 @@ import Seki.Wire.Binding (DynamicNewId (..), getDynamicNewId)
 import Seki.Wire.Codec (decodeFrame, encodeFrame)
 import Seki.Wire.Transport (
   ConnectionTarget (InheritedSocket),
+  OwnedFd,
   ReceivedChunk (..),
   Transport,
   closeTransport,
@@ -80,15 +88,22 @@ import System.Posix.IO (closeFd, dup)
 import System.Posix.Types (Fd (..))
 import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure)
 
-data FrameReader = FrameReader (IORef ByteString) (IORef (Maybe ObjectId)) (IORef Int)
+data FrameReader = FrameReader (IORef ByteString) (IORef (Maybe ObjectId)) (IORef Int) (IORef (Maybe [OwnedFd]))
 
 newFrameReader :: IO FrameReader
-newFrameReader = FrameReader <$> newIORef ByteString.empty <*> newIORef Nothing <*> newIORef 0
+newFrameReader = FrameReader <$> newIORef ByteString.empty <*> newIORef Nothing <*> newIORef 0 <*> newIORef Nothing
 
 receiveFrame :: FrameReader -> Transport -> IO RawFrame
+
+-- | Let requests carry descriptors from now on. The result takes the ones received so far.
+acceptDescriptors :: FrameReader -> IO (IO [OwnedFd])
+acceptDescriptors (FrameReader _ _ _ descriptors) = do
+  writeIORef descriptors (Just [])
+  pure (fromMaybe [] <$> atomicModifyIORef' descriptors (Just [],))
+
 recordInputWakes :: FrameReader -> ObjectId -> IO (IO Int)
-recordInputWakes (FrameReader _ manager count) object = writeIORef manager (Just object) >> pure (readIORef count)
-receiveFrame reader@(FrameReader _ manager count) peer = do
+recordInputWakes (FrameReader _ manager count _) object = writeIORef manager (Just object) >> pure (readIORef count)
+receiveFrame reader@(FrameReader _ manager count _) peer = do
   frame <- receiveRawFrame reader peer
   inputManager <- readIORef manager
   if Just (rawFrameSender frame) == inputManager && rawFrameOpcode frame == Opcode 3 && ByteString.null (rawFramePayload frame)
@@ -96,7 +111,7 @@ receiveFrame reader@(FrameReader _ manager count) peer = do
     else pure frame
 
 awaitInputWake :: FrameReader -> Transport -> IO ()
-awaitInputWake reader@(FrameReader _ manager count) peer = do
+awaitInputWake reader@(FrameReader _ manager count _) peer = do
   observed <- readIORef count
   if observed > 0
     then pure ()
@@ -109,19 +124,22 @@ awaitInputWake reader@(FrameReader _ manager count) peer = do
       modifyIORef' count (+ 1)
 
 receiveRawFrame :: FrameReader -> Transport -> IO RawFrame
-receiveRawFrame reader@(FrameReader buffered _ _) peer = do
+receiveRawFrame reader@(FrameReader buffered _ _ descriptors) peer = do
   bytes <- readIORef buffered
   case decodeFrame bytes of
     Right (DecodedFrame frame suffix) -> writeIORef buffered suffix >> pure frame
     Right (NeedMoreBytes needed) -> do
       receiveChunk peer (max 8 needed) >>= \case
         Right (Just chunk)
-          | null (receivedFds chunk) -> do
-              writeIORef buffered (bytes <> receivedBytes chunk)
-              receiveRawFrame reader peer
-          | otherwise -> assertFailure "unexpected descriptors"
+          | null (receivedFds chunk) -> continue bytes chunk
+          | otherwise ->
+              readIORef descriptors >>= \case
+                Nothing -> assertFailure "unexpected descriptors"
+                Just accepted -> writeIORef descriptors (Just (accepted <> receivedFds chunk)) >> continue bytes chunk
         _ -> assertFailure "unexpected mock receive result"
     Left errorValue -> assertFailure ("unexpected frame error: " <> show errorValue)
+ where
+  continue bytes chunk = writeIORef buffered (bytes <> receivedBytes chunk) >> receiveRawFrame reader peer
 
 receiveStartupRequests :: FrameReader -> Transport -> IO (ObjectId, ObjectId)
 receiveStartupRequests reader peer = do
@@ -388,3 +406,34 @@ readUntil reader peer manager opcode = do
   if rawFrameSender frame == manager && rawFrameOpcode frame == Opcode (fromIntegral opcode)
     then pure []
     else (frame :) <$> readUntil reader peer manager opcode
+
+runtimeHandlers ::
+  (River.RiverWindowManagerV1Event OwnedFd -> IO ()) ->
+  RiverRuntimeHandlers
+runtimeHandlers managerHandler =
+  RiverRuntimeHandlers
+    { riverInputRules = []
+    , riverExternalIngress = Nothing
+    , riverProtocolHandlers = protocolHandlers managerHandler
+    , riverKeyBindings = []
+    , riverPointerBindings = []
+    , handleRiverPointerBindingEvent = \_ _ _ -> pure ()
+    , handleRiverKeyBindingEvent = \_ _ _ -> pure ()
+    , riverSequenceRecorder = Nothing
+    , prepareRiverManagePlan = \_ -> pure (pure KeepManaging)
+    , prepareRiverRenderPlan = \_ -> pure (pure (RenderOutcome False))
+    }
+
+protocolHandlers ::
+  (River.RiverWindowManagerV1Event OwnedFd -> IO ()) ->
+  RiverWindowManagerHandlers
+protocolHandlers managerHandler =
+  RiverWindowManagerHandlers
+    { handleRiverWindowManagerEvent = const managerHandler
+    , handleRiverWindowCreated = \_ -> pure ()
+    , handleRiverWindowEvent = \_ _ -> pure ()
+    , handleRiverOutputCreated = \_ -> pure ()
+    , handleRiverOutputEvent = \_ _ -> pure ()
+    , handleRiverSeatCreated = \_ -> pure ()
+    , handleRiverSeatEvent = \_ _ -> pure ()
+    }

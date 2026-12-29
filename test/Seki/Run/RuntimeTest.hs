@@ -51,6 +51,7 @@ import Seki.Run.MockRiver (
   expectRight,
   handshake,
   newFrameReader,
+  protocolHandlers,
   receiveExpectedRequest,
   receiveFrame,
   receiveGlobalBind,
@@ -67,6 +68,7 @@ import Seki.Run.MockRiver (
   registryGlobalFrame,
   requireObjectId,
   runMock,
+  runtimeHandlers,
   sendFrames,
   withRuntimePair,
  )
@@ -1314,37 +1316,6 @@ testLiveRegistryFailure =
       "live registry error"
       (Left (RiverRuntimeRegistryError expectedRegistryError))
       =<< runRiverSession session
-
-runtimeHandlers ::
-  (River.RiverWindowManagerV1Event OwnedFd -> IO ()) ->
-  RiverRuntimeHandlers
-runtimeHandlers managerHandler =
-  RiverRuntimeHandlers
-    { riverInputRules = []
-    , riverExternalIngress = Nothing
-    , riverProtocolHandlers = protocolHandlers managerHandler
-    , riverKeyBindings = []
-    , riverPointerBindings = []
-    , handleRiverPointerBindingEvent = \_ _ _ -> pure ()
-    , handleRiverKeyBindingEvent = \_ _ _ -> pure ()
-    , riverSequenceRecorder = Nothing
-    , prepareRiverManagePlan = \_ -> pure (pure KeepManaging)
-    , prepareRiverRenderPlan = \_ -> pure (pure (RenderOutcome False))
-    }
-
-protocolHandlers ::
-  (River.RiverWindowManagerV1Event OwnedFd -> IO ()) ->
-  RiverWindowManagerHandlers
-protocolHandlers managerHandler =
-  RiverWindowManagerHandlers
-    { handleRiverWindowManagerEvent = \_ event -> managerHandler event
-    , handleRiverWindowCreated = \_ -> pure ()
-    , handleRiverWindowEvent = \_ _ -> pure ()
-    , handleRiverOutputCreated = \_ -> pure ()
-    , handleRiverOutputEvent = \_ _ -> pure ()
-    , handleRiverSeatCreated = \_ -> pure ()
-    , handleRiverSeatEvent = \_ _ -> pure ()
-    }
 
 expectRuntimeLeft :: RiverRuntimeError -> Either RiverRuntimeError session -> Assertion
 expectRuntimeLeft expected result = case result of

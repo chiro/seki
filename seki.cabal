@@ -387,6 +387,7 @@ test-suite seki-test
     Seki.Run.IPCBoundaryTest
     Seki.Run.ExternalTest
     Seki.Run.InventoryTest
+    Seki.Run.InputSessionTest
     Seki.Run.InputTest
     Seki.Run.LibinputTest
     Seki.Run.LatencyTest
