@@ -86,19 +86,31 @@ discoverInput object inventory =
   next = inputNextGeneration inventory
   generation = InputGeneration next
 
+adjustDevice :: InputGeneration -> (InputDevice -> InputDevice) -> InputInventory -> InputInventory
+adjustDevice generation = adjustDevices [generation]
+
+adjustDevices :: [InputGeneration] -> (InputDevice -> InputDevice) -> InputInventory -> InputInventory
+adjustDevices generations update inventory = inventory{inputDevices = foldr (Map.adjust update) (inputDevices inventory) generations}
+
+mapDevices :: (InputDevice -> InputDevice) -> InputInventory -> InputInventory
+mapDevices update inventory = inventory{inputDevices = fmap update (inputDevices inventory)}
+
+setOutcome :: SettingKey -> SettingOutcome -> InputDevice -> InputDevice
+setOutcome key outcome device = device{inputResults = Map.adjust (\result -> result{settingOutcome = outcome}) key (inputResults device)}
+
 -- | Capture identities, never reusable wire IDs, for a particular sync request.
 discoveryCohort :: InputInventory -> [InputGeneration]
 discoveryCohort = Map.keys . Map.filter (\d -> inputLifecycle d == Discovering && objectVersion (inputObject d) == 1) . inputDevices
 
 finishDiscovery :: [InputGeneration] -> InputInventory -> InputInventory
-finishDiscovery cohort inventory = inventory{inputDevices = foldr (Map.adjust ready) (inputDevices inventory) cohort}
+finishDiscovery cohort = adjustDevices cohort ready
  where
   ready d
     | inputLifecycle d == Discovering, Just _ <- inputName d, Just _ <- inputType d = d{inputLifecycle = Ready}
     | otherwise = d
 
 updateInput :: InputGeneration -> Input.RiverInputDeviceV1Event fd -> InputInventory -> InputInventory
-updateInput generation event inventory = inventory{inputDevices = Map.adjust update generation (inputDevices inventory)}
+updateInput generation event = adjustDevice generation update
  where
   update d | inputLifecycle d == Removed = d
   update d = case event of
@@ -255,7 +267,7 @@ openInputSession rules wayland failed = do
                       writeIORef published (live, latest)
                       join (readIORef notify)
                   matchesToken (generation, object, desired) device = inputGeneration device == generation && inputLifecycle device == Ready && xkbObject (inputXkb device) == Just object && xkbGeneration (inputXkb device) == settingFacet desired && maybe False (\r -> settingRevision r == settingRevision desired && settingDesired r == settingDesired desired) (Map.lookup KeymapKey (inputResults device))
-                  setKeymapOutcome token outcome = modifyIORef' state (\i -> i{inputDevices = fmap (\d -> if matchesToken token d then d{inputResults = Map.adjust (\r -> r{settingOutcome = outcome}) KeymapKey (inputResults d)} else d) (inputDevices i)})
+                  setKeymapOutcome token outcome = modifyIORef' state (mapDevices (\d -> if matchesToken token d then setOutcome KeymapKey outcome d else d))
                   retireKeymap keymap = do
                     modifyIORef' keymapObjects (Map.delete (objectId keymap))
                     submitRequest connection X.riverXkbKeymapV1Interface keymap X.encodeRiverXkbKeymapV1Destroy >>= either failed pure
@@ -284,7 +296,7 @@ openInputSession rules wayland failed = do
                                               X.RiverXkbKeymapV1Success -> submitRequest connection X.riverXkbKeyboardV1Interface keyboard (X.encodeRiverXkbKeyboardV1SetKeymap (objectId keymap)) >>= either failed (const (setKeymapOutcome token SettingSent))
                                               X.RiverXkbKeymapV1Failure message -> do
                                                 setKeymapOutcome token SettingRejectedInvalid
-                                                modifyIORef' state (\i -> i{inputDevices = fmap (\d -> if matchesToken token d then d{inputXkb = (inputXkb d){xkbDiagnostics = take 16 (Text.take 1024 message : xkbDiagnostics (inputXkb d))}} else d) (inputDevices i)})
+                                                modifyIORef' state (mapDevices (\d -> if matchesToken token d then d{inputXkb = (inputXkb d){xkbDiagnostics = take 16 (Text.take 1024 message : xkbDiagnostics (inputXkb d))}} else d))
                                             retireKeymap keymap
                                             apply
                                       createdKeymap <- submitInheritedObjectRequestWithRoute connection X.riverXkbConfigV1Interface manager X.riverXkbKeymapV1Interface (\keymap -> X.encodeRiverXkbConfigV1CreateKeymap (objectId keymap) fd X.RiverXkbConfigV1KeymapFormatEnumTextV1) (eventRoute X.decodeRiverXkbKeymapV1Event response) `onException` void (closeOwnedFd fd)
@@ -315,7 +327,7 @@ openInputSession rules wayland failed = do
                       Just request ->
                         submitRequest connection X.riverXkbKeyboardV1Interface object request >>= \case
                           Left e -> failed e
-                          Right () -> modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputResults = Map.adjust (\r -> r{settingOutcome = SettingSent}) key (inputResults d)}) (inputGeneration device) (inputDevices i)})
+                          Right () -> modifyIORef' state (adjustDevice (inputGeneration device) (setOutcome key SettingSent))
                   send command = do
                     let (generation, key, request) = case command of
                           GenericRepeat gen rate delay -> (gen, RepeatInfoKey, Input.encodeRiverInputDeviceV1SetRepeatInfo rate delay)
@@ -328,7 +340,7 @@ openInputSession rules wayland failed = do
                         | inputLifecycle device == Ready ->
                             submitRequest connection Input.riverInputDeviceV1Interface (inputObject device) request >>= \case
                               Left e -> failed e
-                              Right () -> modifyIORef' state (\inventoryValue -> inventoryValue{inputDevices = Map.adjust (\d -> d{inputResults = Map.adjust (\r -> r{settingOutcome = SettingSent}) key (inputResults d)}) generation (inputDevices inventoryValue)})
+                              Right () -> modifyIORef' state (adjustDevice generation (setOutcome key SettingSent))
                       _ -> pure ()
                   connection = waylandConnection wayland
                   result = either failed (const (pure ()))
@@ -339,12 +351,12 @@ openInputSession rules wayland failed = do
                     when xenabled $ do
                       generation <- InputGeneration . subtract 1 . inputNextGeneration <$> readIORef state
                       syncInput wayland failed $ do
-                        modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> if isNothing (xkbObject (inputXkb d)) then d{inputXkb = emptyXkbFacet FacetUnavailable} else d) generation (inputDevices i)})
+                        modifyIORef' state (adjustDevice generation (\d -> if isNothing (xkbObject (inputXkb d)) then d{inputXkb = emptyXkbFacet FacetUnavailable} else d))
                         apply
                     when enabled $ do
                       generation <- InputGeneration . subtract 1 . inputNextGeneration <$> readIORef state
                       syncInput wayland failed $ do
-                        modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> if isNothing (facetObject (inputLibinput d)) then d{inputLibinput = emptyFacet FacetUnavailable} else d) generation (inputDevices i)})
+                        modifyIORef' state (adjustDevice generation (\d -> if isNothing (facetObject (inputLibinput d)) then d{inputLibinput = emptyFacet FacetUnavailable} else d))
                         apply
                     when (objectVersion object == 1) $ do
                       cohort <- discoveryCohort <$> readIORef state
@@ -433,7 +445,7 @@ bindLibinput wayland globals state managerRef enabled apply failed =
                     writeIORef enabled False
                     inventory <- readIORef state
                     mapM_ (retireFacet connection failed . Just . inputLibinput) (Map.elems (inputDevices inventory))
-                    modifyIORef' state (\i -> i{inputDevices = fmap (\d -> publishFacet d (emptyFacet FacetUnavailable)) (inputDevices i)})
+                    modifyIORef' state (mapDevices (\d -> publishFacet d (emptyFacet FacetUnavailable)))
                     submitRequest connection L.riverLibinputConfigV1Interface manager L.encodeRiverLibinputConfigV1Destroy >>= result
                     apply
                   _ -> pure ()
@@ -451,7 +463,7 @@ bindLibinput wayland globals state managerRef enabled apply failed =
                 token <- atomicModifyIORef' unassociated (\pending -> (Map.delete (objectId object) pending, Map.lookup (objectId object) pending))
                 case findGeneration generic inventory of
                   Nothing -> submitRequest connection L.riverLibinputDeviceV1Interface object L.encodeRiverLibinputDeviceV1Destroy >>= result
-                  Just (generation, _) -> modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputLibinput = (emptyFacet FacetDiscovering){facetObject = Just object, facetGeneration = token}}) generation (inputDevices i)})
+                  Just (generation, _) -> modifyIORef' state (adjustDevice generation (\d -> d{inputLibinput = (emptyFacet FacetDiscovering){facetObject = Just object, facetGeneration = token}}))
               _ -> do
                 let matching = Map.filter ((== Just object) . facetObject . inputLibinput) (inputDevices inventory)
                     update d =
@@ -462,7 +474,7 @@ bindLibinput wayland globals state managerRef enabled apply failed =
                             _
                               | objectVersion object == 1 && facetLifecycle facet == FacetReady -> publishFacet d facet
                               | otherwise -> d{inputLibinput = facet}
-                modifyIORef' state (\i -> i{inputDevices = foldr (Map.adjust update) (inputDevices i) (Map.keys matching)})
+                modifyIORef' state (adjustDevices (Map.keys matching) update)
                 case event of
                   L.RiverLibinputDeviceV1Removed | not (Map.null matching) -> submitRequest connection L.riverLibinputDeviceV1Interface object L.encodeRiverLibinputDeviceV1Destroy >>= result
                   _ -> pure ()
@@ -513,7 +525,7 @@ sendLibinput managerRef state connection apply failed device =
     , settingOutcome desired == SettingPending = do
         count <- awaitingLibinput <$> readIORef state
         when (count < 256) $ do
-          modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputResults = Map.adjust (\r -> r{settingOutcome = SettingInFlight}) key (inputResults d)}) generation (inputDevices i)})
+          modifyIORef' state (adjustDevice generation (setOutcome key SettingInFlight))
           let complete outcome = modifyIORef' state (acknowledgeLibinput generation object desired outcome)
               acknowledged = \case
                 L.RiverLibinputResultV1Success -> SettingApplied
@@ -577,7 +589,7 @@ sendLibinput managerRef state connection apply failed device =
     | otherwise = pure ()
 
 acknowledgeLibinput :: InputGeneration -> Object L.RiverLibinputDeviceV1 -> SettingResult -> SettingOutcome -> InputInventory -> InputInventory
-acknowledgeLibinput generation object desired outcome inventory = inventory{inputDevices = Map.adjust update generation (inputDevices inventory)}
+acknowledgeLibinput generation object desired outcome = adjustDevice generation update
  where
   update device
     | inputLifecycle device == Removed || facetGeneration (inputLibinput device) /= settingFacet desired || facetObject (inputLibinput device) /= Just object = device
@@ -587,7 +599,7 @@ acknowledgeLibinput generation object desired outcome inventory = inventory{inpu
     | otherwise = current
 
 finishFacetDiscovery :: Object L.RiverLibinputDeviceV1 -> FacetGeneration -> InputInventory -> InputInventory
-finishFacetDiscovery object token inventory = inventory{inputDevices = fmap ready (inputDevices inventory)}
+finishFacetDiscovery object token = mapDevices ready
  where
   ready device
     | facetObject facet == Just object && facetGeneration facet == Just token && facetLifecycle facet == FacetDiscovering = publishFacet device facet{facetLifecycle = FacetReady}
@@ -612,7 +624,7 @@ bindXkb wayland globals state enabled managerRef retireKeymaps apply failed = ca
           ActiveLayout (LayoutByIndex n) -> maybe False ((== toInteger n) . toInteger . fst) (xkbLayout current)
           ActiveLayout (LayoutByName n) -> maybe False ((== Just n) . snd) (xkbLayout current)
           _ -> Map.lookup (settingKey setting) (xkbValues current) == Just setting
-        commit object token = modifyIORef' state (\i -> i{inputDevices = fmap (\d -> let f = inputXkb d in if inputLifecycle d /= Removed && xkbObject f == Just object && xkbGeneration f == Just token && xkbLifecycle f == FacetDiscovering then publish d (commitXkb f) else d) (inputDevices i)}) >> apply
+        commit object token = modifyIORef' state (mapDevices (\d -> let f = inputXkb d in if inputLifecycle d /= Removed && xkbObject f == Just object && xkbGeneration f == Just token && xkbLifecycle f == FacetDiscovering then publish d (commitXkb f) else d)) >> apply
         created object = do
           token <- atomicModifyIORef' serial (\n -> (n + 1, FacetGeneration n))
           modifyIORef' pending (Map.insert (objectId object) token)
@@ -624,7 +636,7 @@ bindXkb wayland globals state enabled managerRef retireKeymaps apply failed = ca
               token <- atomicModifyIORef' pending (\p -> (Map.delete (objectId object) p, Map.lookup (objectId object) p))
               case Map.lookupMin (Map.filter (\d -> objectId (inputObject d) == generic && inputLifecycle d /= Removed) (inputDevices inventory)) of
                 Nothing -> destroy object
-                Just (generation, _) -> modifyIORef' state (\i -> i{inputDevices = Map.adjust (\d -> d{inputXkb = (emptyXkbFacet FacetDiscovering){xkbObject = Just object, xkbGeneration = token}}) generation (inputDevices i)})
+                Just (generation, _) -> modifyIORef' state (adjustDevice generation (\d -> d{inputXkb = (emptyXkbFacet FacetDiscovering){xkbObject = Just object, xkbGeneration = token}}))
             _ -> do
               let matching = Map.keys (Map.filter ((== Just object) . xkbObject . inputXkb) (inputDevices inventory))
                   update d =
@@ -635,7 +647,7 @@ bindXkb wayland globals state enabled managerRef retireKeymaps apply failed = ca
                           _
                             | objectVersion object == 1 && xkbLifecycle f == FacetReady -> publish d (commitXkb f)
                             | otherwise -> d{inputXkb = f}
-              modifyIORef' state (\i -> i{inputDevices = foldr (Map.adjust update) (inputDevices i) matching})
+              modifyIORef' state (adjustDevices matching update)
               case event of
                 X.RiverXkbKeyboardV1Removed -> destroy object
                 _ -> pure ()
@@ -651,7 +663,7 @@ bindXkb wayland globals state enabled managerRef retireKeymaps apply failed = ca
                   retireKeymaps
                   inventory <- readIORef state
                   mapM_ (mapM_ destroy . xkbObject . inputXkb) (Map.elems (inputDevices inventory))
-                  modifyIORef' state (\i -> i{inputDevices = fmap (\d -> publish d (emptyXkbFacet FacetUnavailable)) (inputDevices i)})
+                  modifyIORef' state (mapDevices (\d -> publish d (emptyXkbFacet FacetUnavailable)))
                   submitRequest connection X.riverXkbConfigV1Interface manager X.encodeRiverXkbConfigV1Destroy >>= result
                   apply
                 _ -> pure ()
