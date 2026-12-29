@@ -388,6 +388,7 @@ test-suite seki-test
     Seki.Run.ExternalTest
     Seki.Run.InventoryTest
     Seki.Run.InputTest
+    Seki.Run.LibinputTest
     Seki.Run.LatencyTest
     Seki.Run.LatencyPureTest
     Seki.Run.LatencyWorkloadTest
