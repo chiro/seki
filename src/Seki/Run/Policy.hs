@@ -88,7 +88,7 @@ import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.Reconcile (ReconcileState, emptyReconcileState, reconcileManage, reconcileRender, reconciledBoxes, reconciledOps)
 import Seki.Run.Restart (RestartRefusal, RestartTarget (..), describeRefusal)
 import Seki.Run.River (RiverWindowManagerHandlers (..))
-import Seki.Run.Runtime (ManageOutcome (..), PointerBindingEvent (..), RenderOutcome, RiverInputSnapshot, RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
+import Seki.Run.Runtime (ManageOutcome (..), PointerBindingEvent (..), RenderOutcome, RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
 import Seki.Run.Xkb (RiverKeyBinding (..))
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (mkObjectId, objectIdValue)
@@ -205,7 +205,7 @@ data PolicyState i l = PolicyState
   {- ^ The keys the last drain saw. River closes every window when it
   processes stop, so the inventory at the session's end has none.
   -}
-  , stateLastInput :: Maybe RiverInputSnapshot
+  , stateLastInputStatus :: Maybe Value
   , stateRevision :: !Integer
   }
 
@@ -237,7 +237,7 @@ initialPolicyState config
               , statePendingStartup = Just (policyStartupHook config)
               , statePendingRestore = policyRestore config
               , stateDrainedInventory = LiveInventory Map.empty Map.empty
-              , stateLastInput = Nothing
+              , stateLastInputStatus = Nothing
               , stateRevision = 0
               }
  where
@@ -382,7 +382,7 @@ stepManage ::
 stepManage config canBuild snapshot external stored = (next, ManageStep effects followUp (mapM_ closeWindow (mapMaybe liveWindow (planClose intents)) >> plan))
  where
   inventory = riverRuntimeInventory snapshot
-  input = riverRuntimeInput snapshot
+  inputStatus = inputStatusValue (riverRuntimeInput snapshot)
   pending = statePendingRestore stored
   previous = stateReconcile stored
   (unordered, notes) = maybe (stateCore stored, []) (\saved -> restoreCore (liveInventoryOf inventory) saved (stateCore stored)) pending
@@ -407,11 +407,11 @@ stepManage config canBuild snapshot external stored = (next, ManageStep effects 
       , stateQueue = []
       , statePendingRestore = Nothing
       , stateDrainedInventory = liveInventoryOf inventory
-      , stateLastInput = Just input
+      , stateLastInputStatus = Just inputStatus
       , stateRevision = stateRevision stored + 1
       }
   effects =
-    [LogLine ("input: " <> Lazy.unpack (encode (inputStatusValue input))) | not (null (policyInputRules config)), stateLastInput stored /= Just input]
+    [LogLine ("input: " <> Lazy.unpack (encode inputStatus)) | not (null (policyInputRules config)), stateLastInputStatus stored /= Just inputStatus]
       <> map (LogLine . ("restore: " <>) . describeRestoreNote) notes
       <> buildRequest
       <> map LaunchCommand (planLaunch intents)
