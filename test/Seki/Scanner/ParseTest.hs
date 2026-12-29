@@ -3,12 +3,26 @@
 
 module Seki.Scanner.ParseTest (tests) where
 
+import Control.Exception (
+  SomeAsyncException,
+  SomeException,
+  displayException,
+  evaluate,
+  fromException,
+  throwIO,
+  try,
+ )
+import Control.Monad (foldM)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as RawByteString
 import Data.ByteString.Char8 qualified as ByteString
 import Data.Either (isLeft, isRight)
 import Data.List (find)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
+import Data.Word (Word8)
+import Seki.Scanner.Generate (GenerationConfig (..), generateProtocolModule)
 import Seki.Scanner.IR (
   Argument (..),
   ArgumentType (..),
@@ -26,8 +40,24 @@ import Seki.Scanner.Parse (
   parseProtocolFile,
   validateProtocols,
  )
-import Test.Tasty (TestTree, testGroup)
+import System.Timeout (timeout)
+import Test.QuickCheck (
+  Gen,
+  Property,
+  choose,
+  chooseInt,
+  counterexample,
+  elements,
+  forAll,
+  frequency,
+  ioProperty,
+  oneof,
+  property,
+  vectorOf,
+ )
+import Test.Tasty (TestTree, testGroup, withResource)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck qualified as QuickCheck
 
 tests :: TestTree
 tests =
@@ -47,8 +77,16 @@ tests =
     , testCase "accepts only plain in-range integers" testIntegerSyntax
     , testCase "rejects malformed and overflowing character references" testCharacterReferences
     , testCase "finds document type declarations only in the prolog" testDoctypePlacement
+    , testCase "rejects CDATA outside the root element" testCdataPlacement
     , testCase "rejects enum entries older than their enum" testEntryVersion
     , testCase "rejects bitfield enums on int arguments" testBitfieldArgumentType
+    , QuickCheck.testProperty
+        "evaluates arbitrary ByteStrings totally within timeout"
+        propArbitraryBytesTotal
+    , withResource loadFuzzCorpus (const (pure ())) $ \getCorpus ->
+        QuickCheck.testProperty
+          "evaluates mutated protocol XML totally and preserves IR invariants"
+          (propMutatedProtocolXml getCorpus)
     ]
 
 testSchemaForms :: Assertion
@@ -214,6 +252,38 @@ testDoctypePlacement = do
     , "<!-- unclosed <!DOCTYPE x><protocol name=\"p\"/>"
     ]
 
+testCdataPlacement :: Assertion
+testCdataPlacement = do
+  mapM_
+    (expectProblem XmlTextOutsideRoot)
+    [ "<![CDATA[ ]]><protocol name=\"p\"/>"
+    , "<![CDATA[]]><protocol name=\"p\"/>"
+    , "<protocol name=\"p\"/><![CDATA[ ]]>"
+    , "<protocol name=\"p\"/><![CDATA[]]>"
+    ]
+  protocol <-
+    expectParsed
+      "<protocol name=\"p\">\
+      \<copyright><![CDATA[Copyright & <Notice>]]></copyright>\
+      \<description summary=\"cdata summary\"><![CDATA[body & <tag>]]></description>\
+      \</protocol>"
+  assertEqual "copyright CDATA" (Just "Copyright & <Notice>") (protocolCopyright protocol)
+  assertEqual
+    "description CDATA"
+    (Just (Description "cdata summary" "body & <tag>"))
+    (protocolDescription protocol)
+  whitespaceCdata <-
+    expectParsed
+      "<protocol name=\"p\">\
+      \<copyright><![CDATA[   ]]></copyright>\
+      \<description summary=\"empty body\"><![CDATA[ ]]></description>\
+      \</protocol>"
+  assertEqual "whitespace copyright CDATA" (Just "") (protocolCopyright whitespaceCdata)
+  assertEqual
+    "whitespace description CDATA"
+    (Just (Description "empty body" ""))
+    (protocolDescription whitespaceCdata)
+
 testEntryVersion :: Assertion
 testEntryVersion =
   expectProblem
@@ -313,3 +383,462 @@ requireHead :: String -> [value] -> IO value
 requireHead label = \case
   [] -> assertFailure ("missing " <> label)
   value : _ -> pure value
+
+propArbitraryBytesTotal :: Property
+propArbitraryBytesTotal =
+  forAll genArbitraryXmlBytes $ \bytes ->
+    verifyScannerTotality ("arbitrary bytes (" <> show (RawByteString.length bytes) <> "B): " <> show bytes) bytes
+
+propMutatedProtocolXml :: IO [(String, ByteString)] -> Property
+propMutatedProtocolXml getCorpus =
+  ioProperty $ do
+    corpus <- getCorpus
+    pure $
+      forAll (genMutatedDocument corpus) $ \(sourceName, stepLabels, mutated) ->
+        verifyScannerTotality
+          ("source=" <> sourceName <> " mutations=" <> show stepLabels)
+          mutated
+
+loadFuzzCorpus :: IO [(String, ByteString)]
+loadFuzzCorpus = do
+  vendored <- mapM (\path -> (path,) <$> RawByteString.readFile path) fuzzProtocolPaths
+  pure (("schemaFixture", schemaFixture) : vendored)
+
+fuzzProtocolPaths :: [FilePath]
+fuzzProtocolPaths =
+  [ "protocol/wayland/wayland.xml"
+  , "protocol/river/river-input-management-v1.xml"
+  , "protocol/river/river-libinput-config-v1.xml"
+  , "protocol/river/river-xkb-config-v1.xml"
+  , "protocol/river/river-layer-shell-v1.xml"
+  , "protocol/river/river-window-management-v1.xml"
+  , "protocol/river/river-xkb-bindings-v1.xml"
+  , "protocol/river/upstream/wlr-layer-shell-unstable-v1.xml"
+  , "protocol/wayland-protocols/xdg-shell.xml"
+  , "protocol/wayland-protocols/ext-image-capture-source-v1.xml"
+  , "protocol/wayland-protocols/ext-image-copy-capture-v1.xml"
+  , "protocol/wayland-protocols/ext-foreign-toplevel-list-v1.xml"
+  , "protocol/wayland-protocols/viewporter.xml"
+  , "protocol/wayland-protocols/single-pixel-buffer-v1.xml"
+  , "protocol/wayland-protocols/cursor-shape-v1.xml"
+  , "protocol/wayland-protocols/tablet-unstable-v2.xml"
+  , "protocol/wlr-protocols/wlr-virtual-pointer-unstable-v1.xml"
+  ]
+
+verifyScannerTotality :: String -> ByteString -> Property
+verifyScannerTotality contextLabel bytes =
+  counterexample contextLabel . ioProperty $ do
+    parsedOutcome <- evaluateWithinTimeout "parseProtocolBytes" (parseProtocolBytes bytes)
+    case parsedOutcome of
+      Left failureMessage -> pure (counterexample failureMessage False)
+      Right (Left _) -> pure (property True)
+      Right (Right proto) -> case verifyProtocolInvariants proto of
+        Left invariantFailure -> pure (counterexample invariantFailure False)
+        Right () -> do
+          validatedOutcome <- evaluateWithinTimeout "validateProtocols" (validateProtocols [proto])
+          case validatedOutcome of
+            Left failureMessage -> pure (counterexample failureMessage False)
+            Right _ -> do
+              let generated = generateProtocolModule fuzzGenerationConfig [proto] proto
+              generatedOutcome <- evaluateWithinTimeout "generateProtocolModule" generated
+              case generatedOutcome of
+                Left failureMessage -> pure (counterexample failureMessage False)
+                Right _ -> pure (property True)
+
+fuzzGenerationConfig :: GenerationConfig
+fuzzGenerationConfig =
+  GenerationConfig
+    { generationModuleName = "Seki.Protocol.Fuzz"
+    , generationSourcePath = "fuzz.xml"
+    , generationSourcePin = "pin"
+    , generationReferenceModules = Map.empty
+    }
+
+forceNormalForm :: (Show value) => value -> ()
+forceNormalForm x = foldl' (\acc c -> acc `seq` c `seq` ()) () (show x)
+
+evaluateWithinTimeout :: (Show value) => String -> value -> IO (Either String value)
+evaluateWithinTimeout label value = do
+  outcome <- timeout 500000 (try @SomeException (evaluate (forceNormalForm value)))
+  case outcome of
+    Nothing -> pure (Left (label <> " timed out after 500ms"))
+    Just (Left exception)
+      | Just asyncException <- fromException @SomeAsyncException exception -> throwIO asyncException
+      | otherwise -> pure (Left (label <> " threw exception: " <> displayException exception))
+    Just (Right ()) -> pure (Right value)
+
+verifyProtocolInvariants :: Protocol -> Either String ()
+verifyProtocolInvariants proto = do
+  check
+    "all interfaces have positive version"
+    (all ((> 0) . interfaceVersion) (protocolInterfaces proto))
+  mapM_ verifyInterface (protocolInterfaces proto)
+ where
+  verifyInterface iface = do
+    let version = interfaceVersion iface
+        requests = interfaceRequests iface
+        events = interfaceEvents iface
+    check
+      "contiguous request opcodes [0 .. n-1]"
+      (map (fromIntegral . messageOpcode) requests == [0 .. length requests - 1])
+    check
+      "contiguous event opcodes [0 .. n-1]"
+      (map (fromIntegral . messageOpcode) events == [0 .. length events - 1])
+    mapM_ (verifyMessage version) (requests <> events)
+    mapM_ (verifyEnum version) (interfaceEnums iface)
+
+  verifyMessage version msg = do
+    check
+      "1 <= messageSince <= interfaceVersion"
+      (1 <= messageSince msg && messageSince msg <= version)
+    case messageDeprecatedSince msg of
+      Nothing -> pure ()
+      Just deprecated ->
+        check
+          "messageSince <= messageDeprecatedSince <= interfaceVersion"
+          (messageSince msg <= deprecated && deprecated <= version)
+
+  verifyEnum version enumDef = do
+    check
+      "1 <= enumSince <= interfaceVersion"
+      (1 <= enumSince enumDef && enumSince enumDef <= version)
+    mapM_ (verifyEntry version (enumSince enumDef)) (enumEntries enumDef)
+
+  verifyEntry version parentSince entry = do
+    check
+      "enumEntryValue within [-2147483648 .. 4294967295]"
+      (enumEntryValue entry >= -2147483648 && enumEntryValue entry <= 4294967295)
+    check
+      "enumEntrySince >= enumSince and <= interfaceVersion"
+      (enumEntrySince entry >= parentSince && enumEntrySince entry <= version)
+    case enumEntryDeprecatedSince entry of
+      Nothing -> pure ()
+      Just deprecated ->
+        check
+          "enumEntrySince <= enumEntryDeprecatedSince <= interfaceVersion"
+          (enumEntrySince entry <= deprecated && deprecated <= version)
+
+  check label condition
+    | condition = Right ()
+    | otherwise = Left ("IR invariant violated (" <> label <> "): " <> show proto)
+
+genArbitraryXmlBytes :: Gen ByteString
+genArbitraryXmlBytes =
+  frequency
+    [ (1, pure RawByteString.empty)
+    , (5, genRawAdversarialBytes)
+    , (4, genXmlTokenSoupBytes)
+    ]
+ where
+  genRawAdversarialBytes = do
+    len <-
+      frequency
+        [ (1, pure 0)
+        , (4, chooseInt (1, 64))
+        , (3, chooseInt (65, 512))
+        , (2, chooseInt (513, 2048))
+        ]
+    RawByteString.pack <$> vectorOf len genAdversarialByte
+
+  genXmlTokenSoupBytes = do
+    targetLen <- chooseInt (0, 2048)
+    chunkCount <- chooseInt (0, 48)
+    chunks <- vectorOf chunkCount genXmlChunk
+    pure (RawByteString.take targetLen (RawByteString.concat chunks))
+
+  genXmlChunk =
+    oneof
+      [ RawByteString.singleton <$> genAdversarialByte
+      , elements
+          [ "\0"
+          , "\xc0\x80"
+          , "\xc1\xbf"
+          , "\xed\xa0\x80"
+          , "\xed\xbf\xbf"
+          , "\xf4\x90\x80\x80"
+          , "\xff\xfe"
+          , "<"
+          , ">"
+          , "&"
+          , "\""
+          , "'"
+          , "/"
+          , "?"
+          , "!"
+          , "["
+          , "]"
+          , "<!DOCTYPE protocol>"
+          , "<!--"
+          , "-->"
+          , "<?xml version=\"1.0\"?>"
+          , "<?"
+          , "?>"
+          , "<![CDATA["
+          , "]]>"
+          , "<![CDATA[ ]]>"
+          , "<![CDATA[]]>"
+          , "<protocol name=\"p\">"
+          , "</protocol>"
+          , "<protocol name=\"p\"/>"
+          , "<interface name=\"i\" version=\"1\">"
+          , "</interface>"
+          , "&foo;"
+          , "&#0;"
+          , "&#xd800;"
+          , "&#x110000;"
+          , "&#999999999999999999999999;"
+          , "&#x 41;"
+          ]
+      ]
+
+genAdversarialByte :: Gen Word8
+genAdversarialByte =
+  frequency
+    [ (3, choose (0, 255))
+    , (2, pure 0)
+    , (3, elements [0x80, 0xbf, 0xc0, 0xc1, 0xc2, 0xe0, 0xed, 0xf0, 0xf4, 0xf5, 0xfe, 0xff])
+    , (5, elements xmlMetacharBytes)
+    , (3, elements asciiXmlPayloadBytes)
+    ]
+ where
+  xmlMetacharBytes = map (fromIntegral . fromEnum) ("<>\"'&/?![]" :: String)
+  asciiXmlPayloadBytes = map (fromIntegral . fromEnum) ("=-;#x \t\r\n_" <> ['a' .. 'z'] <> ['0' .. '9'])
+
+genMutatedDocument :: [(String, ByteString)] -> Gen (String, [String], ByteString)
+genMutatedDocument corpus = do
+  (sourceName, baseBytes) <-
+    case corpus of
+      [] -> pure ("schemaFixture", schemaFixture)
+      firstDoc : restDocs ->
+        frequency ((4, pure firstDoc) : map ((1,) . pure) restDocs)
+  mutationCount <- chooseInt (1, 4)
+  (labels, mutated) <-
+    foldM
+      ( \(accLabels, currentBytes) _ -> do
+          (label, nextBytes) <- applyAdversarialMutation currentBytes
+          pure (accLabels <> [label], nextBytes)
+      )
+      ([], baseBytes)
+      [1 .. mutationCount]
+  pure (sourceName, labels, mutated)
+
+applyAdversarialMutation :: ByteString -> Gen (String, ByteString)
+applyAdversarialMutation bytes =
+  frequency
+    [ (2, ("truncate",) <$> mutateTruncate bytes)
+    , (2, ("delete-slice",) <$> mutateDeleteSlice bytes)
+    , (2, ("overwrite-bytes",) <$> mutateOverwriteBytes bytes)
+    , (2, ("closing-tag-mismatch",) <$> mutateClosingTagMismatch bytes)
+    , (2, ("inject-doctype",) <$> mutateInjectDoctype bytes)
+    , (2, ("unclosed-construct",) <$> mutateUnclosedConstruct bytes)
+    , (2, ("outer-cdata",) <$> mutateOuterCdata bytes)
+    , (3, ("duplicate-or-unknown-schema",) <$> mutateDuplicateOrUnknownSchema bytes)
+    , (3, ("malformed-entity",) <$> mutateMalformedEntity bytes)
+    , (3, ("out-of-range-numeric",) <$> mutateOutOfRangeNumeric bytes)
+    , (2, ("valid-submutation",) <$> mutatePreservingStructure bytes)
+    ]
+
+mutateTruncate :: ByteString -> Gen ByteString
+mutateTruncate bytes = do
+  cut <- chooseInt (0, RawByteString.length bytes)
+  oneof
+    [ pure (RawByteString.take cut bytes)
+    , pure (RawByteString.drop cut bytes)
+    ]
+
+mutateDeleteSlice :: ByteString -> Gen ByteString
+mutateDeleteSlice bytes = do
+  let total = RawByteString.length bytes
+  start <- chooseInt (0, total)
+  sliceLen <- frequency [(3, chooseInt (1, 16)), (1, chooseInt (17, 256))]
+  pure (RawByteString.take start bytes <> RawByteString.drop (start + sliceLen) bytes)
+
+mutateOverwriteBytes :: ByteString -> Gen ByteString
+mutateOverwriteBytes bytes
+  | RawByteString.null bytes = RawByteString.singleton <$> genAdversarialByte
+  | otherwise = do
+      count <- chooseInt (1, 6)
+      foldM overwriteOne bytes [1 .. count]
+ where
+  overwriteOne current _ = do
+    index <- chooseInt (0, RawByteString.length current - 1)
+    replacement <-
+      frequency
+        [ (4, genAdversarialByte)
+        , (2, elements (map (fromIntegral . fromEnum) ['a' .. 'z']))
+        ]
+    pure
+      ( RawByteString.take index current
+          <> RawByteString.singleton replacement
+          <> RawByteString.drop (index + 1) current
+      )
+
+mutateClosingTagMismatch :: ByteString -> Gen ByteString
+mutateClosingTagMismatch bytes = do
+  target <- elements ["</interface>", "</request>", "</event>", "</enum>", "</description>", "</copyright>", "</protocol>"]
+  replacement <- elements ["</mismatch>", "</protocol>", "</interface>", "</\xff>", "</>"]
+  replaceOrInsert target replacement bytes
+
+mutateInjectDoctype :: ByteString -> Gen ByteString
+mutateInjectDoctype bytes = do
+  doctype <-
+    elements
+      [ "<!DOCTYPE protocol>"
+      , "\n<!DOCTYPE protocol>\n"
+      , "<?xml version=\"1.0\"?>\n<!-- prolog -->\n<!DOCTYPE protocol>"
+      , "<!DOCTYPE protocol [ <!ENTITY x \"y\"> ]>"
+      ]
+  oneof
+    [ pure (doctype <> bytes)
+    , insertAtRandom doctype bytes
+    , pure (bytes <> doctype)
+    ]
+
+mutateUnclosedConstruct :: ByteString -> Gen ByteString
+mutateUnclosedConstruct bytes = do
+  construct <- elements ["<!-- unclosed comment", "<?unclosed pi", "<![CDATA[unclosed cdata"]
+  mode <- chooseInt (0, 2)
+  case mode of
+    0 -> pure (construct <> bytes)
+    1 -> pure (bytes <> construct)
+    _ -> do
+      pos <- chooseInt (0, RawByteString.length bytes)
+      pure (RawByteString.take pos bytes <> construct)
+
+mutateOuterCdata :: ByteString -> Gen ByteString
+mutateOuterCdata bytes = do
+  cdata <- elements ["<![CDATA[]]>", "<![CDATA[ ]]>", "<![CDATA[\n\t ]]>", "<![CDATA[outside]]>"]
+  oneof
+    [ pure (cdata <> bytes)
+    , pure (bytes <> cdata)
+    ]
+
+mutateDuplicateOrUnknownSchema :: ByteString -> Gen ByteString
+mutateDuplicateOrUnknownSchema bytes =
+  oneof
+    [ replaceOrInsert "<protocol name=\"" "<protocol name=\"dup\" name=\"" bytes
+    , replaceOrInsert "<interface name=\"" "<interface name=\"dup\" name=\"" bytes
+    , replaceOrInsert "<request name=\"" "<request name=\"dup\" name=\"" bytes
+    , replaceOrInsert "<arg name=\"" "<arg name=\"dup\" name=\"" bytes
+    , replaceOrInsert "<entry name=\"" "<entry name=\"dup\" name=\"" bytes
+    , replaceOrInsert "<protocol " "<protocol unknown_attr=\"1\" " bytes
+    , replaceOrInsert "<interface " "<interface unknown_attr=\"1\" " bytes
+    , replaceOrInsert "<request " "<request unknown_attr=\"1\" " bytes
+    , replaceOrInsert "<arg " "<arg unknown_attr=\"1\" " bytes
+    , replaceOrInsert "</protocol>" "<unknown_element/></protocol>" bytes
+    , replaceOrInsert "</interface>" "<unknown_element/></interface>" bytes
+    , replaceOrInsert "</protocol>" "<copyright>one</copyright><copyright>two</copyright></protocol>" bytes
+    , replaceOrInsert "</protocol>" "<interface name=\"dup_i\" version=\"1\"/><interface name=\"dup_i\" version=\"1\"/></protocol>" bytes
+    ]
+
+mutateMalformedEntity :: ByteString -> Gen ByteString
+mutateMalformedEntity bytes = do
+  entity <-
+    elements
+      [ "&foo;"
+      , "&#0;"
+      , "&#xd800;"
+      , "&#x110000;"
+      , "&#999999999999999999999999;"
+      , "&#x 41;"
+      , "&"
+      , "&;"
+      , "&#;"
+      , "&#x;"
+      , "&#-1;"
+      , "&#xdfff;"
+      , "&#xfffe;"
+      ]
+  oneof
+    [ replaceOrInsert "summary=\"" ("summary=\"" <> entity) bytes
+    , replaceOrInsert "</description>" (entity <> "</description>") bytes
+    , replaceOrInsert "</copyright>" (entity <> "</copyright>") bytes
+    , replaceOrInsert "name=\"" ("name=\"" <> entity) bytes
+    , insertAtRandom entity bytes
+    ]
+
+mutateOutOfRangeNumeric :: ByteString -> Gen ByteString
+mutateOutOfRangeNumeric bytes = do
+  badVersion <- elements ["0", "-1", "4294967296", "999999999999999999999999", "99999", "+1", " 1"]
+  badEnumValue <-
+    elements
+      [ "-2147483649"
+      , "4294967296"
+      , "0x100000000"
+      , "-0x80000001"
+      , "999999999999999999999999"
+      , "-999999999999999999999999"
+      , "1 << 2"
+      , "0x 10"
+      ]
+  oneof
+    [ replaceOrInsert "version=\"" ("version=\"" <> badVersion <> "\" ignored=\"") bytes
+    , replaceAttributeValue "version=\"" badVersion bytes
+    , replaceAttributeValue "since=\"" badVersion bytes
+    , replaceAttributeValue "deprecated-since=\"" badVersion bytes
+    , replaceAttributeValue "value=\"" badEnumValue bytes
+    , replaceOrInsert "<request " ("<request since=\"" <> badVersion <> "\" ") bytes
+    , replaceOrInsert "<event " ("<event deprecated-since=\"" <> badVersion <> "\" ") bytes
+    , replaceOrInsert "<entry " "<entry since=\"0\" " bytes
+    ]
+
+mutatePreservingStructure :: ByteString -> Gen ByteString
+mutatePreservingStructure bytes =
+  oneof
+    [ replaceOrInsert
+        "</protocol>"
+        "<interface name=\"fuzz_added\" version=\"2\">\
+        \<description summary=\"fuzz\"><![CDATA[cdata & <ok>]]></description>\
+        \<request name=\"ping\" since=\"2\"><arg name=\"x\" type=\"uint\"/></request>\
+        \<event name=\"pong\" since=\"1\"/>\
+        \<enum name=\"kind\" since=\"1\"><entry name=\"a\" value=\"0\" since=\"1\"/></enum>\
+        \</interface></protocol>"
+        bytes
+    , replaceOrInsert "</description>" "<![CDATA[ extra cdata ]]></description>" bytes
+    , replaceOrInsert "</copyright>" "<![CDATA[ extra notice ]]></copyright>" bytes
+    , pure ("<!-- leading comment -->\n" <> bytes <> "\n<!-- trailing comment -->")
+    ]
+
+replaceAttributeValue :: ByteString -> ByteString -> ByteString -> Gen ByteString
+replaceAttributeValue prefix newValue bytes = case findSubstringOffsets prefix bytes of
+  [] -> insertAtRandom (prefix <> newValue <> "\"") bytes
+  offsets -> do
+    offset <- elements offsets
+    let valueStart = offset + RawByteString.length prefix
+        afterPrefix = RawByteString.drop valueStart bytes
+        (_, quoteAndRest) = RawByteString.break (== 0x22) afterPrefix
+    pure
+      ( RawByteString.take valueStart bytes
+          <> newValue
+          <> quoteAndRest
+      )
+
+replaceOrInsert :: ByteString -> ByteString -> ByteString -> Gen ByteString
+replaceOrInsert needle replacement bytes = case findSubstringOffsets needle bytes of
+  [] -> insertAtRandom replacement bytes
+  offsets -> do
+    offset <- elements offsets
+    pure
+      ( RawByteString.take offset bytes
+          <> replacement
+          <> RawByteString.drop (offset + RawByteString.length needle) bytes
+      )
+
+insertAtRandom :: ByteString -> ByteString -> Gen ByteString
+insertAtRandom snippet bytes = do
+  offset <- chooseInt (0, RawByteString.length bytes)
+  pure (RawByteString.take offset bytes <> snippet <> RawByteString.drop offset bytes)
+
+findSubstringOffsets :: ByteString -> ByteString -> [Int]
+findSubstringOffsets needle haystack
+  | RawByteString.null needle = []
+  | otherwise = go 0 haystack
+ where
+  needleLen = RawByteString.length needle
+  go !offset remaining =
+    let (before, matched) = RawByteString.breakSubstring needle remaining
+     in if RawByteString.null matched
+          then []
+          else
+            let matchOffset = offset + RawByteString.length before
+             in matchOffset : go (matchOffset + needleLen) (RawByteString.drop needleLen matched)
