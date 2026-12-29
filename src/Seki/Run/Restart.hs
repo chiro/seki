@@ -31,7 +31,9 @@ module Seki.Run.Restart (
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, mask, onException, try)
-import Control.Monad (unless, when)
+import Control.Monad (unless, void, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Char8 qualified as Char8
 import Data.Text qualified as Text
@@ -148,24 +150,19 @@ checkRestartTarget launch (CheckedTarget target) = checkRestart launch{launchTar
 execute, a socket path to reconnect to exists, and so does a state directory.
 -}
 checkRestart :: Launch -> IO (Either RestartRefusal ())
-checkRestart launch = case launchTarget launch of
-  Left refusal -> pure (Left refusal)
-  Right path ->
-    try (getFileStatus path) >>= \case
-      Left e
-        | isDoesNotExistError e -> pure (Left (TargetMissing path))
-        | otherwise -> pure (Left (TargetNotExecutable path))
-      Right status
-        | not (isRegularFile status) -> pure (Left (TargetNotRegularFile path))
-        | otherwise -> do
-            executable <- either (\(_ :: IOException) -> False) id <$> try (fileAccess path False False True)
-            pure $
-              if not executable
-                then Left (TargetNotExecutable path)
-                else do
-                  _ <- either (Left . NoReconnectTarget) Right (launchReconnectTarget launch)
-                  _ <- launchStateDir launch
-                  Right ()
+checkRestart launch =
+  runExceptT $ do
+    path <- except (launchTarget launch)
+    status <- withExceptT (statusRefusal path) (ExceptT (try (getFileStatus path)))
+    unless (isRegularFile status) (throwE (TargetNotRegularFile path))
+    executable <- lift (either (\(_ :: IOException) -> False) id <$> try (fileAccess path False False True))
+    unless executable (throwE (TargetNotExecutable path))
+    _ <- withExceptT NoReconnectTarget (except (launchReconnectTarget launch))
+    void (except (launchStateDir launch))
+ where
+  statusRefusal path e
+    | isDoesNotExistError e = TargetMissing path
+    | otherwise = TargetNotExecutable path
 
 {- | Write the state to @restore-<pid>-<ns>.state@ in a 0700 directory that is
 not a symlink: a 0600 temporary file renamed into place, so a reader never
@@ -218,17 +215,13 @@ leave it behind. Any other file is left alone.
 -}
 loadRestoreFile :: FilePath -> IO (Either RestoreLoadError (RestoreState String))
 loadRestoreFile path =
-  try readBounded >>= \case
-    Left e -> pure (Left (RestoreFileUnreadable e))
-    Right Nothing -> pure (Left RestoreNotRegularFile)
-    Right (Just bytes)
-      | not (Char8.pack restoreMagic `ByteString.isPrefixOf` bytes) -> pure (Left RestoreNotStateFile)
-      | otherwise -> do
-          _ <- try @IOException (removeFile path)
-          pure $
-            if ByteString.length bytes > restoreFileLimit
-              then Left RestoreFileTooLarge
-              else either (Left . RestoreDecodeError) Right (decodeRestoreState (Text.unpack (decodeUtf8With lenientDecode bytes)))
+  runExceptT $ do
+    contents <- withExceptT RestoreFileUnreadable (ExceptT (try readBounded))
+    bytes <- maybe (throwE RestoreNotRegularFile) pure contents
+    unless (Char8.pack restoreMagic `ByteString.isPrefixOf` bytes) (throwE RestoreNotStateFile)
+    _ <- lift (try @IOException (removeFile path))
+    when (ByteString.length bytes > restoreFileLimit) (throwE RestoreFileTooLarge)
+    withExceptT RestoreDecodeError (except (decodeRestoreState (Text.unpack (decodeUtf8With lenientDecode bytes))))
  where
   readBounded = do
     status <- getFileStatus path
