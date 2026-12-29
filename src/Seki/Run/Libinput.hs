@@ -4,12 +4,15 @@
 module Seki.Run.Libinput (FacetGeneration (..), FacetLifecycle (..), LibinputFacet (..), emptyFacet, encodeFloats, encodeDoubles, decodeFloats, decodeDouble, libinputKey, libinputKeys, updateFacet, supportsSetting, settingRequest) where
 
 import Control.Monad (replicateM)
+import Data.Bifunctor (first)
 import Data.Binary.Get qualified as Get
 import Data.Bits (complement, (.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as B
 import Data.ByteString.Lazy qualified as Lazy
+import Data.Int (Int32)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -66,70 +69,174 @@ libinputKey key = key `elem` libinputKeys
 libinputKeys :: [SettingKey]
 libinputKeys = [SendEventsKey, TapKey, TapButtonMapKey, DragKey, DragLockKey, ThreeFingerDragKey, CalibrationMatrixKey, AccelerationKey, AccelSpeedKey, NaturalScrollKey, LeftHandedKey, ClickMethodKey, ClickfingerButtonMapKey, MiddleEmulationKey, ScrollMethodKey, ScrollButtonKey, ScrollButtonLockKey, DisableWhileTypingKey, DisableWhileTrackpointKey, RotationKey]
 
+-- | A setting's wire numbers, used both to read events and to write requests.
+class (Bounded a, Enum a) => WireEnum a where
+  toWire :: a -> Word32
+
+instance WireEnum Bool where
+  toWire = \case
+    False -> 0
+    True -> 1
+
+instance WireEnum SendEventsMode where
+  toWire = \case
+    EventsEnabled -> 0
+    EventsDisabled -> 1
+    EventsDisabledOnExternalMouse -> 2
+
+instance WireEnum ButtonMap where
+  toWire = \case
+    LeftRightMiddle -> 0
+    LeftMiddleRight -> 1
+
+instance WireEnum DragLockMode where
+  toWire = \case
+    DragLockDisabled -> 0
+    DragLockTimeout -> 1
+    DragLockSticky -> 2
+
+instance WireEnum ThreeFingerDragMode where
+  toWire = \case
+    ThreeFingerDragDisabled -> 0
+    ThreeFingerDragEnabled -> 1
+    FourFingerDragEnabled -> 2
+
+instance WireEnum AccelProfile where
+  toWire = \case
+    AccelNone -> 0
+    AccelFlat -> 1
+    AccelAdaptive -> 2
+    AccelCustom -> 4
+
+instance WireEnum ClickMethod where
+  toWire = \case
+    ClickNone -> 0
+    ClickButtonAreas -> 1
+    ClickFinger -> 2
+
+instance WireEnum ScrollMethod where
+  toWire = \case
+    ScrollNone -> 0
+    ScrollTwoFinger -> 1
+    ScrollEdge -> 2
+    ScrollOnButton -> 4
+
+fromWire :: (WireEnum a) => Text -> Word32 -> Either Text a
+fromWire name value = maybe (Left ("unknown " <> name <> " value " <> showText value)) Right (find ((== value) . toWire) [minBound ..])
+
+showText :: (Show a) => a -> Text
+showText = Text.pack . show
+
+-- | The setting an event reports, or why its value is not usable.
+data Reading = Reading SettingKey (Either Text InputSetting)
+
 -- Support is absent until its own event.
 updateFacet :: L.RiverLibinputDeviceV1Event fd -> LibinputFacet -> LibinputFacet
 updateFacet event facet = case event of
-  L.RiverLibinputDeviceV1SendEventsSupport (L.RiverLibinputDeviceV1SendEventsModesFlags value) -> facet{facetSupport = foldr (\key -> Map.insert key (if value .&. complement 3 /= 0 then Left (Text.pack (show value)) else Right value)) (facetSupport facet) [SendEventsKey]}
-  L.RiverLibinputDeviceV1TapSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (if value < 0 then Left (Text.pack (show value)) else Right (fromIntegral value))) (facetSupport facet) [TapKey, TapButtonMapKey, DragKey, DragLockKey]}
-  L.RiverLibinputDeviceV1ThreeFingerDragSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (if value < 0 then Left (Text.pack (show value)) else Right (fromIntegral value))) (facetSupport facet) [ThreeFingerDragKey]}
-  L.RiverLibinputDeviceV1CalibrationMatrixSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [CalibrationMatrixKey]}
-  L.RiverLibinputDeviceV1AccelProfilesSupport (L.RiverLibinputDeviceV1AccelProfilesFlags value) -> facet{facetSupport = foldr (\key -> Map.insert key (if value .&. complement 7 /= 0 then Left (Text.pack (show value)) else Right value)) (facetSupport facet) [AccelerationKey, AccelSpeedKey]}
-  L.RiverLibinputDeviceV1NaturalScrollSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [NaturalScrollKey]}
-  L.RiverLibinputDeviceV1LeftHandedSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [LeftHandedKey]}
-  L.RiverLibinputDeviceV1ClickMethodSupport (L.RiverLibinputDeviceV1ClickMethodsFlags value) -> facet{facetSupport = foldr (\key -> Map.insert key (if value .&. complement 3 /= 0 then Left (Text.pack (show value)) else Right value)) (facetSupport facet) [ClickMethodKey, ClickfingerButtonMapKey]}
-  L.RiverLibinputDeviceV1MiddleEmulationSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [MiddleEmulationKey]}
-  L.RiverLibinputDeviceV1ScrollMethodSupport (L.RiverLibinputDeviceV1ScrollMethodsFlags value) -> facet{facetSupport = foldr (\key -> Map.insert key (if value .&. complement 7 /= 0 then Left (Text.pack (show value)) else Right value)) (facetSupport facet) [ScrollMethodKey, ScrollButtonKey, ScrollButtonLockKey]}
-  L.RiverLibinputDeviceV1DwtSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [DisableWhileTypingKey]}
-  L.RiverLibinputDeviceV1DwtpSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [DisableWhileTrackpointKey]}
-  L.RiverLibinputDeviceV1RotationSupport value -> facet{facetSupport = foldr (\key -> Map.insert key (Right (if value == 0 then 0 else 1))) (facetSupport facet) [RotationKey]}
-  L.RiverLibinputDeviceV1SendEventsDefault (L.RiverLibinputDeviceV1SendEventsModesFlags value) -> recordValue SendEventsKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (SendEvents EventsEnabled); 1 -> Right (SendEvents EventsDisabled); 2 -> Right (SendEvents EventsDisabledOnExternalMouse); _ -> Left ("unknown send_events value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1SendEventsCurrent (L.RiverLibinputDeviceV1SendEventsModesFlags value) -> recordValue SendEventsKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (SendEvents EventsEnabled); 1 -> Right (SendEvents EventsDisabled); 2 -> Right (SendEvents EventsDisabledOnExternalMouse); _ -> Left ("unknown send_events value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1TapDefault (L.RiverLibinputDeviceV1TapStateEnum value) -> recordValue TapKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (Tap False); 1 -> Right (Tap True); _ -> Left ("unknown tap value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1TapCurrent (L.RiverLibinputDeviceV1TapStateEnum value) -> recordValue TapKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (Tap False); 1 -> Right (Tap True); _ -> Left ("unknown tap value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1TapButtonMapDefault (L.RiverLibinputDeviceV1TapButtonMapEnum value) -> recordValue TapButtonMapKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (TapButtonMap LeftRightMiddle); 1 -> Right (TapButtonMap LeftMiddleRight); _ -> Left ("unknown tap_button_map value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1TapButtonMapCurrent (L.RiverLibinputDeviceV1TapButtonMapEnum value) -> recordValue TapButtonMapKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (TapButtonMap LeftRightMiddle); 1 -> Right (TapButtonMap LeftMiddleRight); _ -> Left ("unknown tap_button_map value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DragDefault (L.RiverLibinputDeviceV1DragStateEnum value) -> recordValue DragKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (Drag False); 1 -> Right (Drag True); _ -> Left ("unknown drag value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DragCurrent (L.RiverLibinputDeviceV1DragStateEnum value) -> recordValue DragKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (Drag False); 1 -> Right (Drag True); _ -> Left ("unknown drag value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DragLockDefault (L.RiverLibinputDeviceV1DragLockStateEnum value) -> recordValue DragLockKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (DragLock DragLockDisabled); 1 -> Right (DragLock DragLockTimeout); 2 -> Right (DragLock DragLockSticky); _ -> Left ("unknown drag_lock value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DragLockCurrent (L.RiverLibinputDeviceV1DragLockStateEnum value) -> recordValue DragLockKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (DragLock DragLockDisabled); 1 -> Right (DragLock DragLockTimeout); 2 -> Right (DragLock DragLockSticky); _ -> Left ("unknown drag_lock value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ThreeFingerDragDefault (L.RiverLibinputDeviceV1ThreeFingerDragStateEnum value) -> recordValue ThreeFingerDragKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (ThreeFingerDrag ThreeFingerDragDisabled); 1 -> Right (ThreeFingerDrag ThreeFingerDragEnabled); 2 -> Right (ThreeFingerDrag FourFingerDragEnabled); _ -> Left ("unknown three_finger_drag value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ThreeFingerDragCurrent (L.RiverLibinputDeviceV1ThreeFingerDragStateEnum value) -> recordValue ThreeFingerDragKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (ThreeFingerDrag ThreeFingerDragDisabled); 1 -> Right (ThreeFingerDrag ThreeFingerDragEnabled); 2 -> Right (ThreeFingerDrag FourFingerDragEnabled); _ -> Left ("unknown three_finger_drag value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1CalibrationMatrixDefault value -> recordValue CalibrationMatrixKey facetDefaults (\v f -> f{facetDefaults = v}) (CalibrationMatrix <$> decodeFloats value) facet
-  L.RiverLibinputDeviceV1CalibrationMatrixCurrent value -> recordValue CalibrationMatrixKey facetCurrent (\v f -> f{facetCurrent = v}) (CalibrationMatrix <$> decodeFloats value) facet
-  L.RiverLibinputDeviceV1AccelProfileDefault (L.RiverLibinputDeviceV1AccelProfileEnum value) -> recordValue AccelerationKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (Acceleration (AccelerationProfile AccelNone)); 1 -> Right (Acceleration (AccelerationProfile AccelFlat)); 2 -> Right (Acceleration (AccelerationProfile AccelAdaptive)); 4 -> Right (Acceleration (AccelerationProfile AccelCustom)); _ -> Left ("unknown accel_profile value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1AccelProfileCurrent (L.RiverLibinputDeviceV1AccelProfileEnum value) -> recordValue AccelerationKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (Acceleration (AccelerationProfile AccelNone)); 1 -> Right (Acceleration (AccelerationProfile AccelFlat)); 2 -> Right (Acceleration (AccelerationProfile AccelAdaptive)); 4 -> Right (Acceleration (AccelerationProfile AccelCustom)); _ -> Left ("unknown accel_profile value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1AccelSpeedDefault value -> recordValue AccelSpeedKey facetDefaults (\v f -> f{facetDefaults = v}) (AccelSpeed <$> decodeDouble value) facet
-  L.RiverLibinputDeviceV1AccelSpeedCurrent value -> recordValue AccelSpeedKey facetCurrent (\v f -> f{facetCurrent = v}) (AccelSpeed <$> decodeDouble value) facet
-  L.RiverLibinputDeviceV1NaturalScrollDefault (L.RiverLibinputDeviceV1NaturalScrollStateEnum value) -> recordValue NaturalScrollKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (NaturalScroll False); 1 -> Right (NaturalScroll True); _ -> Left ("unknown natural_scroll value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1NaturalScrollCurrent (L.RiverLibinputDeviceV1NaturalScrollStateEnum value) -> recordValue NaturalScrollKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (NaturalScroll False); 1 -> Right (NaturalScroll True); _ -> Left ("unknown natural_scroll value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1LeftHandedDefault (L.RiverLibinputDeviceV1LeftHandedStateEnum value) -> recordValue LeftHandedKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (LeftHanded False); 1 -> Right (LeftHanded True); _ -> Left ("unknown left_handed value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1LeftHandedCurrent (L.RiverLibinputDeviceV1LeftHandedStateEnum value) -> recordValue LeftHandedKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (LeftHanded False); 1 -> Right (LeftHanded True); _ -> Left ("unknown left_handed value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ClickMethodDefault (L.RiverLibinputDeviceV1ClickMethodEnum value) -> recordValue ClickMethodKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (ClickMethod ClickNone); 1 -> Right (ClickMethod ClickButtonAreas); 2 -> Right (ClickMethod ClickFinger); _ -> Left ("unknown click_method value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ClickMethodCurrent (L.RiverLibinputDeviceV1ClickMethodEnum value) -> recordValue ClickMethodKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (ClickMethod ClickNone); 1 -> Right (ClickMethod ClickButtonAreas); 2 -> Right (ClickMethod ClickFinger); _ -> Left ("unknown click_method value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ClickfingerButtonMapDefault (L.RiverLibinputDeviceV1ClickfingerButtonMapEnum value) -> recordValue ClickfingerButtonMapKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (ClickfingerButtonMap LeftRightMiddle); 1 -> Right (ClickfingerButtonMap LeftMiddleRight); _ -> Left ("unknown clickfinger_button_map value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ClickfingerButtonMapCurrent (L.RiverLibinputDeviceV1ClickfingerButtonMapEnum value) -> recordValue ClickfingerButtonMapKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (ClickfingerButtonMap LeftRightMiddle); 1 -> Right (ClickfingerButtonMap LeftMiddleRight); _ -> Left ("unknown clickfinger_button_map value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1MiddleEmulationDefault (L.RiverLibinputDeviceV1MiddleEmulationStateEnum value) -> recordValue MiddleEmulationKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (MiddleEmulation False); 1 -> Right (MiddleEmulation True); _ -> Left ("unknown middle_emulation value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1MiddleEmulationCurrent (L.RiverLibinputDeviceV1MiddleEmulationStateEnum value) -> recordValue MiddleEmulationKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (MiddleEmulation False); 1 -> Right (MiddleEmulation True); _ -> Left ("unknown middle_emulation value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ScrollMethodDefault (L.RiverLibinputDeviceV1ScrollMethodEnum value) -> recordValue ScrollMethodKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (ScrollMethod ScrollNone); 1 -> Right (ScrollMethod ScrollTwoFinger); 2 -> Right (ScrollMethod ScrollEdge); 4 -> Right (ScrollMethod ScrollOnButton); _ -> Left ("unknown scroll_method value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ScrollMethodCurrent (L.RiverLibinputDeviceV1ScrollMethodEnum value) -> recordValue ScrollMethodKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (ScrollMethod ScrollNone); 1 -> Right (ScrollMethod ScrollTwoFinger); 2 -> Right (ScrollMethod ScrollEdge); 4 -> Right (ScrollMethod ScrollOnButton); _ -> Left ("unknown scroll_method value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ScrollButtonDefault value -> recordValue ScrollButtonKey facetDefaults (\v f -> f{facetDefaults = v}) (Right (ScrollButton value)) facet
-  L.RiverLibinputDeviceV1ScrollButtonCurrent value -> recordValue ScrollButtonKey facetCurrent (\v f -> f{facetCurrent = v}) (Right (ScrollButton value)) facet
-  L.RiverLibinputDeviceV1ScrollButtonLockDefault (L.RiverLibinputDeviceV1ScrollButtonLockStateEnum value) -> recordValue ScrollButtonLockKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (ScrollButtonLock False); 1 -> Right (ScrollButtonLock True); _ -> Left ("unknown scroll_button_lock value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1ScrollButtonLockCurrent (L.RiverLibinputDeviceV1ScrollButtonLockStateEnum value) -> recordValue ScrollButtonLockKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (ScrollButtonLock False); 1 -> Right (ScrollButtonLock True); _ -> Left ("unknown scroll_button_lock value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DwtDefault (L.RiverLibinputDeviceV1DwtStateEnum value) -> recordValue DisableWhileTypingKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (DisableWhileTyping False); 1 -> Right (DisableWhileTyping True); _ -> Left ("unknown dwt value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DwtCurrent (L.RiverLibinputDeviceV1DwtStateEnum value) -> recordValue DisableWhileTypingKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (DisableWhileTyping False); 1 -> Right (DisableWhileTyping True); _ -> Left ("unknown dwt value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DwtpDefault (L.RiverLibinputDeviceV1DwtpStateEnum value) -> recordValue DisableWhileTrackpointKey facetDefaults (\v f -> f{facetDefaults = v}) (case value of 0 -> Right (DisableWhileTrackpoint False); 1 -> Right (DisableWhileTrackpoint True); _ -> Left ("unknown dwtp value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1DwtpCurrent (L.RiverLibinputDeviceV1DwtpStateEnum value) -> recordValue DisableWhileTrackpointKey facetCurrent (\v f -> f{facetCurrent = v}) (case value of 0 -> Right (DisableWhileTrackpoint False); 1 -> Right (DisableWhileTrackpoint True); _ -> Left ("unknown dwtp value " <> Text.pack (show value))) facet
-  L.RiverLibinputDeviceV1RotationDefault value -> recordValue RotationKey facetDefaults (\v f -> f{facetDefaults = v}) (Right (Rotation value)) facet
-  L.RiverLibinputDeviceV1RotationCurrent value -> recordValue RotationKey facetCurrent (\v f -> f{facetCurrent = v}) (Right (Rotation value)) facet
+  L.RiverLibinputDeviceV1SendEventsSupport (L.RiverLibinputDeviceV1SendEventsModesFlags value) -> support [SendEventsKey] (knownFlags 3 value)
+  L.RiverLibinputDeviceV1TapSupport value -> support [TapKey, TapButtonMapKey, DragKey, DragLockKey] (fingerCount value)
+  L.RiverLibinputDeviceV1ThreeFingerDragSupport value -> support [ThreeFingerDragKey] (fingerCount value)
+  L.RiverLibinputDeviceV1CalibrationMatrixSupport value -> support [CalibrationMatrixKey] (supported value)
+  L.RiverLibinputDeviceV1AccelProfilesSupport (L.RiverLibinputDeviceV1AccelProfilesFlags value) -> support [AccelerationKey, AccelSpeedKey] (knownFlags 7 value)
+  L.RiverLibinputDeviceV1NaturalScrollSupport value -> support [NaturalScrollKey] (supported value)
+  L.RiverLibinputDeviceV1LeftHandedSupport value -> support [LeftHandedKey] (supported value)
+  L.RiverLibinputDeviceV1ClickMethodSupport (L.RiverLibinputDeviceV1ClickMethodsFlags value) -> support [ClickMethodKey, ClickfingerButtonMapKey] (knownFlags 3 value)
+  L.RiverLibinputDeviceV1MiddleEmulationSupport value -> support [MiddleEmulationKey] (supported value)
+  L.RiverLibinputDeviceV1ScrollMethodSupport (L.RiverLibinputDeviceV1ScrollMethodsFlags value) -> support [ScrollMethodKey, ScrollButtonKey, ScrollButtonLockKey] (knownFlags 7 value)
+  L.RiverLibinputDeviceV1DwtSupport value -> support [DisableWhileTypingKey] (supported value)
+  L.RiverLibinputDeviceV1DwtpSupport value -> support [DisableWhileTrackpointKey] (supported value)
+  L.RiverLibinputDeviceV1RotationSupport value -> support [RotationKey] (supported value)
+  L.RiverLibinputDeviceV1SendEventsDefault value -> recordDefault (sendEvents value)
+  L.RiverLibinputDeviceV1SendEventsCurrent value -> recordCurrent (sendEvents value)
+  L.RiverLibinputDeviceV1TapDefault value -> recordDefault (tap value)
+  L.RiverLibinputDeviceV1TapCurrent value -> recordCurrent (tap value)
+  L.RiverLibinputDeviceV1TapButtonMapDefault value -> recordDefault (tapButtonMap value)
+  L.RiverLibinputDeviceV1TapButtonMapCurrent value -> recordCurrent (tapButtonMap value)
+  L.RiverLibinputDeviceV1DragDefault value -> recordDefault (drag value)
+  L.RiverLibinputDeviceV1DragCurrent value -> recordCurrent (drag value)
+  L.RiverLibinputDeviceV1DragLockDefault value -> recordDefault (dragLock value)
+  L.RiverLibinputDeviceV1DragLockCurrent value -> recordCurrent (dragLock value)
+  L.RiverLibinputDeviceV1ThreeFingerDragDefault value -> recordDefault (threeFingerDrag value)
+  L.RiverLibinputDeviceV1ThreeFingerDragCurrent value -> recordCurrent (threeFingerDrag value)
+  L.RiverLibinputDeviceV1CalibrationMatrixDefault value -> recordDefault (calibrationMatrix value)
+  L.RiverLibinputDeviceV1CalibrationMatrixCurrent value -> recordCurrent (calibrationMatrix value)
+  L.RiverLibinputDeviceV1AccelProfileDefault value -> recordDefault (accelProfile value)
+  L.RiverLibinputDeviceV1AccelProfileCurrent value -> recordCurrent (accelProfile value)
+  L.RiverLibinputDeviceV1AccelSpeedDefault value -> recordDefault (accelSpeed value)
+  L.RiverLibinputDeviceV1AccelSpeedCurrent value -> recordCurrent (accelSpeed value)
+  L.RiverLibinputDeviceV1NaturalScrollDefault value -> recordDefault (naturalScroll value)
+  L.RiverLibinputDeviceV1NaturalScrollCurrent value -> recordCurrent (naturalScroll value)
+  L.RiverLibinputDeviceV1LeftHandedDefault value -> recordDefault (leftHanded value)
+  L.RiverLibinputDeviceV1LeftHandedCurrent value -> recordCurrent (leftHanded value)
+  L.RiverLibinputDeviceV1ClickMethodDefault value -> recordDefault (clickMethod value)
+  L.RiverLibinputDeviceV1ClickMethodCurrent value -> recordCurrent (clickMethod value)
+  L.RiverLibinputDeviceV1ClickfingerButtonMapDefault value -> recordDefault (clickfingerButtonMap value)
+  L.RiverLibinputDeviceV1ClickfingerButtonMapCurrent value -> recordCurrent (clickfingerButtonMap value)
+  L.RiverLibinputDeviceV1MiddleEmulationDefault value -> recordDefault (middleEmulation value)
+  L.RiverLibinputDeviceV1MiddleEmulationCurrent value -> recordCurrent (middleEmulation value)
+  L.RiverLibinputDeviceV1ScrollMethodDefault value -> recordDefault (scrollMethod value)
+  L.RiverLibinputDeviceV1ScrollMethodCurrent value -> recordCurrent (scrollMethod value)
+  L.RiverLibinputDeviceV1ScrollButtonDefault value -> recordDefault (scrollButton value)
+  L.RiverLibinputDeviceV1ScrollButtonCurrent value -> recordCurrent (scrollButton value)
+  L.RiverLibinputDeviceV1ScrollButtonLockDefault value -> recordDefault (scrollButtonLock value)
+  L.RiverLibinputDeviceV1ScrollButtonLockCurrent value -> recordCurrent (scrollButtonLock value)
+  L.RiverLibinputDeviceV1DwtDefault value -> recordDefault (dwt value)
+  L.RiverLibinputDeviceV1DwtCurrent value -> recordCurrent (dwt value)
+  L.RiverLibinputDeviceV1DwtpDefault value -> recordDefault (dwtp value)
+  L.RiverLibinputDeviceV1DwtpCurrent value -> recordCurrent (dwtp value)
+  L.RiverLibinputDeviceV1RotationDefault value -> recordDefault (rotation value)
+  L.RiverLibinputDeviceV1RotationCurrent value -> recordCurrent (rotation value)
   L.RiverLibinputDeviceV1Done -> facet{facetLifecycle = FacetReady}
   L.RiverLibinputDeviceV1Removed -> facet{facetLifecycle = FacetRemoved}
-  _ -> facet
+  L.RiverLibinputDeviceV1InputDevice _ -> facet
+ where
+  support keys value = facet{facetSupport = foldr (`Map.insert` value) (facetSupport facet) keys}
+  recordDefault = record (\change -> facet{facetDefaults = change (facetDefaults facet)})
+  recordCurrent = record (\change -> facet{facetCurrent = change (facetCurrent facet)})
 
-recordValue :: SettingKey -> (LibinputFacet -> Map SettingKey InputSetting) -> (Map SettingKey InputSetting -> LibinputFacet -> LibinputFacet) -> Either Text InputSetting -> LibinputFacet -> LibinputFacet
-recordValue key get set decoded facet = case decoded >>= (\value -> case validateInputSetting value of Left e -> Left (Text.pack (show e)); Right () -> Right value) of
-  Left diagnostic -> set (Map.delete key (get facet)) facet{facetDiagnostics = take 16 ((Text.pack (show key) <> ": " <> diagnostic) : facetDiagnostics facet)}
-  Right value -> set (Map.insert (settingKey value) value (get facet)) facet
+  sendEvents (L.RiverLibinputDeviceV1SendEventsModesFlags value) = Reading SendEventsKey (SendEvents <$> fromWire "send_events" value)
+  tap (L.RiverLibinputDeviceV1TapStateEnum value) = Reading TapKey (Tap <$> fromWire "tap" value)
+  tapButtonMap (L.RiverLibinputDeviceV1TapButtonMapEnum value) = Reading TapButtonMapKey (TapButtonMap <$> fromWire "tap_button_map" value)
+  drag (L.RiverLibinputDeviceV1DragStateEnum value) = Reading DragKey (Drag <$> fromWire "drag" value)
+  dragLock (L.RiverLibinputDeviceV1DragLockStateEnum value) = Reading DragLockKey (DragLock <$> fromWire "drag_lock" value)
+  threeFingerDrag (L.RiverLibinputDeviceV1ThreeFingerDragStateEnum value) = Reading ThreeFingerDragKey (ThreeFingerDrag <$> fromWire "three_finger_drag" value)
+  calibrationMatrix value = Reading CalibrationMatrixKey (CalibrationMatrix <$> decodeFloats value)
+  accelProfile (L.RiverLibinputDeviceV1AccelProfileEnum value) = Reading AccelerationKey ((Acceleration . AccelerationProfile) <$> fromWire "accel_profile" value)
+  accelSpeed value = Reading AccelSpeedKey (AccelSpeed <$> decodeDouble value)
+  naturalScroll (L.RiverLibinputDeviceV1NaturalScrollStateEnum value) = Reading NaturalScrollKey (NaturalScroll <$> fromWire "natural_scroll" value)
+  leftHanded (L.RiverLibinputDeviceV1LeftHandedStateEnum value) = Reading LeftHandedKey (LeftHanded <$> fromWire "left_handed" value)
+  clickMethod (L.RiverLibinputDeviceV1ClickMethodEnum value) = Reading ClickMethodKey (ClickMethod <$> fromWire "click_method" value)
+  clickfingerButtonMap (L.RiverLibinputDeviceV1ClickfingerButtonMapEnum value) = Reading ClickfingerButtonMapKey (ClickfingerButtonMap <$> fromWire "clickfinger_button_map" value)
+  middleEmulation (L.RiverLibinputDeviceV1MiddleEmulationStateEnum value) = Reading MiddleEmulationKey (MiddleEmulation <$> fromWire "middle_emulation" value)
+  scrollMethod (L.RiverLibinputDeviceV1ScrollMethodEnum value) = Reading ScrollMethodKey (ScrollMethod <$> fromWire "scroll_method" value)
+  scrollButton value = Reading ScrollButtonKey (Right (ScrollButton value))
+  scrollButtonLock (L.RiverLibinputDeviceV1ScrollButtonLockStateEnum value) = Reading ScrollButtonLockKey (ScrollButtonLock <$> fromWire "scroll_button_lock" value)
+  dwt (L.RiverLibinputDeviceV1DwtStateEnum value) = Reading DisableWhileTypingKey (DisableWhileTyping <$> fromWire "dwt" value)
+  dwtp (L.RiverLibinputDeviceV1DwtpStateEnum value) = Reading DisableWhileTrackpointKey (DisableWhileTrackpoint <$> fromWire "dwtp" value)
+  rotation value = Reading RotationKey (Right (Rotation value))
+
+-- | Flag support, usable only when every reported bit is known.
+knownFlags :: Word32 -> Word32 -> Either Text Word32
+knownFlags known value
+  | value .&. complement known /= 0 = Left (showText value)
+  | otherwise = Right value
+
+fingerCount :: Int32 -> Either Text Word32
+fingerCount value
+  | value < 0 = Left (showText value)
+  | otherwise = Right (fromIntegral value)
+
+supported :: Int32 -> Either Text Word32
+supported value = Right (if value == 0 then 0 else 1)
+
+-- | Store a usable reading. An unusable one removes the old value and adds a diagnostic.
+record :: ((Map SettingKey InputSetting -> Map SettingKey InputSetting) -> LibinputFacet) -> Reading -> LibinputFacet
+record change (Reading key decoded) = case decoded >>= validated of
+  Left diagnostic -> addDiagnostic (showText key <> ": " <> diagnostic) (change (Map.delete key))
+  Right value -> change (Map.insert key value)
+ where
+  validated value = first showText (value <$ validateInputSetting value)
+  addDiagnostic diagnostic facet = facet{facetDiagnostics = take 16 (diagnostic : facetDiagnostics facet)}
 
 -- Unknown or undiscovered support is Nothing; False is explicitly unsupported.
 supportsSetting :: LibinputFacet -> InputSetting -> Maybe Bool
@@ -160,24 +267,24 @@ supportsSetting facet setting = case Map.lookup (settingKey setting) (facetSuppo
 
 settingRequest :: InputSetting -> Maybe (ObjectId -> RequestEncoder fd)
 settingRequest = \case
-  SendEvents value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetSendEvents result (L.RiverLibinputDeviceV1SendEventsModesFlags (case value of EventsEnabled -> 0; EventsDisabled -> 1; EventsDisabledOnExternalMouse -> 2)))
-  Tap value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetTap result (L.RiverLibinputDeviceV1TapStateEnum (case value of False -> 0; True -> 1)))
-  TapButtonMap value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetTapButtonMap result (L.RiverLibinputDeviceV1TapButtonMapEnum (case value of LeftRightMiddle -> 0; LeftMiddleRight -> 1)))
-  Drag value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetDrag result (L.RiverLibinputDeviceV1DragStateEnum (case value of False -> 0; True -> 1)))
-  DragLock value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetDragLock result (L.RiverLibinputDeviceV1DragLockStateEnum (case value of DragLockDisabled -> 0; DragLockTimeout -> 1; DragLockSticky -> 2)))
-  ThreeFingerDrag value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetThreeFingerDrag result (L.RiverLibinputDeviceV1ThreeFingerDragStateEnum (case value of ThreeFingerDragDisabled -> 0; ThreeFingerDragEnabled -> 1; FourFingerDragEnabled -> 2)))
-  CalibrationMatrix value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetCalibrationMatrix result (encodeFloats value))
-  Acceleration (AccelerationProfile value) -> Just (\result -> L.encodeRiverLibinputDeviceV1SetAccelProfile result (L.RiverLibinputDeviceV1AccelProfileEnum (case value of AccelNone -> 0; AccelFlat -> 1; AccelAdaptive -> 2; AccelCustom -> 4)))
-  AccelSpeed value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetAccelSpeed result (encodeDoubles [value]))
-  NaturalScroll value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetNaturalScroll result (L.RiverLibinputDeviceV1NaturalScrollStateEnum (case value of False -> 0; True -> 1)))
-  LeftHanded value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetLeftHanded result (L.RiverLibinputDeviceV1LeftHandedStateEnum (case value of False -> 0; True -> 1)))
-  ClickMethod value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetClickMethod result (L.RiverLibinputDeviceV1ClickMethodEnum (case value of ClickNone -> 0; ClickButtonAreas -> 1; ClickFinger -> 2)))
-  ClickfingerButtonMap value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetClickfingerButtonMap result (L.RiverLibinputDeviceV1ClickfingerButtonMapEnum (case value of LeftRightMiddle -> 0; LeftMiddleRight -> 1)))
-  MiddleEmulation value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetMiddleEmulation result (L.RiverLibinputDeviceV1MiddleEmulationStateEnum (case value of False -> 0; True -> 1)))
-  ScrollMethod value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetScrollMethod result (L.RiverLibinputDeviceV1ScrollMethodEnum (case value of ScrollNone -> 0; ScrollTwoFinger -> 1; ScrollEdge -> 2; ScrollOnButton -> 4)))
+  SendEvents value -> Just (`L.encodeRiverLibinputDeviceV1SetSendEvents` L.RiverLibinputDeviceV1SendEventsModesFlags (toWire value))
+  Tap value -> Just (`L.encodeRiverLibinputDeviceV1SetTap` L.RiverLibinputDeviceV1TapStateEnum (toWire value))
+  TapButtonMap value -> Just (`L.encodeRiverLibinputDeviceV1SetTapButtonMap` L.RiverLibinputDeviceV1TapButtonMapEnum (toWire value))
+  Drag value -> Just (`L.encodeRiverLibinputDeviceV1SetDrag` L.RiverLibinputDeviceV1DragStateEnum (toWire value))
+  DragLock value -> Just (`L.encodeRiverLibinputDeviceV1SetDragLock` L.RiverLibinputDeviceV1DragLockStateEnum (toWire value))
+  ThreeFingerDrag value -> Just (`L.encodeRiverLibinputDeviceV1SetThreeFingerDrag` L.RiverLibinputDeviceV1ThreeFingerDragStateEnum (toWire value))
+  CalibrationMatrix value -> Just (`L.encodeRiverLibinputDeviceV1SetCalibrationMatrix` encodeFloats value)
+  Acceleration (AccelerationProfile value) -> Just (`L.encodeRiverLibinputDeviceV1SetAccelProfile` L.RiverLibinputDeviceV1AccelProfileEnum (toWire value))
+  AccelSpeed value -> Just (`L.encodeRiverLibinputDeviceV1SetAccelSpeed` encodeDoubles [value])
+  NaturalScroll value -> Just (`L.encodeRiverLibinputDeviceV1SetNaturalScroll` L.RiverLibinputDeviceV1NaturalScrollStateEnum (toWire value))
+  LeftHanded value -> Just (`L.encodeRiverLibinputDeviceV1SetLeftHanded` L.RiverLibinputDeviceV1LeftHandedStateEnum (toWire value))
+  ClickMethod value -> Just (`L.encodeRiverLibinputDeviceV1SetClickMethod` L.RiverLibinputDeviceV1ClickMethodEnum (toWire value))
+  ClickfingerButtonMap value -> Just (`L.encodeRiverLibinputDeviceV1SetClickfingerButtonMap` L.RiverLibinputDeviceV1ClickfingerButtonMapEnum (toWire value))
+  MiddleEmulation value -> Just (`L.encodeRiverLibinputDeviceV1SetMiddleEmulation` L.RiverLibinputDeviceV1MiddleEmulationStateEnum (toWire value))
+  ScrollMethod value -> Just (`L.encodeRiverLibinputDeviceV1SetScrollMethod` L.RiverLibinputDeviceV1ScrollMethodEnum (toWire value))
   ScrollButton value -> Just (`L.encodeRiverLibinputDeviceV1SetScrollButton` value)
-  ScrollButtonLock value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetScrollButtonLock result (L.RiverLibinputDeviceV1ScrollButtonLockStateEnum (case value of False -> 0; True -> 1)))
-  DisableWhileTyping value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetDwt result (L.RiverLibinputDeviceV1DwtStateEnum (case value of False -> 0; True -> 1)))
-  DisableWhileTrackpoint value -> Just (\result -> L.encodeRiverLibinputDeviceV1SetDwtp result (L.RiverLibinputDeviceV1DwtpStateEnum (case value of False -> 0; True -> 1)))
+  ScrollButtonLock value -> Just (`L.encodeRiverLibinputDeviceV1SetScrollButtonLock` L.RiverLibinputDeviceV1ScrollButtonLockStateEnum (toWire value))
+  DisableWhileTyping value -> Just (`L.encodeRiverLibinputDeviceV1SetDwt` L.RiverLibinputDeviceV1DwtStateEnum (toWire value))
+  DisableWhileTrackpoint value -> Just (`L.encodeRiverLibinputDeviceV1SetDwtp` L.RiverLibinputDeviceV1DwtpStateEnum (toWire value))
   Rotation value -> Just (`L.encodeRiverLibinputDeviceV1SetRotation` value)
   _ -> Nothing
