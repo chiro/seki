@@ -165,10 +165,6 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
   states = liveStates snapshot old
   windows = riverInventoryWindows inventory
   desired w = Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)
-  needsProposal w a = case (desired w, proposal a) of
-    (placement, NoProposal) | Just size <- proposalSize w placement -> settledRequest a /= Just size
-    _ -> False
-  proposed = Map.fromList [(windowIdOf w, ()) | w <- windows, needsProposal w (states Map.! windowIdOf w)]
   fullscreenGoal w = case desired w of
     Fullscreen (OutputId o) -> maybe NotFullscreen (CoverOutput . riverOutputObject) (mkObjectId o >>= (`lookupRiverOutput` inventory))
     HiddenFullscreen -> KeepFullscreen
@@ -181,9 +177,7 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
           a
             { initialized = True
             , tiled = tiledEdges (desired w) (tiled a)
-            , proposal = case proposalSize w (desired w) of
-                Just size | Map.member (windowIdOf w) proposed -> AwaitingDimensions size (riverWindowDimensionsRevision w)
-                _ -> proposal a
+            , proposal = maybe (proposal a) (`AwaitingDimensions` riverWindowDimensionsRevision w) (dueProposal w (desired w) a)
             , fullscreen = fst (transitions Map.! windowIdOf w)
             , informedResize = fst (resizes Map.! windowIdOf w)
             }
@@ -230,11 +224,10 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
     let current = tiled (states Map.! windowIdOf w)
         edges = tiledEdges (desired w) current
      in when (edges /= current) (setWindowTiled (riverWindowObject w) edges)
-  propose w = case proposalSize w (desired w) of
-    Just size
-      | Map.member (windowIdOf w) proposed ->
-          proposeWindowDimensions (riverWindowObject w) (sizeWidth size) (sizeHeight size)
-    _ -> pure ()
+  propose w =
+    mapM_
+      (\size -> proposeWindowDimensions (riverWindowObject w) (sizeWidth size) (sizeHeight size))
+      (dueProposal w (desired w) (states Map.! windowIdOf w))
   plan = do
     mapM_ initialize windows
     mapM_ (snd . (transitions Map.!) . windowIdOf) windows
@@ -297,13 +290,7 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
           Just w | Just a <- Map.lookup w rendered, appliedShown a == Just True -> previous /= Just (Just w)
           _ -> False
     _ -> False
-  superseded =
-    any
-      ( \w -> case (Map.lookup (windowIdOf w) (sceneWindows scene), proposal (states Map.! windowIdOf w)) of
-          (Just placement, NoProposal) | Just size <- proposalSize w placement -> settledRequest (states Map.! windowIdOf w) /= Just size
-          _ -> False
-      )
-      windows
+  superseded = any (\w -> isJust (dueProposal w (Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)) (states Map.! windowIdOf w))) windows
   opPending = any (\seat -> appliedOpOf seats seat /= desiredOpOf scene seat) (riverRuntimeSeatBindings snapshot)
   borderWidth = max 0 (sceneBorderWidth style)
   position w = case targets Map.! windowIdOf w of
@@ -442,6 +429,12 @@ resizeTransition window informed placement = case (informed, placement) of
 
 lookupWindow :: RiverInventory -> WindowId -> Maybe RiverWindowState
 lookupWindow inventory (WindowId w) = mkObjectId w >>= (`lookupRiverWindow` inventory)
+
+-- | The size to propose now, 'Nothing' while a proposal is pending or once the placement's size has settled.
+dueProposal :: RiverWindowState -> Placement -> Applied -> Maybe Size
+dueProposal window placement a = case proposal a of
+  NoProposal | size <- proposalSize window placement, size /= settledRequest a -> size
+  _ -> Nothing
 
 {- | The size to propose: a box's size, a 'Tolerate' tile's size clamped to the
 window's hint, or zero by zero so the client picks its own.
