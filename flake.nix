@@ -17,9 +17,20 @@
       sekiPackage = toolchainPkgs.haskell.lib.appendConfigureFlag
         (haskellPackages.callCabal2nix "seki" ./. { })
         "--enable-optimization=2";
+      # The part of sekiPackage that config-delivery ships. CI runs the test
+      # suites at the same optimization level with cabal, and builds
+      # checks.seki on main.
+      deliveredPackage = with toolchainPkgs.haskell.lib;
+        setBuildTargets
+          (disableLibraryProfiling (dontCheck sekiPackage))
+          [
+            "lib:seki" "exe:seki" "exe:sekictl" "exe:seki-default"
+            # Setup register reads every library in the package.
+            "lib:scanner" "lib:layer-surface-fixture"
+          ];
       configCompiler = haskellPackages.ghcWithPackages (p: with p; [
         aeson binary bytestring containers directory filepath network
-        process stm text transformers unix sekiPackage
+        process stm text transformers unix deliveredPackage
       ]);
       configEnvironment = toolchainPkgs.writeShellApplication {
         name = "seki-config-env";
@@ -46,14 +57,14 @@
         export SEKI_CONFIG_CABAL=${cabal}/bin/cabal
         export SEKI_CONFIG_ENV=${configEnvironment}/bin/seki-config-env
         export SEKI_CONFIG_TEMPLATES=${configTemplates}
-        export SEKI_CONFIG_DEFAULT=${sekiPackage}/bin/seki-default
-        exec ${sekiPackage}/bin/seki "$@"
+        export SEKI_CONFIG_DEFAULT=${deliveredPackage}/bin/seki-default
+        exec ${deliveredPackage}/bin/seki "$@"
       '';
       configDelivery = toolchainPkgs.runCommand "seki-config-delivery" { } ''
         mkdir -p "$out/bin"
         ln -s ${configEnvironment}/bin/seki-config-env "$out/bin/seki-config-env"
-        ln -s ${sekiPackage}/bin/seki-default "$out/bin/seki-default"
-        ln -s ${sekiPackage}/bin/sekictl "$out/bin/sekictl"
+        ln -s ${deliveredPackage}/bin/seki-default "$out/bin/seki-default"
+        ln -s ${deliveredPackage}/bin/sekictl "$out/bin/sekictl"
         ln -s ${configLauncher}/bin/seki "$out/bin/seki"
       '';
       fcitx5WithMozc = pkgs.qt6Packages.fcitx5-with-addons.override {
@@ -66,6 +77,8 @@
         default = configDelivery;
         config-delivery = configDelivery;
       };
+
+      checks.${system}.seki = sekiPackage;
 
       devShells.${system} = {
         unit = haskellPackages.shellFor {
