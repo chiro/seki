@@ -95,9 +95,10 @@ data Launch = Launch
 discoverLaunch :: IO Launch
 discoverLaunch = do
   first <- discoverConnectionTarget
-  reconnect <- resolveConnectionTarget Nothing <$> lookupEnv "WAYLAND_DISPLAY" <*> lookupEnv "XDG_RUNTIME_DIR"
-  target <- recordRestartTarget
+  display <- lookupEnv "WAYLAND_DISPLAY"
   runtime <- lookupEnv "XDG_RUNTIME_DIR"
+  reconnect <- resolveConnectionTarget Nothing display runtime
+  target <- recordRestartTarget
   pure
     Launch
       { launchFirstTarget = first
