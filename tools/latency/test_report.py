@@ -623,6 +623,37 @@ class SourceComparisonTest(unittest.TestCase):
         self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": False})
         self.assertEqual({group["reason"] for group in sources.values()}, {self.layout_reason()})
 
+    def link(self, path, target):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).symlink_to(target)
+
+    def test_a_symlinked_source_file_counts_as_different(self):
+        self.link("src/Seki/Wire.hs", "../../vendor/Wire.hs")
+        sources = self.sources({"vendor/Wire.hs": "module Seki.Wire where\n"}, {"vendor/Wire.hs": "module Seki.Wire where\nslow :: Int\nslow = 1\n"})
+        self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": True})
+        self.assertEqual(sources["runtime"]["reason"], "`src/Seki/Wire.hs` links to another path, which the runner does not compare")
+
+    def test_a_source_directory_under_a_symlink_counts_as_different(self):
+        self.link("vendor", "upstream")
+        nested = edit(self.proto(), "hs-source-dirs: src-proto", "hs-source-dirs: vendor/proto")
+        self.assertEqual(self.identical({"seki.cabal": nested, "upstream/proto/Seki/Proto.hs": "module Seki.Proto where\n"},
+                                        {"upstream/proto/Seki/Proto.hs": "module Seki.Proto where\nslow :: Int\nslow = 1\n"}),
+                         {"runtime": False, "driver": False})
+
+    def test_a_symlinked_project_file_counts_as_different(self):
+        (self.repo / "conf").mkdir()
+        self.link("cabal.project", "conf/project")
+        self.assertEqual(self.identical({}, {"conf/project": "packages: .\npackage seki\n  ghc-options: -O0\n"}), {"runtime": False, "driver": False})
+
+    def test_a_symlinked_package_description_counts_as_different(self):
+        (self.repo / "conf").mkdir()
+        self.link("seki.cabal", "conf/seki.cabal")
+        self.assertEqual(self.identical({}, {"conf/seki.cabal": edit(CABAL, "-O2", "-O0")}), {"runtime": False, "driver": False})
+
+    def test_a_symlink_outside_the_compared_paths_stays_identical(self):
+        self.link("AGENTS.md", "docs/agents.md")
+        self.assertEqual(self.identical({"docs/agents.md": "old\n"}, {"docs/agents.md": "new\n"}), {"runtime": True, "driver": True})
+
     def test_a_comment_only_change_stays_identical(self):
         commented = edit(CABAL, "library seki-core\n", "-- the core is pure { no IO }\nlibrary seki-core\n  -- built with -O2\n")
         self.assertEqual(self.identical({}, {"seki.cabal": commented}), {"runtime": True, "driver": True})
