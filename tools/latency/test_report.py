@@ -686,6 +686,11 @@ class SourceComparisonTest(unittest.TestCase):
                 sources = self.header_change({"cabal.project": f"packages: .\npackage seki\n  {options}\n"})
                 self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": False})
 
+    def test_a_project_file_in_brace_layout_counts_as_different(self):
+        sources = self.header_change({"cabal.project": "packages: .\npackage seki { cc-options: -Iheaders }\n"})
+        self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": False})
+        self.assertEqual({group["reason"] for group in sources.values()}, {"`cabal.project` uses braces, which the runner does not parse"})
+
     def test_compiler_options_that_name_no_file_stay_identical(self):
         options = edit(edit(CABAL, "  ghc-options: -O2\n", "  ghc-options: -O2 -threaded -rtsopts -with-rtsopts=-N -XStrict -Werror=unused-imports\n"),
                        "  exposed-modules: Seki.Wire\n", "  exposed-modules: Seki.Wire\n  cc-options: -Wall -Wextra -Wpedantic -DSIZE=1\n")
