@@ -63,7 +63,7 @@ import Seki.Wire.Connection.ObjectTable (defaultObjectLimit)
 import Seki.Wire.Connection.ObjectTable qualified as ObjectTable
 import Seki.Wire.Transport (ConnectionTarget (UnixSocketPath))
 import Seki.Wire.Types (ObjectId, objectIdValue)
-import System.Directory (createDirectoryIfMissing, removeFile, renameFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (hClose)
@@ -147,7 +147,8 @@ withInputFixture extra = withFixtureEnvironment extra id
 withFixtureEnvironment :: (LayoutClass l) => [(String, String)] -> (RiverRuntimeHandlers -> RiverRuntimeHandlers) -> PolicyConfig String l -> String -> Int -> (Fixture l -> Probe -> IO ()) -> IO ()
 withFixtureEnvironment extra transform policyConfig name outputCount action =
   withNestedRiverEnvironment extra outputCount $ \(NestedRiver socketPath environment _ river) -> do
-    if lookup "SEKI_FIXTURE_INITIAL" extra == Just "1" then threadDelay 400000 else pure ()
+    forM_ (lookup "SEKI_FIXTURE_ADDED_MARKER" extra) $ \marker ->
+      void $ waitUntil "pre-existing fixture devices added" assertionTimeoutMicroseconds (doesFileExist marker) id
     policy <- newPolicy policyConfig >>= requireRight "production policy"
     requests <- newIORef Map.empty
     session <- openRiverSessionAt (UnixSocketPath socketPath) defaultObjectLimit (transform (recordWindowRequests requests (policyRuntimeHandlers policy))) >>= requireRight "runtime"

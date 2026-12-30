@@ -46,8 +46,20 @@ inputNative v1 bar = withSystemTempDirectory "seki-input-press" $ \pressDir -> d
   pressed <- newIORef False
   allKeyboards <- either (failIntegration . show) pure (compileDevicePattern "*keyboard")
   let pressTrigger = pressDir </> "press"
+      replugTrigger = pressDir </> "replug"
+      addedMarker = pressDir </> "added"
+      cycleTrigger = pressDir </> "cycle"
       rules = [InputRule allKeyboards (Just Keyboard) [Keymap (takeDirectory backend </> "two-layouts.xkb"), CapsLock True], InputRule patternValue (Just Keyboard) [RepeatInfo 37 410, ActiveLayout (LayoutByIndex 1), Tap True]]
-      environment = [("SEKI_FIXTURE_XKB_VERSION", if v1 then "1" else if bar then "3" else "2"), ("LD_PRELOAD", backend), ("SEKI_FIXTURE_PRESS_TRIGGER", pressTrigger)] <> [("SEKI_FIXTURE_INPUT_V1", "1") | v1] <> [("SEKI_FIXTURE_INITIAL", "1") | v1] <> [("SEKI_FIXTURE_LAYOUT_CYCLE", "1") | bar]
+      environment =
+        [ ("SEKI_FIXTURE_XKB_VERSION", if v1 then "1" else if bar then "3" else "2")
+        , ("LD_PRELOAD", backend)
+        , ("SEKI_FIXTURE_PRESS_TRIGGER", pressTrigger)
+        , ("SEKI_FIXTURE_REPLUG_TRIGGER", replugTrigger)
+        ]
+          <> [("SEKI_FIXTURE_INPUT_V1", "1") | v1]
+          <> [("SEKI_FIXTURE_ADDED_MARKER", addedMarker) | v1]
+          <> [("SEKI_FIXTURE_LAYOUT_CYCLE", "1") | bar]
+          <> [("SEKI_FIXTURE_CYCLE_TRIGGER", cycleTrigger) | bar]
   let config = (policyConfigOf def{inputRules = rules}){policyBindings = [(RiverKeyBinding 64 (River.RiverSeatV1ModifiersFlags 0) (Just 0), Action.spawn "fixture-fixed")], policyLaunch = \_ -> writeIORef pressed True}
   withInputFixture environment config (if bar then "m3-input-waybar" else if v1 then "m3-input-v1" else "m3-input-v2") 1 $ \fixture probe -> do
     updates <- newIORef []
@@ -60,20 +72,22 @@ inputNative v1 bar = withSystemTempDirectory "seki-input-press" $ \pressDir -> d
       InputAvailable i -> do
         assertEqual "two independent native keyboards" 2 (length [() | d <- Map.elems (inputDevices i), inputType d == Just Keyboard])
         assertEqual "second keyboard retains layout zero" True (any (\d -> inputName d == Just "seki-private-second-keyboard" && fmap fst (xkbLayout (xkbCurrent (inputXkb d))) == Just 0) (Map.elems (inputDevices i)))
+    writeFile replugTrigger ""
     void $ waitUntil "removed devices replaced by fresh generations" assertionTimeoutMicroseconds (readRiverInputSnapshot (mSession fixture)) $ \case
       InputAvailable i -> any (\d -> inputGeneration d >= InputGeneration 3 && ready d) (Map.elems (inputDevices i))
       _ -> False
     void $ waitUntil "input-only state wakes policy projection" assertionTimeoutMicroseconds (length <$> readIORef updates) (>= 2)
     writeFile pressTrigger ""
     _ <- waitUntil "fixed US binding fires with Japanese current layout" assertionTimeoutMicroseconds (readIORef pressed) id
-    if bar
-      then pure ()
-      else
-        readRiverInputSnapshot (mSession fixture) >>= \case
-          InputAvailable i -> assertEqual "key injection preserves Japanese layout and CapsLock" True (any (\d -> inputGeneration d >= InputGeneration 3 && ready d) (Map.elems (inputDevices i)))
-          InputUnavailable _ -> failIntegration "input unexpectedly unavailable after key injection"
+    readRiverInputSnapshot (mSession fixture) >>= \case
+      InputAvailable i -> assertEqual "key injection preserves Japanese layout and CapsLock" True (any (\d -> inputGeneration d >= InputGeneration 3 && ready d) (Map.elems (inputDevices i)))
+      InputUnavailable _ -> failIntegration "input unexpectedly unavailable after key injection"
     saveCapture fixture "input-layouts"
-    if bar then waybarFixture True fixture probe else pure ()
+    if bar
+      then do
+        writeFile cycleTrigger ""
+        waybarFixture True fixture probe
+      else pure ()
  where
   ready d = inputName d == Just "seki-private-backend-keyboard" && xkbLifecycle (inputXkb d) == FacetReady && fmap fst (xkbLayout (xkbCurrent (inputXkb d))) == Just 1 && xkbCapsLock (xkbCurrent (inputXkb d)) == Just True && fmap settingOutcome (Map.lookup ActiveLayoutKey (inputResults d)) == Just SettingObserved && fmap settingOutcome (Map.lookup CapsLockKey (inputResults d)) == Just SettingObserved && fmap settingOutcome (Map.lookup RepeatInfoKey (inputResults d)) == Just SettingSent && fmap settingOutcome (Map.lookup TapKey (inputResults d)) == Just SettingUnavailable
 
@@ -112,16 +126,25 @@ nativeCurve = withNestedRiver 1 $ \river ->
     pure ()
 
 keymapFailure :: Bool -> IO ()
-keymapFailure invalid = do
+keymapFailure invalid = withSystemTempDirectory "seki-input-keymap" $ \directory -> do
   backend <- getEnv "SEKI_INPUT_BACKEND"
   patternValue <- either (failIntegration . show) pure (compileDevicePattern "seki-private-backend-keyboard")
   let name = if invalid then "m3-input-keymap-invalid" else "m3-input-keymap-missing"
       path = takeDirectory backend </> (if invalid then "invalid.xkb" else "missing.xkb")
+      replugTrigger = directory </> "replug"
       rules = [InputRule patternValue (Just Keyboard) [Keymap path, ActiveLayout (LayoutByIndex 1)]]
       outcome = if invalid then SettingRejectedInvalid else SettingUnavailable
-  withInputFixture [("LD_PRELOAD", backend)] (policyConfigOf def{inputRules = rules}) name 1 $ \fixture _ -> do
+      settled d =
+        inputName d == Just "seki-private-backend-keyboard"
+          && fmap settingOutcome (Map.lookup KeymapKey (inputResults d)) == Just outcome
+          && fmap settingOutcome (Map.lookup ActiveLayoutKey (inputResults d)) /= Just SettingSent
+  withInputFixture [("LD_PRELOAD", backend), ("SEKI_FIXTURE_REPLUG_TRIGGER", replugTrigger)] (policyConfigOf def{inputRules = rules}) name 1 $ \fixture _ -> do
+    _ <- waitUntil "initial keymap failure settles" assertionTimeoutMicroseconds (readRiverInputSnapshot (mSession fixture)) $ \case
+      InputAvailable i -> any settled (Map.elems (inputDevices i))
+      _ -> False
+    writeFile replugTrigger ""
     _ <- waitUntil "keymap failure is a nonfatal setting outcome" assertionTimeoutMicroseconds (readRiverInputSnapshot (mSession fixture)) $ \case
-      InputAvailable i -> any (\d -> inputGeneration d >= InputGeneration 3 && fmap settingOutcome (Map.lookup KeymapKey (inputResults d)) == Just outcome && fmap settingOutcome (Map.lookup ActiveLayoutKey (inputResults d)) /= Just SettingSent) (Map.elems (inputDevices i))
+      InputAvailable i -> any (\d -> inputGeneration d >= InputGeneration 3 && settled d) (Map.elems (inputDevices i))
       _ -> False
     saveCapture fixture "keymap-failure-core-live"
 
