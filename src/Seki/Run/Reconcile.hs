@@ -142,9 +142,8 @@ fresh window = Applied (riverWindowObject window) False River.RiverWindowV1Edges
 windowIdOf :: RiverWindowState -> WindowId
 windowIdOf = WindowId . objectIdValue . objectId . riverWindowObject
 
--- | Each live window, in window order, with its state after the latest dimensions reports and output removals.
-liveStates :: RiverRuntimeSnapshot -> Map WindowId Applied -> [(RiverWindowState, Applied)]
-liveStates snapshot old = [(w, release (settle w (previous w))) | w <- riverInventoryWindows inventory]
+liveStates :: RiverRuntimeSnapshot -> Map WindowId Applied -> Map WindowId Applied
+liveStates snapshot old = Map.fromList [(windowIdOf w, release (settle w (previous w))) | w <- riverInventoryWindows inventory]
  where
   inventory = riverRuntimeInventory snapshot
   previous w = case Map.lookup (windowIdOf w) old of
@@ -163,33 +162,35 @@ reconcileManage :: Bool -> DesiredScene -> RiverRuntimeSnapshot -> ReconcileStat
 reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking backdrops) = (ReconcileState managed seats stacking backdrops, plan)
  where
   inventory = riverRuntimeInventory snapshot
-  live = liveStates snapshot old
+  states = liveStates snapshot old
+  windows = riverInventoryWindows inventory
   desired w = Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)
   fullscreenGoal w = case desired w of
     Fullscreen (OutputId o) -> maybe NotFullscreen (CoverOutput . riverOutputObject) (mkObjectId o >>= (`lookupRiverOutput` inventory))
     HiddenFullscreen -> KeepFullscreen
     _ -> NotFullscreen
-  coverStep (w, a) = fullscreenTransition (riverWindowObject w) (fullscreen a) (fullscreenGoal w)
-  resizeStep (w, a) = resizeTransition (riverWindowObject w) (informedResize a) (desired w)
-  update (w, a) =
-    let next =
+  transitions = Map.fromList [(windowIdOf w, fullscreenTransition (riverWindowObject w) (fullscreen (states Map.! windowIdOf w)) (fullscreenGoal w)) | w <- windows]
+  resizes = Map.fromList [(windowIdOf w, resizeTransition (riverWindowObject w) (informedResize (states Map.! windowIdOf w)) (desired w)) | w <- windows]
+  update w =
+    let a = states Map.! windowIdOf w
+        next =
           a
             { initialized = True
             , tiled = tiledEdges (desired w) (tiled a)
             , proposal = maybe (proposal a) (`AwaitingDimensions` riverWindowDimensionsRevision w) (dueProposal w (desired w) a)
-            , fullscreen = fst (coverStep (w, a))
-            , informedResize = fst (resizeStep (w, a))
+            , fullscreen = fst (transitions Map.! windowIdOf w)
+            , informedResize = fst (resizes Map.! windowIdOf w)
             }
      in case fullscreen next of
           FullscreenOn _ -> next{proposal = NoProposal, settledRequest = Nothing}
           _ -> next
-  managed = Map.fromList [(windowIdOf w, update (w, a)) | (w, a) <- live]
-  eligible w = case (Map.lookup w managed, Map.lookup w (sceneWindows scene)) of
+  managed = Map.fromList [(windowIdOf w, update w) | w <- windows]
+  eligible w = case (Map.lookup w states, Map.lookup w (sceneWindows scene)) of
     (Just a, Just placement)
       | placementShown placement ->
           appliedShown a == Just True
             && case placement of
-              Fullscreen _ -> case fullscreen a of
+              Fullscreen _ -> case fullscreen (managed Map.! w) of
                 FullscreenOn _ -> True
                 _ -> False
               _ -> isJust (settledRequest a)
@@ -216,22 +217,23 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
       | otherwise = case focus >>= lookupWindow inventory of
           Just w -> focusWindow (riverBindingsSeat seat) (riverWindowObject w)
           Nothing -> clearFocus (riverBindingsSeat seat)
-  initialize (w, a) = unless (initialized a) $ do
+  initialize w = unless (initialized (states Map.! windowIdOf w)) $ do
     useWindowSsd (riverWindowObject w)
     setWindowCapabilities (riverWindowObject w) River.RiverWindowV1CapabilitiesFlagsFullscreen
-  applyTiled (w, a) =
-    let edges = tiledEdges (desired w) (tiled a)
-     in when (edges /= tiled a) (setWindowTiled (riverWindowObject w) edges)
-  propose (w, a) =
+  applyTiled w =
+    let current = tiled (states Map.! windowIdOf w)
+        edges = tiledEdges (desired w) current
+     in when (edges /= current) (setWindowTiled (riverWindowObject w) edges)
+  propose w =
     mapM_
       (\size -> proposeWindowDimensions (riverWindowObject w) (sizeWidth size) (sizeHeight size))
-      (dueProposal w (desired w) a)
+      (dueProposal w (desired w) (states Map.! windowIdOf w))
   plan = do
-    mapM_ initialize live
-    mapM_ (snd . coverStep) live
-    mapM_ applyTiled live
-    mapM_ (snd . resizeStep) live
-    mapM_ propose live
+    mapM_ initialize windows
+    mapM_ (snd . (transitions Map.!) . windowIdOf) windows
+    mapM_ applyTiled windows
+    mapM_ (snd . (resizes Map.!) . windowIdOf) windows
+    mapM_ propose windows
     mapM_ setDefaultLayerShellOutput currentOutput
     mapM_ (\(_, _, request, _) -> request) seatSteps
     mapM_ (\(_, _, _, request) -> request) seatSteps
@@ -241,8 +243,8 @@ reconcileRender :: SceneStyle -> DesiredScene -> RiverRuntimeSnapshot -> Reconci
 reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBackdrops) = (ReconcileState rendered seats stacking nextBackdrops, plan)
  where
   inventory = riverRuntimeInventory snapshot
+  states = liveStates snapshot old
   windows = riverInventoryWindows inventory
-  live = [(w, a, target w a) | (w, a) <- liveStates snapshot old]
   layerOwns seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
     Just (SeatApplied handle revision _ override _) | handle == riverBindingsSeat seat && revision == riverSeatFocusRevision seat -> riverSeatLayerFocus seat /= RiverLayerFocusNone && not override
     _ -> riverSeatLayerFocus seat /= RiverLayerFocusNone
@@ -260,10 +262,13 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
   target w a = case (Map.lookup (windowIdOf w) (sceneWindows scene), fullscreen a, riverWindowNode w) of
     (Just Fullscreen{}, FullscreenOn _, Just _) -> Covering
     (placement, _, _) -> maybe Hidden (`ShownAt` (placement >>= contentClip)) (settledTargetRect w a)
-  targets = Map.fromList [(windowIdOf w, t) | (w, _, t) <- live]
-  update (w, a, t) = case t of
-    ShownAt rect clip -> a{appliedRect = Just rect, appliedClip = clip, appliedShown = Just True, appliedColor = Just (color (windowIdOf w)), appliedBorderWidth = Just borderWidth}
-    _ -> a{appliedRect = Nothing, appliedShown = Just (t == Covering)}
+  targets = Map.fromList [(windowIdOf w, target w (states Map.! windowIdOf w)) | w <- windows]
+  update w =
+    let wid = windowIdOf w
+        a = states Map.! wid
+     in case targets Map.! wid of
+          ShownAt rect clip -> a{appliedRect = Just rect, appliedClip = clip, appliedShown = Just True, appliedColor = Just (color wid), appliedBorderWidth = Just borderWidth}
+          t -> a{appliedRect = Nothing, appliedShown = Just (t == Covering)}
   stableOrder = sceneWindowOrder scene ++ [windowIdOf w | w <- windows, windowIdOf w `notElem` sceneWindowOrder scene]
   liveOrder = [w | w <- stableOrder, Just window <- [lookupWindow inventory w], Just _ <- [riverWindowNode window]]
   shownWindows = [w | w <- liveOrder, Just t <- [Map.lookup w targets], t /= Hidden]
@@ -272,8 +277,10 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
   stacking =
     mapMaybe (lookupWindow inventory >=> riverWindowNode) $
       stackWindows liveOrder (sceneRaiseOrder scene) covering shownWindows (sceneFocus scene) parents
-  rendered = Map.fromList [(windowIdOf w, update (w, a, t)) | (w, a, t) <- live]
-  changedFocusVisibility = or [appliedShown a /= Just True && t /= Hidden | (w, a, t) <- live, sceneFocus scene == Just (windowIdOf w)]
+  rendered = Map.fromList [(windowIdOf w, update w) | w <- windows]
+  changedFocusVisibility = case sceneFocus scene of
+    Nothing -> False
+    Just w -> (appliedShown =<< Map.lookup w states) /= Just True && (appliedShown =<< Map.lookup w rendered) == Just True
   focusRecovery = any needsFocus (riverRuntimeSeatBindings snapshot)
   needsFocus seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
     Just (SeatApplied handle revision previous override _)
@@ -283,40 +290,43 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
           Just w | Just a <- Map.lookup w rendered, appliedShown a == Just True -> previous /= Just (Just w)
           _ -> False
     _ -> False
-  superseded = any (\(w, a, _) -> isJust (dueProposal w (Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)) a)) live
+  superseded = any (\w -> isJust (dueProposal w (Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)) (states Map.! windowIdOf w))) windows
   opPending = any (\seat -> appliedOpOf seats seat /= desiredOpOf scene seat) (riverRuntimeSeatBindings snapshot)
   borderWidth = max 0 (sceneBorderWidth style)
-  position (w, a, t) = case t of
+  position w = case targets Map.! windowIdOf w of
     ShownAt rect _
-      | appliedRect a /= Just rect ->
+      | appliedRect (states Map.! windowIdOf w) /= Just rect ->
           mapM_ (\node -> setNodePosition node (rectX rect) (rectY rect)) (riverWindowNode w)
     _ -> pure ()
-  clipping (w, a, t) = case t of
+  clipping w = case targets Map.! windowIdOf w of
     ShownAt _ clip
-      | appliedClip a /= clip ->
+      | appliedClip (states Map.! windowIdOf w) /= clip ->
           setWindowContentClipBox (riverWindowObject w) 0 0 (maybe 0 sizeWidth clip) (maybe 0 sizeHeight clip)
     _ -> pure ()
-  borders (w, a, t) = when changed $ do
+  borders w = when changed $ do
     let BorderColor r g b alpha = color wid
     setWindowBorders (riverWindowObject w) (River.RiverWindowV1EdgesFlags 15) borderWidth r g b alpha
    where
     wid = windowIdOf w
-    changed = isShownAt t && (appliedColor a /= Just (color wid) || appliedBorderWidth a /= Just borderWidth)
-  visibility (w, a, t) =
-    unless (appliedShown a == Just shown) $
+    previous = states Map.! wid
+    changed =
+      isShownAt (targets Map.! wid)
+        && (appliedColor previous /= Just (color wid) || appliedBorderWidth previous /= Just borderWidth)
+  visibility w =
+    unless (appliedShown (states Map.! windowIdOf w) == Just shown) $
       (if shown then showWindow else hideWindow) (riverWindowObject w)
    where
-    shown = t /= Hidden
+    shown = targets Map.! windowIdOf w /= Hidden
   backdropSteps = mapMaybe (reconcileBackdrop oldBackdrops) (riverInventoryOutputs inventory)
   nextBackdrops = Map.fromList [(ident, applied) | (ident, applied, _) <- backdropSteps]
   plan = do
-    mapM_ position live
-    mapM_ clipping live
+    mapM_ position windows
+    mapM_ clipping windows
     mapM_ (\(_, _, request) -> request) backdropSteps
     unless (stacking == oldStacking) $
       mapM_ placeNodeTop stacking
-    mapM_ borders live
-    mapM_ visibility live
+    mapM_ borders windows
+    mapM_ visibility windows
     pure (RenderOutcome (changedFocusVisibility || focusRecovery || superseded || opPending))
 
 reconcileBackdrop :: Map ObjectId BackdropApplied -> RiverOutputState -> Maybe (ObjectId, BackdropApplied, RenderM ())
