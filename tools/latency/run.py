@@ -537,6 +537,10 @@ def cabal_paths(value):
     return [os.path.normpath(quoted or bare) for quoted, bare in PATH_TOKEN.findall(value)]
 
 
+def within(path, parent):
+    return parent == "." or path == parent or path.startswith(parent + "/")
+
+
 def source_paths(stanzas, declared):
     named = set()
     for stanza in stanzas:
@@ -544,7 +548,7 @@ def source_paths(stanzas, declared):
         named |= {path for name, value in fields if name and name.endswith(("-dirs", "-sources")) for path in cabal_paths(value)}
         if stanza[0].split()[0].lower() in COMPILED_KINDS and "hs-source-dirs" not in {name for name, _ in fields}:
             named.add(".")
-    return sorted(path for path in named if not any(path == p or path.startswith(p + "/") for p in declared))
+    return sorted(path for path in named if not any(within(path, p) for p in declared))
 
 
 def compare_sources(revisions):
@@ -560,15 +564,18 @@ def compare_sources(revisions):
     packaging = sorted({path for path, text in projects if names_other_packages(text)})
     custom = [r["git_sha"][:7] for r in named if runs_setup_script(cabal[r["git_sha"]])]
     unparsed = [r["git_sha"][:7] for r in named if unparsed_layout(cabal[r["git_sha"]])]
-    found = [(importing, "{} import{s} another project file, which the runner does not compare"),
-             (packaging, "{} name{s} another local package, which the runner does not compare"),
-             (custom, "`seki.cabal` at {} builds through a setup script, which the runner does not compare"),
-             (unparsed, "`seki.cabal` at {} uses brace or indented layout, which the runner does not parse")]
-    reason = "; ".join(message.format(listed(items), s="s" if len(items) == 1 else "") for items, message in found if items) or None
+    links = sorted({entry.partition("\t")[2] for r in named for entry in git("ls-tree", "-r", "-z", r["git_sha"]).split("\0") if entry.startswith("120000 ")})
+    shared = [(importing, "{} import{s} another project file, which the runner does not compare"),
+              (packaging, "{} name{s} another local package, which the runner does not compare"),
+              (custom, "`seki.cabal` at {} builds through a setup script, which the runner does not compare"),
+              (unparsed, "`seki.cabal` at {} uses brace or indented layout, which the runner does not parse")]
     sources = {}
     for name, group in SOURCES.items():
         compared = {sha: build_inputs(stanzas, group["components"]) for sha, stanzas in cabal.items()}
         paths = group["paths"] + source_paths([stanza for stanzas, _ in compared.values() for stanza in stanzas], group["paths"])
+        linked = [link for link in links if link.startswith(("seki.cabal", "cabal.project")) or any(within(link, path) or within(path, link) for path in paths)]
+        found = shared + [(linked, "{} link{s} to another path, which the runner does not compare")]
+        reason = "; ".join(message.format(listed(items), s="s" if len(items) == 1 else "") for items, message in found if items) or None
         identical = reason is None and all(
             compared[r["git_sha"]] == compared[first["git_sha"]]
             and subprocess.run(["git", "diff", "--quiet", first["git_sha"], r["git_sha"], "--", *paths, PROJECT_FILES], cwd=first["worktree"]).returncode == 0
