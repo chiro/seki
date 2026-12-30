@@ -22,8 +22,9 @@ import Data.ByteString.Char8 qualified as Char8
 import GHC.Clock (getMonotonicTimeNSec)
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
-import Seki.Run.IPC (ipcPath, unixSocketAddress)
+import Seki.Run.IPC (ipcPath)
 import Seki.Run.IPCSchema (Operation (Subscribe), Request (..), cliUsage, encodeLine, maxLineBytes, parseCLI)
+import Seki.Wire.Transport (unixSocketAddress)
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
 import System.IO (BufferMode (LineBuffering), hPutStrLn, hSetBuffering, stderr, stdout)
 import System.Timeout (timeout)

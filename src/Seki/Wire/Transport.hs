@@ -11,6 +11,7 @@ module Seki.Wire.Transport (
   ConnectionTarget (..),
   ConnectionDiscoveryError (..),
   maxUnixSocketPathBytes,
+  unixSocketAddress,
   discoverConnectionTarget,
   resolveConnectionTarget,
   OwnedFd,
@@ -35,7 +36,7 @@ where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (IOException, mask, mask_, onException, try)
-import Control.Monad (void)
+import Control.Monad (void, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
 import Data.ByteString (ByteString)
@@ -51,6 +52,8 @@ import Foreign.Marshal.Utils (with)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (peek, sizeOf)
 import GHC.Conc (threadWaitRead, threadWaitWrite)
+import GHC.Foreign qualified as Foreign
+import GHC.IO.Encoding (getFileSystemEncoding)
 import Network.Socket (
   Family (AF_UNIX),
   SockAddr (SockAddrUnix),
@@ -171,6 +174,20 @@ validateSocketPath path
   | otherwise = Right path
  where
   pathBytes = ByteString.length (TextEncoding.encodeUtf8 (Text.pack path))
+
+{- | The address of a pathname socket. network writes each 'Char' of an address
+as one byte, so the path is encoded first and its bytes passed as 'Char's. A
+path that does not fit @sun_path@ raises an 'IOException'; network would call
+'error' instead.
+-}
+unixSocketAddress :: FilePath -> IO SockAddr
+unixSocketAddress path = do
+  encoding <- getFileSystemEncoding
+  bytes <- Foreign.withCStringLen encoding path ByteString.packCStringLen
+  when (ByteString.elem 0 bytes) (fail ("socket path contains NUL: " <> show path))
+  when (ByteString.length bytes > maxUnixSocketPathBytes) $
+    fail ("socket path is " <> show (ByteString.length bytes) <> " bytes, over the " <> show maxUnixSocketPathBytes <> "-byte limit: " <> show path)
+  pure (SockAddrUnix (map (toEnum . fromIntegral) (ByteString.unpack bytes)))
 
 -- | A descriptor that is either owned exactly once or has been released.
 newtype OwnedFd = OwnedFd
