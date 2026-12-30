@@ -98,8 +98,11 @@ compares these inputs:
   `build-tool-depends`. The group's build runs that executable, so the
   runner compares its stanza whole.
 - Every source directory and source file that a compared stanza names. A
-  library, executable, test suite, or benchmark without `hs-source-dirs`
-  builds from the package root, so its group compares the whole tree.
+  library, executable, test suite, or benchmark without an unconditional
+  `hs-source-dirs` can build from the package root, so its group compares the
+  whole tree.
+- Every directory that a project file names in a field such as
+  `extra-include-dirs`.
 
 Both groups count as different in the cases below, because the runner cannot
 tell what the build reads. The report names the reason.
@@ -107,16 +110,32 @@ tell what the build reads. The report names the reason.
 - A project file uses `import:`. The runner does not compare the imported file.
 - A `packages:` or `optional-packages:` field in a project file names a
   package other than `.`. The runner does not compare the other package.
+- A project file contains a `{` outside a comment. The runner does not parse
+  brace sections.
+- `seki.cabal` or a root `cabal.project*` file is a symbolic link. Git records
+  the link text, not a change to its target.
 - `seki.cabal` builds through a setup script, with a `build-type` other than
   `Simple` or a `custom-setup` stanza. The runner does not compare `Setup.hs`.
 - `seki.cabal` uses brace layout, with a `{` outside a comment, or indents its
   first field. The runner parses only stanza headers at column 0 with
   indented bodies.
 
-The runner does not yet compare four inputs, so a change to one of them can
-still read as identical: a header directory named in `cc-options`, the
-target of a symlinked source file or `cabal.project`, and an untracked
-source file that shadows a tracked module. Issue #88 tracks them.
+One group counts as different in the cases below, when the case applies to its
+own inputs. The report names the reason.
+
+- A compared path is a symbolic link, contains one, or is reached through one.
+- A `*-options` field in a compared stanza or a project file holds an option
+  that can name a file, such as `cc-options: -Iheaders`. The runner accepts
+  only options that it knows name no file: `-W`, `-O`, `-f`, `-X`, and `-D`
+  options, `-threaded`, `-rtsopts`, and `-with-rtsopts`. Use `include-dirs`
+  for a header directory, because the runner compares the directories it names.
+- A worktree holds an untracked file in a compared path, whether or not Git
+  ignores the file. Such a file can shadow a tracked module or header. Files
+  under `dist-newstyle` and `__pycache__` do not count.
+
+The runner does not read the sources, so it misses a file outside the compared
+paths that a source names itself, such as `#include "../headers/size.h"` in a C
+file. A change to that file can still read as identical.
 
 Some changes count as different even though they cannot change a binary. A
 warning flag in `common warnings`, a comment in `cabal.project`, and an edit
