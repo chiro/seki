@@ -449,7 +449,7 @@ tests and the complete release check.
 - The pinned river does not enforce a WM response timer. A clean runtime result
   and successful dimension, focus, input, and close effects establish protocol
   behavior. The [latency diagnostic](latency.md) measures seki's budgets separately.
-- The pinned suite targets Linux and river 0.5.0. seki's runtime minimum of
+- The pinned suite targets Linux and river 0.5.2. seki's runtime minimum of
   river 0.4.5 does not establish the capture fixture's minimum version. Other
   compositor builds must provide the capture globals and formats listed above.
 
@@ -535,7 +535,7 @@ including two keyboards with different reported layouts. They load a generated
 US/Japanese keymap through Config.inputRules, observe repeat submission and layout
 feedback, retain unavailable tap on non-libinput input, replace generations after
 removal, and prove a fixed US binding while the current keyboard layout is Japanese.
-V1 is capped negotiation on river 0.5.0, not execution of river 0.4.5.
+V1 is capped negotiation on river 0.5.2, not execution of river 0.4.5.
 `m3-input-optional-absent` hides only the optional input globals while core WM
 continues. `m3-input-waybar` runs actual Waybar with private D-Bus and checks pixel
 changes from native per-device layout changes. `m3-input-keymap-invalid` and

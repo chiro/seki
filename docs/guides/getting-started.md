@@ -4,7 +4,7 @@ This guide walks through installing seki with Nix, launching it from river, edit
 
 ## Prerequisites
 
-- **river 0.4.5 or later** (`river 0.5.0` is release-tested)
+- **river 0.4.5 or later** (`river 0.5.2` is release-tested)
 - **Nix** with the Nix daemon running (network access is needed for the initial build or substitute fetch; user config builds afterwards run offline)
 
 If your `nix.conf` does not enable flakes globally, pass `--extra-experimental-features 'nix-command flakes'` to `nix build`.
@@ -46,7 +46,7 @@ Why the init script looks like this:
 
 - **Explicit `PATH`**: Display managers start river without your interactive shell profile.
 - **`dbus-update-activation-environment`**: Exports Wayland display variables to D-Bus and `systemd --user` so portal backends (such as file dialogs via `xdg-desktop-portal-gtk`) can connect.
-- **Restart loop**: If a custom configuration crashes on startup, river stays alive and the loop brings seki back. When you log out with `Mod-Shift-q`, river 0.5.0 stops the init script's process group and exits cleanly.
+- **Restart loop**: If a custom configuration crashes on startup, river stays alive and the loop brings seki back. When you log out with `Mod-Shift-q`, river 0.5.2 stops the init script's process group and exits cleanly.
 
 If you use an input method such as `fcitx5`, also export `GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx` and include those three variables in `dbus-update-activation-environment`.
 

@@ -35,7 +35,7 @@ sha256sum --check protocol/SHA256SUMS
 - License: MIT (`SPDX-License-Identifier: MIT`); full notices are embedded in
   each XML file
 
-The layer-shell files are byte-identical in river v0.5.0, which the release
+The layer-shell files are byte-identical in river v0.5.2, which the release
 integration environment runs.
 
 The GitHub repository at <https://github.com/riverwm/river> is an upstream

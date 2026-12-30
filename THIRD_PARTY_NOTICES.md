@@ -401,6 +401,6 @@ API; it creates objects only in a private child river and opens no physical inpu
 or kernel uinput devices. It is not a physical libinput fixture. The generated
 US/Japanese keymap is test data produced at runtime by libxkbcommon using the
 closure's xkeyboard-config data; no upstream keymap text or header is vendored.
-The locked nixpkgs river 0.5.0 derivation explicitly uses `wlroots_0_20`:
-https://github.com/NixOS/nixpkgs/blob/55bfb4d7437bd4e09ab7cba58a43bd68eb310044/pkgs/by-name/ri/river/package.nix.
+The locked nixpkgs river 0.5.2 derivation explicitly uses `wlroots_0_20`:
+https://github.com/NixOS/nixpkgs/blob/c4761e97a7a1219b83355ea42658cecc5f6d9b40/pkgs/by-name/ri/river/package.nix.
 The fixture compiles through pkg-config against that same SDK in the CI shell.
