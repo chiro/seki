@@ -12,12 +12,21 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: List package dependencies
+      id: dependencies
+      shell: bash
+      run: |
+        dependencies=$(python3 -B .github/actions/toolchain/dependencies.py <seki.cabal)
+        echo "$dependencies"
+        hash=$(sha256sum <<<"$dependencies" | cut -d ' ' -f 1)
+        echo "hash=$hash" >>"$GITHUB_OUTPUT"
+
     - name: Restore toolchain image
       id: image
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /dev/shm/toolchain
-        key: toolchain-${{ inputs.name }}-${{ hashFiles('flake.nix', 'flake.lock', '.github/actions/toolchain/*') }}-${{ inputs.name != 'delivery' && hashFiles('seki.cabal') || 'any' }}
+        key: toolchain-${{ inputs.name }}-${{ hashFiles('flake.nix', 'flake.lock', '.github/actions/toolchain/*') }}-${{ inputs.name != 'delivery' && steps.dependencies.outputs.hash || 'any' }}
 
     - name: Install Nix
       if: inputs.name == 'delivery' || steps.image.outputs.cache-hit != 'true'
