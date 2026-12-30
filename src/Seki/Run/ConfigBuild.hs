@@ -57,6 +57,7 @@ import GHC.Foreign qualified as Foreign
 import GHC.IO.Encoding (getFileSystemEncoding)
 import GHC.IO.Exception (IOException (..))
 import GHC.IO.Handle (hDuplicate)
+import Seki.Run.Log (writeLogLine)
 import System.Directory hiding (isSymbolicLink)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
@@ -77,7 +78,7 @@ data ValidatedTarget = ValidatedTarget {validatedPath :: FilePath, validatedLog 
 data BuildContext = BuildContext {sessionResources :: Resources, startedThrough :: Maybe (Either String FilePath), configDirectory :: FilePath, buildStateDirectory :: FilePath}
 
 stderrBuildOutput :: BuildOutput
-stderrBuildOutput = BuildOutput (hPutStrLn stderr) (BS.hPut stderr)
+stderrBuildOutput = BuildOutput writeLogLine (BS.hPut stderr)
 
 silentBuildOutput :: BuildOutput
 silentBuildOutput = BuildOutput (const (pure ())) (const (pure ()))

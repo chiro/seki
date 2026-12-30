@@ -199,6 +199,7 @@ library seki-wire
     Seki.Run.XkbConfig
     Seki.Run.LayerShell
     Seki.Run.Latency
+    Seki.Run.Log
     Seki.Run.ManageWake
     Seki.Run.Config
     Seki.Run.Phase
