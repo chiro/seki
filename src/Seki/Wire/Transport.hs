@@ -363,8 +363,9 @@ openUnixSocketPath :: (forall value. IO value -> IO value) -> FilePath -> IO (Ei
 openUnixSocketPath restore path = do
   opened <-
     try @IOException $ do
+      address <- unixSocketAddress path
       connection <- socket AF_UNIX Stream defaultProtocol
-      restore (withFdSocket connection setCloseOnExecIfNeeded >> connect connection (SockAddrUnix path))
+      restore (withFdSocket connection setCloseOnExecIfNeeded >> connect connection address)
         `onException` close connection
       pure connection
   case opened of
