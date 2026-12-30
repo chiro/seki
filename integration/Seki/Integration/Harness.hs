@@ -1058,12 +1058,9 @@ withFcitxVirtualKeyboardOwner imeEnvironment =
 
 commitMozcText :: String -> [(String, String)] -> [(String, String)] -> ManagedProcess -> Handle -> IO String
 commitMozcText label imeEnvironment clientEnvironment virtualKeyboardOwner probeHandle = do
-  _ <- runProcessCapture imeEnvironment "fcitx5-remote" ["-s", "mozc"]
-  _ <- runProcessCapture imeEnvironment "fcitx5-remote" ["-o"]
-  currentInputMethod <- runProcessCapture imeEnvironment "fcitx5-remote" ["-n"]
-  assertEqual "fcitx5 current input method" "mozc" (trimAscii (ByteString8.unpack currentInputMethod))
-  currentState <- runProcessCapture imeEnvironment "fcitx5-remote" []
-  assertEqual "fcitx5 active state" "2" (trimAscii (ByteString8.unpack currentState))
+  -- fcitx5 drops the request while it has no focused client, and it learns of
+  -- the focus later than seki does.
+  _ <- waitUntil (label <> ": Mozc selected and active") assertionTimeoutMicroseconds selectMozc (== ("mozc", "2"))
   announce (label <> ": Mozc selected and active for focused foot")
   _ <-
     runProcessCapture
@@ -1109,6 +1106,14 @@ commitMozcText label imeEnvironment clientEnvironment virtualKeyboardOwner probe
   -- Mozc consumes the commit Return; wtype supplies only the line delimiter.
   runInputDriver clientEnvironment ["-s", "100", "-k", "Return"]
   waitForProbeInput probeHandle
+ where
+  selectMozc = do
+    _ <- remote ["-s", "mozc"]
+    _ <- remote ["-o"]
+    (,) <$> remote ["-n"] <*> remote []
+  remote arguments = do
+    (_, output, _) <- runProcessOutcome imeEnvironment "fcitx5-remote" arguments
+    pure (trimAscii (ByteString8.unpack output))
 
 preflightImeProtocols :: RiverFixture -> IO ()
 preflightImeProtocols fixture = do
