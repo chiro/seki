@@ -254,12 +254,18 @@ data RiverRuntimeError
   | RiverRuntimeSeatAlreadyTracked ObjectId
   | RiverRuntimeSeatNotTracked ObjectId
   | RiverRuntimeSeatHandleMismatch ObjectId
-  | RiverRuntimeXkbGlobalUnavailable
-  | RiverRuntimeLayerShellGlobalUnavailable
+  | RiverRuntimeGlobalsUnavailable
   | RiverRuntimeSequenceError RiverSequenceError
   | RiverRuntimeEventLoopAlreadyOwned
   | RiverRuntimeWindowManagerUnavailable
   deriving (Eq, Show)
+
+data BoundGlobals = BoundGlobals
+  { boundManager :: Object River.RiverWindowManagerV1
+  , boundXkbBindings :: Object Xkb.RiverXkbBindingsV1
+  , boundLayerShell :: Object LayerShell.RiverLayerShellV1
+  , boundBackdrop :: Maybe BackdropGlobals
+  }
 
 -- | Open an explicit Wayland target and bind required river globals.
 openRiverSessionAt ::
@@ -281,10 +287,7 @@ openRiverSessionWith openWayland runtimeHandlers =
       Right wayland -> do
         sequenceStatus <- newIORef (Right initialRiverSequenceState)
         inventoryState <- newIORef emptyRiverInventory
-        managerState <- newIORef Nothing
-        xkbGlobalState <- newIORef Nothing
-        layerShellGlobalState <- newIORef Nothing
-        backdropGlobalsState <- newIORef Nothing
+        globalsState <- newIORef Nothing
         seatBindingsState <- newIORef Map.empty
         seatCursorState <- newIORef Map.empty
         lifecycle <- newIORef Managing
@@ -295,10 +298,7 @@ openRiverSessionWith openWayland runtimeHandlers =
                 wayland
                 sequenceStatus
                 inventoryState
-                managerState
-                xkbGlobalState
-                layerShellGlobalState
-                backdropGlobalsState
+                globalsState
                 seatBindingsState
                 seatCursorState
                 lifecycle
@@ -311,13 +311,13 @@ openRiverSessionWith openWayland runtimeHandlers =
         result <- restore (case discovered of Left e -> pure (Left (RiverRuntimeConnectionError e)); Right _ -> bindRuntimeGlobals wayland checkedHandlers) `onException` (closeInput >> closeWaylandSession wayland)
         case result of
           Left errorValue -> closeInput >> closeWaylandSession wayland >> pure (Left errorValue)
-          Right (manager, xkbBindings, layerShell, backdropGlobals) -> do
+          Right globals -> do
             let ingress = riverExternalIngress runtimeHandlers
                 closeAdmission = mapM_ closeIngress ingress
                 disableInput = readIORef inputSession >>= mapM_ (\session -> bindInputNotify session (pure ()))
                 failWake errorValue = closeAdmission >> recordRuntimeError sequenceStatus (RiverRuntimeConnectionError errorValue)
             pending <- maybe newEmptyTMVarIO (pure . ingressWake) ingress
-            wake <- newManageWake pending (submitRequest (waylandConnection wayland) River.riverWindowManagerV1Interface manager River.encodeRiverWindowManagerV1ManageDirty) failWake
+            wake <- newManageWake pending (submitRequest (waylandConnection wayland) River.riverWindowManagerV1Interface (boundManager globals) River.encodeRiverWindowManagerV1ManageDirty) failWake
             writeIORef manageWake (Just wake)
             let abort = do
                   closeAdmission
@@ -326,18 +326,15 @@ openRiverSessionWith openWayland runtimeHandlers =
                   closeInput
                   closeWaylandSession wayland
             flip onException abort $ do
-              writeIORef managerState (Just manager)
-              writeIORef xkbGlobalState (Just xkbBindings)
-              writeIORef layerShellGlobalState (Just layerShell)
-              writeIORef backdropGlobalsState backdropGlobals
+              writeIORef globalsState (Just globals)
               readIORef inputSession >>= mapM_ (\session -> bindInputNotify session (void (signalManageWake wake)))
               eventLoopClaim <- newMVar False
               let session =
                     RiverSession
                       wayland
-                      manager
-                      xkbBindings
-                      layerShell
+                      (boundManager globals)
+                      (boundXkbBindings globals)
+                      (boundLayerShell globals)
                       eventLoopClaim
                       sequenceStatus
                       inventoryState
@@ -353,15 +350,7 @@ openRiverSessionWith openWayland runtimeHandlers =
 bindRuntimeGlobals ::
   WaylandSession ->
   RiverWindowManagerHandlers ->
-  IO
-    ( Either
-        RiverRuntimeError
-        ( Object River.RiverWindowManagerV1
-        , Object Xkb.RiverXkbBindingsV1
-        , Object LayerShell.RiverLayerShellV1
-        , Maybe BackdropGlobals
-        )
-    )
+  IO (Either RiverRuntimeError BoundGlobals)
 bindRuntimeGlobals wayland handlers =
   runExceptT $ do
     catalog <- withExceptT RiverRuntimeRegistryError (ExceptT (readWaylandGlobalCatalog wayland))
@@ -373,7 +362,7 @@ bindRuntimeGlobals wayland handlers =
     xkbBindings <- withExceptT RiverRuntimeXkbBootstrapError (ExceptT (bindRiverXkbBindings connection registry catalog))
     layerShell <- withExceptT RiverRuntimeLayerShellBootstrapError (ExceptT (bindRiverLayerShell connection registry catalog))
     backdropGlobals <- connectionStep (bindBackdropGlobals connection registry catalog)
-    pure (manager, xkbBindings, layerShell, backdropGlobals)
+    pure (BoundGlobals manager xkbBindings layerShell backdropGlobals)
  where
   connection = waylandConnection wayland
   registry = waylandRegistry wayland
@@ -431,10 +420,7 @@ sequenceCheckedHandlers ::
   WaylandSession ->
   IORef (Either RiverRuntimeError RiverSequenceState) ->
   IORef RiverInventory ->
-  IORef (Maybe (Object River.RiverWindowManagerV1)) ->
-  IORef (Maybe (Object Xkb.RiverXkbBindingsV1)) ->
-  IORef (Maybe (Object LayerShell.RiverLayerShellV1)) ->
-  IORef (Maybe BackdropGlobals) ->
+  IORef (Maybe BoundGlobals) ->
   IORef (Map ObjectId RiverSeatBindings) ->
   IORef (Map ObjectId SeatCursor) ->
   IORef Lifecycle ->
@@ -442,7 +428,7 @@ sequenceCheckedHandlers ::
   IORef (Maybe ManageWake) ->
   RiverRuntimeHandlers ->
   RiverWindowManagerHandlers
-sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGlobalState layerShellGlobalState backdropGlobalsState seatBindingsState seatCursorState lifecycle inputSession manageWake runtimeHandlers =
+sequenceCheckedHandlers wayland sequenceStatus inventoryState globalsState seatBindingsState seatCursorState lifecycle inputSession manageWake runtimeHandlers =
   handlers
     { handleRiverWindowManagerEvent = handleManagerEvent
     , handleRiverWindowCreated = handleWindowCreated
@@ -531,17 +517,15 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
   handleOutputCreated output =
     runSteps $ do
       updateInventory inventoryState (addRiverOutput output)
-      layerShell <- requireGlobal RiverRuntimeLayerShellGlobalUnavailable layerShellGlobalState
-      layerShellOutput <- connectionStep (createRiverLayerShellOutput connection layerShell output (handleLayerShellOutputEvent output))
+      globals <- requireGlobals
+      layerShellOutput <- connectionStep (createRiverLayerShellOutput connection (boundLayerShell globals) output (handleLayerShellOutputEvent output))
       updateInventory inventoryState (attachRiverOutputLayerShell output layerShellOutput)
-      attachBackdrop output
+      attachBackdrop globals output
       lift (handleRiverOutputCreated handlers output)
-  attachBackdrop output =
-    lift ((,) <$> readIORef backdropGlobalsState <*> readIORef managerState) >>= \case
-      (Just globals, Just manager) -> do
-        backdrop <- connectionStep (createOutputBackdrop connection globals manager)
-        updateInventory inventoryState (attachRiverOutputBackdrop output backdrop)
-      _ -> pure ()
+  attachBackdrop globals output =
+    for_ (boundBackdrop globals) $ \backdropGlobals -> do
+      backdrop <- connectionStep (createOutputBackdrop connection backdropGlobals (boundManager globals))
+      updateInventory inventoryState (attachRiverOutputBackdrop output backdrop)
   handleLayerShellOutputEvent output event =
     runSteps (updateInventory inventoryState (applyRiverLayerShellOutputEvent output event))
   handleOutputEvent output event =
@@ -585,7 +569,7 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
                         Wayland.WlOutputName _ -> refreshInputs
                         Wayland.WlOutputDone -> do
                           state <- readIORef lifecycle
-                          when (state == Managing) $ readIORef managerState >>= mapM_ (`submitManagerRequest` River.encodeRiverWindowManagerV1ManageDirty)
+                          when (state == Managing) $ readIORef globalsState >>= mapM_ (\globals -> submitManagerRequest (boundManager globals) River.encodeRiverWindowManagerV1ManageDirty)
                         _ -> pure ()
                   )
               )
@@ -593,11 +577,10 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
   handleSeatCreated seat =
     runSteps $ do
       requireSeatUntracked seat
-      layerShell <- requireGlobal RiverRuntimeLayerShellGlobalUnavailable layerShellGlobalState
-      layerShellSeat <- connectionStep (createRiverLayerShellSeat connection layerShell seat (handleLayerShellSeatEvent seat))
+      globals <- requireGlobals
+      layerShellSeat <- connectionStep (createRiverLayerShellSeat connection (boundLayerShell globals) seat (handleLayerShellSeatEvent seat))
       reserveSeat seat layerShellSeat
-      xkbBindings <- requireGlobal RiverRuntimeXkbGlobalUnavailable xkbGlobalState
-      for_ (riverKeyBindings runtimeHandlers) (createKeyBinding xkbBindings seat)
+      for_ (riverKeyBindings runtimeHandlers) (createKeyBinding (boundXkbBindings globals) seat)
       for_ (riverPointerBindings runtimeHandlers) (createPointerBinding seat)
       lift (handleRiverSeatCreated handlers seat)
   handleLayerShellSeatEvent seat event = do
@@ -635,9 +618,9 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
           for_ previous destroySeat
         _ -> pure ()
   bindSeatCursorFor seat name = do
-    globals <- readIORef backdropGlobalsState
+    globals <- readIORef globalsState
     catalog <- readWaylandGlobalCatalog wayland
-    case (globals >>= backdropCursorShapeManager, catalog) of
+    case (globals >>= boundBackdrop >>= backdropCursorShapeManager, catalog) of
       (Just cursorShapeManager, Right announced) -> runSteps $ do
         cursor <- connectionStep (bindSeatCursor connection (waylandRegistry wayland) announced cursorShapeManager name (recordRuntimeError sequenceStatus . RiverRuntimeConnectionError))
         for_ cursor $ \bound ->
@@ -755,8 +738,8 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState managerState xkbGl
     for_ (riverWindowNode state) $ \node ->
       request River.riverNodeV1Interface node River.encodeRiverNodeV1Destroy
     request River.riverWindowV1Interface (riverWindowObject state) River.encodeRiverWindowV1Destroy
-  requireGlobal unavailable state =
-    lift (readIORef state) >>= maybe (throwE unavailable) pure
+  requireGlobals =
+    lift (readIORef globalsState) >>= maybe (throwE RiverRuntimeGlobalsUnavailable) pure
   request :: Interface interface -> Object interface -> RequestEncoder OwnedFd -> ExceptT RiverRuntimeError IO ()
   request interface object = connectionStep . submitRequest connection interface object
   -- The first failure skips the remaining steps and ends the session.
