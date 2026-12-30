@@ -110,7 +110,7 @@ Default modifier: `Mod4` (Super).
 
 ## Requirements
 
-- **river 0.4.5+** (`river 0.5.0` is release-tested in CI)
+- **river 0.4.5+** (`river 0.5.2` is release-tested in CI)
 - **Nix** for the installed `config-delivery` workflow, or **GHC 9.10.3** and **cabal-install 3.10+** for local development
 
 ## Documentation

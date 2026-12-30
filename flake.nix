@@ -2,7 +2,7 @@
   description = "Pinned seki CI and real-river integration environment";
 
   inputs.nixpkgs.url =
-    "github:NixOS/nixpkgs/55bfb4d7437bd4e09ab7cba58a43bd68eb310044";
+    "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
   inputs.nixpkgs-ghc.url =
     "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504";
 
@@ -122,12 +122,13 @@
         fcitx5-mozc = version pkgs.fcitx5-mozc;
         foot = version pkgs.foot;
         ghc = version ghc;
-        nixpkgs = "55bfb4d7437bd4e09ab7cba58a43bd68eb310044";
+        nixpkgs = "c4761e97a7a1219b83355ea42658cecc5f6d9b40";
         nixpkgs-ghc = "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504";
         renderer = "pixman";
         river = version pkgs.river;
         waybar = version pkgs.waybar;
         wlr-randr = version pkgs.wlr-randr;
+        wlroots = version pkgs.wlroots_0_20;
         wtype = version pkgs.wtype;
         xdotool = version pkgs.xdotool;
         xterm = version pkgs.xterm;
