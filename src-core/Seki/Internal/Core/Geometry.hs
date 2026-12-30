@@ -48,7 +48,7 @@ data Point = Point
   { pointX :: !Int32
   , pointY :: !Int32
   }
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Read, Show)
 
 -- | A non-negative width and height. Build one with 'mkSize'.
 data Size = Size
