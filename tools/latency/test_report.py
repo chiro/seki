@@ -654,6 +654,31 @@ class SourceComparisonTest(unittest.TestCase):
         self.link("AGENTS.md", "docs/agents.md")
         self.assertEqual(self.identical({"docs/agents.md": "old\n"}, {"docs/agents.md": "new\n"}), {"runtime": True, "driver": True})
 
+    def header_change(self, files):
+        return self.sources(files | {"headers/size.h": "#define SIZE 1\n"}, {"headers/size.h": "#define SIZE 2\n"})
+
+    def test_a_header_directory_in_compiler_options_counts_as_different(self):
+        for options in ("cc-options: -Wall -Iheaders", "cc-options: -I headers", 'cc-options: "-Iheaders"', "ghc-options: -optc-Iheaders", "cpp-options: -include headers/size.h"):
+            with self.subTest(options):
+                sources = self.header_change({"seki.cabal": edit(CABAL, "  exposed-modules: Seki.Wire\n", f"  exposed-modules: Seki.Wire\n  {options}\n")})
+                self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": True})
+
+    def test_a_compiler_option_reason_names_the_option(self):
+        sources = self.header_change({"seki.cabal": edit(CABAL, "  exposed-modules: Seki.Wire\n", "  exposed-modules: Seki.Wire\n  cc-options: -Wall -Iheaders\n")})
+        self.assertEqual(sources["runtime"]["reason"], "the compiler options include `-Iheaders`, which can name a file that the runner does not compare")
+
+    def test_a_header_directory_in_a_project_file_counts_as_different(self):
+        for options in ("cc-options: -Iheaders", "extra-include-dirs: headers"):
+            with self.subTest(options):
+                sources = self.header_change({"cabal.project": f"packages: .\npackage seki\n  {options}\n"})
+                self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": False})
+
+    def test_compiler_options_that_name_no_file_stay_identical(self):
+        options = edit(edit(CABAL, "  ghc-options: -O2\n", "  ghc-options: -O2 -threaded -rtsopts -with-rtsopts=-N -XStrict -Werror=unused-imports\n"),
+                       "  exposed-modules: Seki.Wire\n", "  exposed-modules: Seki.Wire\n  cc-options: -Wall -Wextra -Wpedantic -DSIZE=1\n")
+        self.assertEqual(self.identical({"seki.cabal": options, "cabal.project": "packages: .\npackage seki\n  ghc-options: -fwrite-ide-info\n"}, {}),
+                         {"runtime": True, "driver": True})
+
     def test_a_comment_only_change_stays_identical(self):
         commented = edit(CABAL, "library seki-core\n", "-- the core is pure { no IO }\nlibrary seki-core\n  -- built with -O2\n")
         self.assertEqual(self.identical({}, {"seki.cabal": commented}), {"runtime": True, "driver": True})
