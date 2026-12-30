@@ -585,11 +585,13 @@ def compare_sources(revisions):
                 for path in git("ls-tree", "--name-only", r["git_sha"]).splitlines() if path.startswith("cabal.project")]
     importing = sorted({path for path, text in projects if re.search(r"^\s*import\s*:", text, re.M | re.I)})
     packaging = sorted({path for path, text in projects if names_other_packages(text)})
+    braced = sorted({path for path, text in projects if any("{" in line for block in cabal_stanzas(text) for line in block)})
     custom = [r["git_sha"][:7] for r in named if runs_setup_script(cabal[r["git_sha"]])]
     unparsed = [r["git_sha"][:7] for r in named if unparsed_layout(cabal[r["git_sha"]])]
     links = sorted({entry.partition("\t")[2] for r in named for entry in git("ls-tree", "-r", "-z", r["git_sha"]).split("\0") if entry.startswith("120000 ")})
     shared = [(importing, "{} import{s} another project file, which the runner does not compare"),
               (packaging, "{} name{s} another local package, which the runner does not compare"),
+              (braced, "{} use{s} braces, which the runner does not parse"),
               (custom, "`seki.cabal` at {} builds through a setup script, which the runner does not compare"),
               (unparsed, "`seki.cabal` at {} uses brace or indented layout, which the runner does not parse")]
     sources = {}
