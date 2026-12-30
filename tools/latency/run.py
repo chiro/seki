@@ -48,6 +48,8 @@ SCHEMA = 5
 
 PROJECT_FILES = ":(glob)cabal.project*"
 
+BY_PRODUCTS = [":(exclude)dist-newstyle", ":(exclude,glob)**/__pycache__/**"]
+
 SOURCES = {"runtime": {"paths": ["src", "src-core", "src-public", "src-generated", "cbits"],
                        "components": ["library", "library seki-core", "library seki-wire"]},
            "driver": {"paths": ["tools/latency", "integration", "tools/layer-surface-fixture/src", "tools-generated/layer-surface-fixture"],
@@ -558,6 +560,12 @@ def source_paths(stanzas, declared):
     return sorted(path for path in named if not any(within(path, p) for p in declared))
 
 
+def untracked_files(worktree, paths):
+    inside = [path for path in paths if not os.path.isabs(path) and not within(path, "..")]
+    listing = subprocess.check_output(["git", "ls-files", "--others", "-z", "--", *inside, *BY_PRODUCTS], cwd=worktree, text=True)
+    return {path for path in listing.split("\0") if path}
+
+
 def compare_sources(revisions):
     named = [r for r in revisions.values() if r["git_sha"]]
     if len(named) < 2:
@@ -582,8 +590,10 @@ def compare_sources(revisions):
         inputs = [stanza for stanzas, _ in compared.values() for stanza in stanzas] + [block for _, text in projects for block in cabal_stanzas(text)]
         paths = group["paths"] + source_paths(inputs, group["paths"])
         linked = [link for link in links if link.startswith(("seki.cabal", "cabal.project")) or any(within(link, path) or within(path, link) for path in paths)]
+        untracked = sorted(set().union(*(untracked_files(r["worktree"], paths) for r in named)))
         found = shared + [(linked, "{} link{s} to another path, which the runner does not compare"),
-                          (file_options(inputs), "the compiler options include {}, which can name a file that the runner does not compare")]
+                          (file_options(inputs), "the compiler options include {}, which can name a file that the runner does not compare"),
+                          (untracked, "the build can read untracked {}, which the runner does not compare")]
         reason = "; ".join(message.format(listed(items), s="s" if len(items) == 1 else "") for items, message in found if items) or None
         identical = reason is None and all(
             compared[r["git_sha"]] == compared[first["git_sha"]]
