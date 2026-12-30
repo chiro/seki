@@ -468,7 +468,7 @@ def cabal_stanzas(text):
 def cabal_fields(stanza):
     fields, indent = [], None
     for line in stanza:
-        depth = len(line) - len(line.lstrip())
+        depth = indentation(line)
         field = FIELD.fullmatch(line)
         if indent is not None and depth > indent:
             fields[-1][1].append(line.strip())
@@ -541,6 +541,15 @@ def cabal_paths(value):
     return [os.path.normpath(quoted or bare) for quoted, bare in PATH_TOKEN.findall(value)]
 
 
+def indentation(line):
+    return len(line) - len(line.lstrip())
+
+
+def unconditional_fields(stanza):
+    body = min(map(indentation, stanza[1:]), default=0)
+    return {name for name, _ in cabal_fields([line for line in stanza[1:] if indentation(line) == body])}
+
+
 def file_options(stanzas):
     options = {quoted or bare for stanza in stanzas for name, value in cabal_fields(stanza) if name and name.endswith("-options") for quoted, bare in PATH_TOKEN.findall(value)}
     return sorted(option for option in options if not FILELESS_OPTION.fullmatch(option))
@@ -553,9 +562,8 @@ def within(path, parent):
 def source_paths(stanzas, declared):
     named = set()
     for stanza in stanzas:
-        fields = cabal_fields(stanza)
-        named |= {path for name, value in fields if name and name.endswith(("-dirs", "-sources")) for path in cabal_paths(value)}
-        if stanza[0].split()[0].lower() in COMPILED_KINDS and "hs-source-dirs" not in {name for name, _ in fields}:
+        named |= {path for name, value in cabal_fields(stanza) if name and name.endswith(("-dirs", "-sources")) for path in cabal_paths(value)}
+        if stanza[0].split()[0].lower() in COMPILED_KINDS and "hs-source-dirs" not in unconditional_fields(stanza):
             named.add(".")
     return sorted(path for path in named if not any(within(path, p) for p in declared))
 
