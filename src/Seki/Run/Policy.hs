@@ -83,6 +83,7 @@ import Seki.Run.ConfigBuild (BuildContext, BuildOutput (..), ValidatedTarget)
 import Seki.Run.External
 import Seki.Run.InputSnapshot (inputStatusValue)
 import Seki.Run.Inventory (RiverDimensionsHint (..), RiverInventory, RiverOutputState (..), RiverPoint (..), RiverRectangle (..), RiverWindowState (..), lookupRiverOutput, lookupRiverOutputByShellSurface, lookupRiverWindow, riverInventoryOutputs, riverInventoryWindows, riverOutputRectangle)
+import Seki.Run.Log (writeLogLine)
 import Seki.Run.Phase (ManageM, RenderM, closeWindow)
 import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.Reconcile (ReconcileState, emptyReconcileState, reconcileManage, reconcileRender, reconciledBoxes, reconciledOps)
@@ -93,7 +94,6 @@ import Seki.Run.Xkb (RiverKeyBinding (..))
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (mkObjectId, objectIdValue)
 import System.Exit (ExitCode)
-import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), StdStream (NoStream), createProcess, getProcessExitCode, proc)
 import System.Timeout (timeout)
 
@@ -553,7 +553,7 @@ runDetached :: String -> IO ()
 runDetached cmd = do
   started <- try (createProcess detachedCommand)
   case started of
-    Left e -> void (try @IOException (hPutStrLn stderr ("seki: launch failed: " <> show (e :: IOException))))
+    Left e -> void (try @IOException (writeLogLine ("seki: launch failed: " <> show (e :: IOException))))
     Right (_, _, _, handle) -> reap (getProcessExitCode handle) 1000
  where
   detachedCommand =

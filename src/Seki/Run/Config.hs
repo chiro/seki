@@ -29,6 +29,7 @@ import Seki.Internal.Core.Scene (SceneStyle (..))
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Run.ConfigBuild (installedContext, startupBuildArguments, validatedProfile)
 import Seki.Run.IPC (withIPC)
+import Seki.Run.Log (writeLogLine)
 import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.Policy (Policy, PolicyConfig (..), PolicyError, closePolicy, configureBuild, configureBuildFailure, configureStartupBuild, launchDetached, newDetachedLauncher, newPolicy, policyRuntimeHandlers, policyValidatedTarget, readRestoreState, recordPolicyRecoveryFailure)
 import Seki.Run.Restart (Launch (..), RestartRefusal (..), checkRestartTarget, describeLoadError, discoverLaunch, execRestart, execValidatedRestart, loadRestoreFile, reapInheritedChildren, writeRestoreFile)
@@ -36,7 +37,6 @@ import Seki.Run.Runtime (RiverExit (..), RiverRuntimeError (..), closeRiverSessi
 import Seki.Run.Startup (WaylandStartupError (..))
 import Seki.Run.Xkb (RiverKeyBinding (..))
 import Seki.Wire.Connection.ObjectTable (defaultObjectLimit)
-import System.IO (hPutStrLn, stderr)
 
 data ConfigRunError
   = ConfigPolicyError (PolicyError String)
@@ -75,7 +75,7 @@ policyConfigOf config =
     , policyPointerBindings = [(lowerPointer binding, opKind action) | (binding, action) <- pointerBindings config config]
     , policyRestore = Nothing
     , policyCheckRestart = const (pure (Left TargetUnrecorded))
-    , policyLog = \message -> void (try @IOException (hPutStrLn stderr ("seki: " <> message)))
+    , policyLog = \message -> void (try @IOException (writeLogLine ("seki: " <> message)))
     }
  where
   style = borders config
