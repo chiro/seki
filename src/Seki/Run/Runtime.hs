@@ -267,6 +267,17 @@ data BoundGlobals = BoundGlobals
   , boundBackdrop :: Maybe BackdropGlobals
   }
 
+data RuntimeState = RuntimeState
+  { runtimeSequenceStatus :: IORef (Either RiverRuntimeError RiverSequenceState)
+  , runtimeInventory :: IORef RiverInventory
+  , runtimeGlobals :: IORef (Maybe BoundGlobals)
+  , runtimeSeatBindings :: IORef (Map ObjectId RiverSeatBindings)
+  , runtimeSeatCursors :: IORef (Map ObjectId SeatCursor)
+  , runtimeLifecycle :: IORef Lifecycle
+  , runtimeInputSession :: IORef (Maybe InputSession)
+  , runtimeManageWake :: IORef (Maybe ManageWake)
+  }
+
 -- | Open an explicit Wayland target and bind required river globals.
 openRiverSessionAt ::
   ConnectionTarget ->
@@ -296,14 +307,7 @@ openRiverSessionWith openWayland runtimeHandlers =
         let checkedHandlers =
               sequenceCheckedHandlers
                 wayland
-                sequenceStatus
-                inventoryState
-                globalsState
-                seatBindingsState
-                seatCursorState
-                lifecycle
-                inputSession
-                manageWake
+                (RuntimeState sequenceStatus inventoryState globalsState seatBindingsState seatCursorState lifecycle inputSession manageWake)
                 runtimeHandlers
         discovered <- restore (openInputSession (riverInputRules runtimeHandlers) wayland (recordRuntimeError sequenceStatus . RiverRuntimeConnectionError)) `onException` closeWaylandSession wayland
         writeIORef inputSession (fromRight Nothing discovered)
@@ -418,17 +422,10 @@ readRiverSeatBindings session =
 
 sequenceCheckedHandlers ::
   WaylandSession ->
-  IORef (Either RiverRuntimeError RiverSequenceState) ->
-  IORef RiverInventory ->
-  IORef (Maybe BoundGlobals) ->
-  IORef (Map ObjectId RiverSeatBindings) ->
-  IORef (Map ObjectId SeatCursor) ->
-  IORef Lifecycle ->
-  IORef (Maybe InputSession) ->
-  IORef (Maybe ManageWake) ->
+  RuntimeState ->
   RiverRuntimeHandlers ->
   RiverWindowManagerHandlers
-sequenceCheckedHandlers wayland sequenceStatus inventoryState globalsState seatBindingsState seatCursorState lifecycle inputSession manageWake runtimeHandlers =
+sequenceCheckedHandlers wayland runtimeState runtimeHandlers =
   handlers
     { handleRiverWindowManagerEvent = handleManagerEvent
     , handleRiverWindowCreated = handleWindowCreated
@@ -439,6 +436,16 @@ sequenceCheckedHandlers wayland sequenceStatus inventoryState globalsState seatB
     , handleRiverSeatEvent = handleSeatEvent
     }
  where
+  RuntimeState
+    { runtimeSequenceStatus = sequenceStatus
+    , runtimeInventory = inventoryState
+    , runtimeGlobals = globalsState
+    , runtimeSeatBindings = seatBindingsState
+    , runtimeSeatCursors = seatCursorState
+    , runtimeLifecycle = lifecycle
+    , runtimeInputSession = inputSession
+    , runtimeManageWake = manageWake
+    } = runtimeState
   quiesceWakes = do
     mapM_ closeIngress (riverExternalIngress runtimeHandlers)
     readIORef inputSession >>= mapM_ (\session -> bindInputNotify session (pure ()))
