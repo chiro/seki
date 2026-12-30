@@ -79,6 +79,7 @@ tests lock =
     , testCase "opens inherited Unix stream sockets" testOpenInheritedSocket
     , testCase "rejects invalid inherited descriptors without mutating flags or closing them" testRejectInvalidInheritedSocket
     , testCase "connects to Unix socket paths" testOpenSocketPath
+    , testCase "connects to a non-ASCII socket path by its encoded bytes" testOpenNonAsciiSocketPath
     , testCase "a child spawned after connecting does not keep the connection open" (withProcessExclusive lock testSocketPathNotInherited)
     , testCase "sends and receives stream bytes" testByteTransfer
     ]
@@ -265,6 +266,18 @@ testOpenSocketPath =
       listen listener 1
       bracket
         (expectTransport =<< openTransport (UnixSocketPath socketPath))
+        closeTransport
+        (\_ -> bracket (accept listener) (close . fst) (const (pure ())))
+
+testOpenNonAsciiSocketPath :: IO ()
+testOpenNonAsciiSocketPath =
+  withSocketTempDirectory "seki-transport" $ \temporaryDirectory ->
+    bracket (socket AF_UNIX Stream defaultProtocol) close $ \listener -> do
+      -- network writes one byte per Char, so this binds the UTF-8 bytes of "ü".
+      bind listener (SockAddrUnix (temporaryDirectory <> "/wayland-\xc3\xbc"))
+      listen listener 1
+      bracket
+        (expectTransport =<< openTransport (UnixSocketPath (temporaryDirectory <> "/wayland-ü")))
         closeTransport
         (\_ -> bracket (accept listener) (close . fst) (const (pure ())))
 
