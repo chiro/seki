@@ -38,13 +38,11 @@ import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (IOException, mask, mask_, onException, try)
 import Control.Monad (void, when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, withExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
 import Data.Char (isDigit)
 import Data.Maybe (fromMaybe)
-import Data.Text qualified as Text
-import Data.Text.Encoding qualified as TextEncoding
 import Foreign.C.Error (Errno (..), eAGAIN, eCONNRESET, eINTR, ePIPE, eWOULDBLOCK, throwErrnoIfMinus1_)
 import Foreign.C.Types (CInt (..), CUInt (..), CUShort (..))
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
@@ -123,7 +121,7 @@ discoverConnectionTarget = do
   waylandSocket <- lookupEnv "WAYLAND_SOCKET"
   waylandDisplay <- lookupEnv "WAYLAND_DISPLAY"
   runtimeDirectory <- lookupEnv "XDG_RUNTIME_DIR"
-  let target = resolveConnectionTarget waylandSocket waylandDisplay runtimeDirectory
+  target <- resolveConnectionTarget waylandSocket waylandDisplay runtimeDirectory
   case target of
     Right (InheritedSocket _) -> unsetEnv "WAYLAND_SOCKET"
     _ -> pure ()
@@ -135,15 +133,15 @@ An inherited @WAYLAND_SOCKET@ takes precedence. Otherwise an absolute
 @WAYLAND_DISPLAY@ is used directly, while a display name is resolved beneath
 @XDG_RUNTIME_DIR@. An unset display defaults to @wayland-0@.
 -}
-resolveConnectionTarget :: Maybe String -> Maybe FilePath -> Maybe FilePath -> Either ConnectionDiscoveryError ConnectionTarget
-resolveConnectionTarget (Just socketValue) _ _ = InheritedSocket <$> parseInheritedFd socketValue
-resolveConnectionTarget Nothing displayValue runtimeDirectory = do
-  display <- validateDisplay (fromMaybe "wayland-0" displayValue)
+resolveConnectionTarget :: Maybe String -> Maybe FilePath -> Maybe FilePath -> IO (Either ConnectionDiscoveryError ConnectionTarget)
+resolveConnectionTarget (Just socketValue) _ _ = pure (InheritedSocket <$> parseInheritedFd socketValue)
+resolveConnectionTarget Nothing displayValue runtimeDirectory = runExceptT $ do
+  display <- except (validateDisplay (fromMaybe "wayland-0" displayValue))
   if isAbsolute display
-    then UnixSocketPath <$> validateSocketPath display
+    then UnixSocketPath <$> ExceptT (validateSocketPath display)
     else do
-      runtime <- validateRuntimeDirectory runtimeDirectory
-      UnixSocketPath <$> validateSocketPath (runtime </> display)
+      runtime <- except (validateRuntimeDirectory runtimeDirectory)
+      UnixSocketPath <$> ExceptT (validateSocketPath (runtime </> display))
 
 parseInheritedFd :: String -> Either ConnectionDiscoveryError Fd
 parseInheritedFd value
@@ -167,13 +165,18 @@ validateRuntimeDirectory (Just runtime)
   | not (isAbsolute runtime) = Left (XdgRuntimeDirNotAbsolute runtime)
   | otherwise = Right runtime
 
-validateSocketPath :: FilePath -> Either ConnectionDiscoveryError FilePath
-validateSocketPath path
-  | '\0' `elem` path = Left UnixSocketPathContainsNul
-  | pathBytes > maxUnixSocketPathBytes = Left (UnixSocketPathTooLong pathBytes)
-  | otherwise = Right path
+validateSocketPath :: FilePath -> IO (Either ConnectionDiscoveryError FilePath)
+validateSocketPath path = check <$> encodeSocketPath path
  where
-  pathBytes = ByteString.length (TextEncoding.encodeUtf8 (Text.pack path))
+  check bytes
+    | ByteString.elem 0 bytes = Left UnixSocketPathContainsNul
+    | ByteString.length bytes > maxUnixSocketPathBytes = Left (UnixSocketPathTooLong (ByteString.length bytes))
+    | otherwise = Right path
+
+encodeSocketPath :: FilePath -> IO ByteString
+encodeSocketPath path = do
+  encoding <- getFileSystemEncoding
+  Foreign.withCStringLen encoding path ByteString.packCStringLen
 
 {- | The address of a pathname socket. network writes each 'Char' of an address
 as one byte, so the path is encoded first and its bytes passed as 'Char's. A
@@ -182,8 +185,7 @@ path that does not fit @sun_path@ raises an 'IOException'; network would call
 -}
 unixSocketAddress :: FilePath -> IO SockAddr
 unixSocketAddress path = do
-  encoding <- getFileSystemEncoding
-  bytes <- Foreign.withCStringLen encoding path ByteString.packCStringLen
+  bytes <- encodeSocketPath path
   when (ByteString.elem 0 bytes) (fail ("socket path contains NUL: " <> show path))
   when (ByteString.length bytes > maxUnixSocketPathBytes) $
     fail ("socket path is " <> show (ByteString.length bytes) <> " bytes, over the " <> show maxUnixSocketPathBytes <> "-byte limit: " <> show path)

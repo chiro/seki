@@ -74,6 +74,7 @@ tests lock =
     , testCase "uses an absolute display without a runtime directory" testAbsoluteDisplay
     , testCase "rejects missing or relative runtime directories" testInvalidRuntimeDirectory
     , testCase "rejects empty and overlong display paths" testInvalidDisplay
+    , testCase "counts an undecodable path byte as one byte" testUndecodableDisplay
     , testCase "borrows and releases descriptor ownership once" testReleaseOwnedFd
     , testCase "closes descriptor ownership idempotently" testCloseOwnedFd
     , testCase "opens inherited Unix stream sockets" testOpenInheritedSocket
@@ -103,7 +104,7 @@ testInheritedSocket =
   assertEqual
     "WAYLAND_SOCKET wins"
     (Right (InheritedSocket (Fd 12)))
-    (resolveConnectionTarget (Just "12") (Just "ignored") Nothing)
+    =<< resolveConnectionTarget (Just "12") (Just "ignored") Nothing
 
 testInheritedSocketConsumed :: IO ()
 testInheritedSocketConsumed =
@@ -119,65 +120,74 @@ testMalformedInheritedSocket = do
   assertEqual
     "empty"
     (Left WaylandSocketEmpty)
-    (resolveConnectionTarget (Just "") Nothing Nothing)
+    =<< resolveConnectionTarget (Just "") Nothing Nothing
   assertEqual
     "negative"
     (Left (WaylandSocketNotDecimal "-1"))
-    (resolveConnectionTarget (Just "-1") Nothing Nothing)
+    =<< resolveConnectionTarget (Just "-1") Nothing Nothing
   assertEqual
     "non-decimal"
     (Left (WaylandSocketNotDecimal "2x"))
-    (resolveConnectionTarget (Just "2x") Nothing Nothing)
+    =<< resolveConnectionTarget (Just "2x") Nothing Nothing
   let tooLarge = toInteger (maxBound :: CInt) + 1
   assertEqual
     "outside CInt"
     (Left (WaylandSocketOutOfRange tooLarge))
-    (resolveConnectionTarget (Just (show tooLarge)) Nothing Nothing)
+    =<< resolveConnectionTarget (Just (show tooLarge)) Nothing Nothing
 
 testDefaultDisplay :: IO ()
 testDefaultDisplay =
   assertEqual
     "default"
     (Right (UnixSocketPath "/run/user/1000/wayland-0"))
-    (resolveConnectionTarget Nothing Nothing (Just "/run/user/1000"))
+    =<< resolveConnectionTarget Nothing Nothing (Just "/run/user/1000")
 
 testNamedDisplay :: IO ()
 testNamedDisplay =
   assertEqual
     "named display"
     (Right (UnixSocketPath "/run/user/1000/wayland-2"))
-    (resolveConnectionTarget Nothing (Just "wayland-2") (Just "/run/user/1000"))
+    =<< resolveConnectionTarget Nothing (Just "wayland-2") (Just "/run/user/1000")
 
 testAbsoluteDisplay :: IO ()
 testAbsoluteDisplay =
   assertEqual
     "absolute display"
     (Right (UnixSocketPath "/tmp/nested-river"))
-    (resolveConnectionTarget Nothing (Just "/tmp/nested-river") Nothing)
+    =<< resolveConnectionTarget Nothing (Just "/tmp/nested-river") Nothing
 
 testInvalidRuntimeDirectory :: IO ()
 testInvalidRuntimeDirectory = do
   assertEqual
     "missing"
     (Left XdgRuntimeDirMissing)
-    (resolveConnectionTarget Nothing Nothing Nothing)
+    =<< resolveConnectionTarget Nothing Nothing Nothing
   assertEqual
     "relative"
     (Left (XdgRuntimeDirNotAbsolute "run/user/1000"))
-    (resolveConnectionTarget Nothing Nothing (Just "run/user/1000"))
+    =<< resolveConnectionTarget Nothing Nothing (Just "run/user/1000")
 
 testInvalidDisplay :: IO ()
 testInvalidDisplay = do
   assertEqual
     "empty display"
     (Left WaylandDisplayEmpty)
-    (resolveConnectionTarget Nothing (Just "") (Just "/run/user/1000"))
+    =<< resolveConnectionTarget Nothing (Just "") (Just "/run/user/1000")
   let path = "/" <> replicate maxUnixSocketPathBytes 'a'
       pathBytes = length path
   assertEqual
     "overlong absolute path"
     (Left (UnixSocketPathTooLong pathBytes))
-    (resolveConnectionTarget Nothing (Just path) Nothing)
+    =<< resolveConnectionTarget Nothing (Just path) Nothing
+
+testUndecodableDisplay :: IO ()
+testUndecodableDisplay = do
+  -- GHC decodes the raw byte 0xFF, which is not UTF-8, to the Char U+DCFF.
+  let path = "/" <> replicate (maxUnixSocketPathBytes - 1) '\xdcff'
+  assertEqual
+    "path that fits exactly"
+    (Right (UnixSocketPath path))
+    =<< resolveConnectionTarget Nothing (Just path) Nothing
 
 testReleaseOwnedFd :: IO ()
 testReleaseOwnedFd = withPipe $ \readDescriptor _ -> do
