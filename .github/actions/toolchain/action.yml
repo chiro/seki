@@ -1,0 +1,44 @@
+name: Toolchain
+description: >-
+  Provide a flake.nix toolchain from a cached squashfs image. Mounting the image
+  takes no time, while unpacking the same store paths takes longer than
+  downloading them from cache.nixos.org.
+inputs:
+  name:
+    description: >-
+      The dev shell to provide (unit or ci), or delivery for a Nix installation
+      that already holds the build inputs of .#config-delivery.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore toolchain image
+      id: image
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /dev/shm/toolchain
+        key: toolchain-${{ inputs.name }}-${{ hashFiles('flake.nix', 'flake.lock', '.github/actions/toolchain/*') }}-${{ inputs.name != 'delivery' && hashFiles('seki.cabal') || 'any' }}
+
+    - name: Install Nix
+      if: inputs.name == 'delivery' || steps.image.outputs.cache-hit != 'true'
+      uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3 # v31.10.6
+      with:
+        extra_nix_config: |
+          experimental-features = nix-command flakes
+
+    - name: Build toolchain image
+      if: steps.image.outputs.cache-hit != 'true'
+      shell: bash
+      run: .github/actions/toolchain/build-image.sh '${{ inputs.name }}'
+
+    - name: Save toolchain image
+      if: steps.image.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /dev/shm/toolchain
+        key: ${{ steps.image.outputs.cache-primary-key }}
+
+    - name: Mount toolchain image
+      if: inputs.name != 'delivery' || steps.image.outputs.cache-hit == 'true'
+      shell: bash
+      run: .github/actions/toolchain/mount-image.sh '${{ inputs.name }}'
