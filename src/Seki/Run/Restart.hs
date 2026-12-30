@@ -246,7 +246,8 @@ execWithEnvironment launch transform file = case launchTarget launch of
         ( do
             inherited <- filter ((/= "WAYLAND_SOCKET") . fst) <$> getEnvironment
             hFlush stdout
-            hFlush stderr
+            -- A log line that failed to write can still be buffered, and fail again here.
+            void (try @IOException (hFlush stderr))
             launchExec launch target ["--restore", file] (transform inherited)
         )
 
