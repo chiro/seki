@@ -9,92 +9,225 @@ on:
 permissions:
   contents: read
 
+# Pull requests compile on top of the build products of the last main run. Runs
+# on main start from a clean tree, so they also check what pull requests reuse.
+
 jobs:
-  unit:
-    name: Unit and mock protocol tests
+  static:
+    name: Formatting, vendored files, and C checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash .github/actions/toolchain/shell.sh {0}
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3 # v31.10.6
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+          name: unit
 
       - name: Check Haskell formatting
-        run: nix develop --no-write-lock-file .#unit --command ci/check-format.sh
+        run: ci/check-format.sh
 
       - name: Verify vendored protocol checksums
-        run: nix develop --no-write-lock-file .#unit --command sha256sum --check protocol/SHA256SUMS
+        run: sha256sum --check protocol/SHA256SUMS
 
       - name: Run latency report unit tests
-        run: nix develop --no-write-lock-file .#unit --command python3 -B tools/latency/test_report.py
+        run: python3 -B tools/latency/test_report.py
+
+      - name: Run C FFI sanitizer harness (ASan/UBSan)
+        run: ci/check-cbits-sanitizers.sh
+
+      - name: Run C FFI formal verification (CBMC)
+        run: ci/check-cbits-cbmc.sh
+
+  unit:
+    name: Unit and mock protocol tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash .github/actions/toolchain/shell.sh {0}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
+        with:
+          name: unit
+
+      - name: Restore earlier build products
+        if: github.event_name == 'pull_request'
+        id: build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-unit-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
+          restore-keys: build-unit-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-
 
       # cabal-install 3.12 can start a test suite before sibling libraries it
       # does not depend on are registered, and then fails to find them.
       - name: Build all components
-        run: nix develop --no-write-lock-file .#unit --command cabal build all
+        run: cabal build all --semaphore -j4
 
       - name: Check for dead code and unused exports
-        run: nix develop --no-write-lock-file .#unit --command ci/check-weeder.sh
+        run: ci/check-weeder.sh
 
       - name: Regenerate protocol bindings and reject any difference
-        run: nix develop --no-write-lock-file .#unit --command ci/check-generated.sh
-
-      - name: Run C FFI sanitizer harness (ASan/UBSan)
-        run: nix develop --no-write-lock-file .#unit --command ci/check-cbits-sanitizers.sh
-
-      - name: Run C FFI formal verification (CBMC)
-        run: nix develop --no-write-lock-file .#unit --command ci/check-cbits-cbmc.sh
+        run: ci/check-generated.sh
 
       - name: Run ordinary test suite
-        run: nix develop --no-write-lock-file .#unit --command cabal test all
+        run: cabal test all
 
       - name: Reject requests in the wrong sequence phase
-        run: nix develop --no-write-lock-file .#unit --command bash ci/check-phase-types.sh
+        run: bash ci/check-phase-types.sh
+
+      - name: Save build products
+        if: steps.build.outputs.cache-matched-key == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-unit-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
+
+  package:
+    name: Source distribution and public documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash .github/actions/toolchain/shell.sh {0}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
+        with:
+          name: unit
+
+      - name: Restore earlier build products
+        if: github.event_name == 'pull_request'
+        id: build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-unit-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
+          restore-keys: build-unit-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-
 
       - name: Check source distribution and public documentation
-        run: nix develop --no-write-lock-file .#unit --command ci/check-package.sh
+        run: ci/check-package.sh --semaphore -j4
+
+  optimized:
+    name: Unit tests of the optimized static build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The build flags of the Nix package, whose own check phase runs on main.
+      FLAGS: >-
+        --enable-optimization=2 --enable-library-vanilla --disable-shared
+        --disable-executable-dynamic
+    defaults:
+      run:
+        shell: bash .github/actions/toolchain/shell.sh {0}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
+        with:
+          name: unit
+
+      - name: Restore earlier build products
+        if: github.event_name == 'pull_request'
+        id: build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-optimized-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
+          restore-keys: build-optimized-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-
+
+      - name: Build all components
+        run: cabal build all $FLAGS --semaphore -j4
+
+      - name: Run ordinary test suite
+        run: cabal test all $FLAGS
+
+      - name: Save build products
+        if: steps.build.outputs.cache-matched-key == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-optimized-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
 
   integration:
     name: Real river integration
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        shell: bash .github/actions/toolchain/shell.sh {0}
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3 # v31.10.6
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+          name: ci
+
+      - name: Restore earlier build products
+        if: github.event_name == 'pull_request'
+        id: build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-integration-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
+          restore-keys: build-integration-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-
 
       - name: Record pinned component versions
         run: |
-          set -euo pipefail
           mkdir -p artifacts/integration
-          nix eval --no-write-lock-file --json .#integrationVersions.x86_64-linux \
-            | tee artifacts/integration/component-versions.json
+          tee artifacts/integration/component-versions.json </dev/shm/toolchain/component-versions.json
 
       - name: Run enabled integration release check
-        run: nix develop --no-write-lock-file .#ci --command ci/run-integration.sh
+        env:
+          SEKI_INTEGRATION_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: ci/run-integration.sh --semaphore -j4
 
       - name: Preserve integration evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: real-river-integration
+          name: real-river-integration-${{ matrix.shard }}
           path: artifacts/integration
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Save build products
+        if: steps.build.outputs.cache-matched-key == '' && matrix.shard == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist-newstyle
+          key: build-integration-${{ hashFiles('flake.nix', 'flake.lock', 'cabal.project') }}-${{ github.sha }}
 
   config-smoke:
     name: Installed configuration smoke
@@ -106,11 +239,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@8aa03977d8d733052d78f4e008a241fd1dbf36b3 # v31.10.6
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+          name: delivery
 
       - name: Build installed delivery
         run: nix build --no-write-lock-file .#config-delivery --out-link "$RUNNER_TEMP/seki-config-delivery"
@@ -119,3 +251,22 @@ jobs:
         run: |
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
             python3 ci/check-product.py "$RUNNER_TEMP/seki-config-delivery"
+
+  nix-package:
+    name: Full Nix package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: github.event_name != 'pull_request'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Provide the toolchain
+        uses: ./.github/actions/toolchain
+        with:
+          name: delivery
+
+      - name: Build the full package and run its test suites
+        run: nix build --no-write-lock-file --no-link .#checks.x86_64-linux.seki

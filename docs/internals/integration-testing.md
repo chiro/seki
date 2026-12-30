@@ -72,6 +72,15 @@ and the error lists the known names. With the variable set,
 that expectation to `expected-manifest.txt` beside the manifest. Without the
 variable, the check compares the full expected manifest.
 
+Set `SEKI_INTEGRATION_SHARD` to `INDEX/COUNT`, such as `2/8`, to run every
+`COUNT`th scenario starting from the `INDEX`th. It applies after
+`SEKI_INTEGRATION_SCENARIOS`. The suite splits the scenarios it has registered,
+and `ci/run-integration.sh` splits its expected list by the same rule into
+`expected-shard-manifest.txt`. A scenario that only one of the two lists names
+therefore fails the comparison in at least one shard. To add a shard in CI,
+extend the `shard` list in `.github/workflows/ci.yml`. The count follows from
+the length of that list.
+
 ### Parallel/serial tiering and per-scenario timing
 
 `seki-integration` separates selected scenarios into two tiers while preserving
@@ -372,12 +381,29 @@ or unknown scenario therefore fails the release check. Suite exit status alone
 is intentionally insufficient because the disabled component exits
 successfully.
 
-`.github/workflows/ci.yml` runs unit and real-river checks as separate Linux
-jobs. The integration job always attempts to upload:
+`.github/workflows/ci.yml` runs these Linux jobs in parallel:
+
+| Job | Checks |
+| --- | --- |
+| `static` | Formatting, vendored checksums, latency report tests, and the C sanitizer and CBMC checks |
+| `unit` | A build of every component, dead code, generated bindings, `cabal test all`, and the phase types |
+| `package` | The source distribution and the public Haddock |
+| `optimized` | `cabal test all` with the optimization and static linking of the Nix package |
+| `integration` | The real-river scenarios, split into shards |
+| `config-smoke` | `ci/check-product.py` against `.#config-delivery` |
+| `nix-package` | The full Nix package with its test suites, on `main` only |
+
+Each job mounts its toolchain from a cached squashfs image instead of
+downloading it. `.github/actions/toolchain` builds that image again when
+`flake.nix`, `flake.lock`, `seki.cabal`, or the action changes. Pull requests
+compile on top of the build products of the last `main` run. Runs on `main`
+always start from a clean tree.
+
+Each integration shard always attempts to upload:
 
 - `component-versions.json`, evaluated from
   `integrationVersions.x86_64-linux`;
-- the exact completion manifest; and
+- the exact completion manifest of the shard; and
 - the final 1 MiB of combined build and suite output.
 
 The workflow actions, Haskell toolchain, and runtime packages are pinned.
