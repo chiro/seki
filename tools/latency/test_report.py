@@ -483,9 +483,12 @@ class SourceComparisonTest(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "snapshot")
         return self.git("rev-parse", "HEAD")
 
-    def sources(self, before, after):
+    def sources(self, before, after, untracked=()):
         base = {"seki.cabal": CABAL, "cabal.project": "packages: .\n", "src-core/Seki/Core.hs": "module Seki.Core where\n"}
         trunk, head = self.commit(base | before), self.commit(after)
+        for path in untracked:
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text("")
         return runner.compare_sources({"trunk": dict(git_sha=trunk, worktree=str(self.repo)), "head": dict(git_sha=head, worktree=str(self.repo))})
 
     def identical(self, before, after):
@@ -678,6 +681,39 @@ class SourceComparisonTest(unittest.TestCase):
                        "  exposed-modules: Seki.Wire\n", "  exposed-modules: Seki.Wire\n  cc-options: -Wall -Wextra -Wpedantic -DSIZE=1\n")
         self.assertEqual(self.identical({"seki.cabal": options, "cabal.project": "packages: .\npackage seki\n  ghc-options: -fwrite-ide-info\n"}, {}),
                          {"runtime": True, "driver": True})
+
+    def test_an_untracked_file_in_a_source_directory_counts_as_different(self):
+        sources = self.sources({"src/Seki/Wire.hsc": "module Seki.Wire where\n"}, {}, untracked=["src/Seki/Wire.hs"])
+        self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": True})
+        self.assertEqual(sources["runtime"]["reason"], "the build can read untracked `src/Seki/Wire.hs`, which the runner does not compare")
+
+    def test_an_ignored_file_in_a_source_directory_counts_as_different(self):
+        self.assertFalse(self.sources({".gitignore": "*.local.h\n"}, {}, untracked=["cbits/size.local.h"])["runtime"]["identical"])
+
+    def test_an_untracked_file_in_another_worktree_counts_as_different(self):
+        sha = self.commit({"seki.cabal": CABAL, "cabal.project": "packages: .\n"})
+        with tempfile.TemporaryDirectory() as other:
+            self.git("worktree", "add", "-q", "--detach", other)
+            (Path(other) / "src").mkdir()
+            (Path(other) / "src/Wire.hs").write_text("")
+            sources = runner.compare_sources({"trunk": dict(git_sha=sha, worktree=str(self.repo)), "head": dict(git_sha=sha, worktree=other)})
+        self.assertEqual({name: group["identical"] for name, group in sources.items()}, {"runtime": False, "driver": True})
+
+    def test_untracked_files_that_no_build_reads_stay_identical(self):
+        untracked = ["notes.txt", "tools/latency/__pycache__/run.pyc", "integration/input/__pycache__/guard.pyc"]
+        self.assertEqual({name: group["identical"] for name, group in self.sources({"tools/latency/run.py": ""}, {}, untracked).items()},
+                         {"runtime": True, "driver": True})
+
+    def test_the_build_directory_does_not_count_as_an_untracked_source(self):
+        rooted = edit(self.proto(), "  hs-source-dirs: src-proto\n", "")
+        self.assertEqual({name: group["identical"] for name, group in self.sources({"seki.cabal": rooted}, {}, ["dist-newstyle/latency/cache/plan.json"]).items()},
+                         {"runtime": True, "driver": True})
+
+    def test_a_source_directory_outside_the_repository_counts_as_different(self):
+        for outside in ("../headers", "/usr/include"):
+            with self.subTest(outside):
+                self.assertEqual(self.identical({"seki.cabal": edit(CABAL, "  exposed-modules: Seki.Wire\n", f"  exposed-modules: Seki.Wire\n  include-dirs: {outside}\n")}, {}),
+                                 {"runtime": False, "driver": True})
 
     def test_a_comment_only_change_stays_identical(self):
         commented = edit(CABAL, "library seki-core\n", "-- the core is pure { no IO }\nlibrary seki-core\n  -- built with -O2\n")
