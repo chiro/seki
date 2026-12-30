@@ -5,8 +5,9 @@ import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, readMVar)
 import Control.Exception (AsyncException (UserInterrupt), IOException, bracket, fromException, try)
 import Control.Monad (forM_, void)
 import Data.Bits ((.&.))
+import Data.Either (isLeft)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.List (nub)
+import Data.List (nub, sort)
 import Seki.Integration.Harness (
   ScenarioTier (FunctionalTier),
   fixtureEnvironment,
@@ -15,6 +16,7 @@ import Seki.Integration.Harness (
   prepareFixtureDirectories,
   runParallel,
   runScenario,
+  selectShard,
   startManagedProcess,
   stopManagedProcess,
  )
@@ -116,6 +118,17 @@ tests processLock =
             assertBool (name <> " exists") exists
             mode <- fileMode <$> getFileStatus dir
             assertEqual (name <> " permissions are 0700") 0o700 (mode .&. 0o777)
+    , testCase "selectShard splits the scenarios so that each one runs in exactly one shard" $ do
+        let scenarios = [1 :: Int .. 69]
+        assertEqual "no shard selects everything" (Right scenarios) (selectShard Nothing scenarios)
+        assertEqual "an empty shard selects everything" (Right scenarios) (selectShard (Just "") scenarios)
+        forM_ [1 .. 12 :: Int] $ \count -> do
+          let shards = [selectShard (Just (show index <> "/" <> show count)) scenarios | index <- [1 .. count]]
+          assertEqual (show count <> " shards cover every scenario once") (Right scenarios) (sort . concat <$> sequence shards)
+        assertEqual "a shard keeps every nth scenario in order" (Right "beh") (selectShard (Just "2/3") "abcdefgh")
+    , testCase "selectShard rejects a shard that would run nothing or name no share" $
+        forM_ ["0/3", "4/3", "1/0", "-1/3", "1", "/", "1/", "a/3", "1/3/5"] $ \raw ->
+          assertBool (raw <> " is rejected") (isLeft (selectShard (Just raw) "abc"))
     , testCase "SIGTERM unwinds parallel managed process groups without starting queued scenarios" $
         withProcessExclusive processLock $ do
           outputLock <- newMVar ()

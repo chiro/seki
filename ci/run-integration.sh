@@ -28,6 +28,16 @@ if [[ -n ${SEKI_INTEGRATION_SCENARIOS:-} ]]; then
   expected_manifest=$selected_manifest
 fi
 
+if [[ -n ${SEKI_INTEGRATION_SHARD:-} ]]; then
+  # The suite splits its registered scenarios by the same rule, so a scenario
+  # that only one of the two lists names fails the comparison in some shard.
+  shard_manifest="$artifact_directory/expected-shard-manifest.txt"
+  awk -v index_="${SEKI_INTEGRATION_SHARD%/*}" -v count="${SEKI_INTEGRATION_SHARD#*/}" '
+    NR == 1 || (NR - 2) % count == index_ - 1
+  ' "$expected_manifest" >"$shard_manifest"
+  expected_manifest=$shard_manifest
+fi
+
 finalize_log() {
   tail -c 1048576 -- "$raw_log" >"$bounded_log" 2>/dev/null || true
   rm -f -- "$raw_log"

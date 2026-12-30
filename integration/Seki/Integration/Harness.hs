@@ -10,6 +10,7 @@ module Seki.Integration.Harness (
   ScenarioResult (..),
   runParallel,
   runScenario,
+  selectShard,
   DisplayNames (..),
   requireExecutables,
   createPrivateDirectory,
@@ -94,7 +95,7 @@ import Control.Exception (
   throwIO,
   try,
  )
-import Control.Monad (filterM, forM, forM_, forever, replicateM, unless, void, when)
+import Control.Monad (filterM, forM, forM_, forever, replicateM, unless, void, when, (>=>))
 import Data.Aeson (FromJSON (parseJSON), eitherDecodeStrict', withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import Data.ByteString (ByteString)
@@ -226,6 +227,7 @@ import System.Process (
  )
 import System.Timeout (timeout)
 import Text.Printf (printf)
+import Text.Read (readMaybe)
 
 data IntegrationFailure = IntegrationFailure String
   deriving (Show)
@@ -468,8 +470,9 @@ integrationMain options additionalScenarios = do
     else do
       jobs <- resolveJobs (runnerJobs options)
       selection <- lookupEnv "SEKI_INTEGRATION_SCENARIOS"
+      shard <- lookupEnv "SEKI_INTEGRATION_SHARD"
       selected <-
-        either failIntegration pure . selectScenarios selection $
+        either failIntegration pure . (selectScenarios selection >=> selectShard shard) $
           [ ("native-wayland-full", runNativeWaylandFull)
           , ("two-output-full", runTwoOutputFull)
           , ("xwayland", runXwayland)
@@ -533,6 +536,20 @@ runSerialGuard = do
   hostEnvironment <- getEnvironment
   _ <- runProcessCapture hostEnvironment "python3" [guardPath]
   pure ()
+
+{- | Keep the scenarios of shard @INDEX/COUNT@, counting shards from 1.
+@ci/run-integration.sh@ splits the expected manifest by the same rule.
+-}
+selectShard :: Maybe String -> [a] -> Either String [a]
+selectShard shard scenarios = case trimAscii (fromMaybe "" shard) of
+  "" -> Right scenarios
+  raw
+    | (index, '/' : count) <- break (== '/') raw
+    , Just i <- readMaybe index
+    , Just n <- readMaybe count
+    , 1 <= i && i <= n ->
+        Right [scenario | (position, scenario) <- zip [0 :: Int ..] scenarios, position `mod` n == i - 1]
+    | otherwise -> Left ("SEKI_INTEGRATION_SHARD must be INDEX/COUNT with 1 <= INDEX <= COUNT, got: " <> show raw)
 
 selectScenarios :: Maybe String -> [(String, a)] -> Either String [(String, a)]
 selectScenarios selection scenarios = case filter (not . null) (map trimAscii (splitCommas (fromMaybe "" selection))) of
