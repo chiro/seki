@@ -41,11 +41,12 @@ def prove(command, root, env, provisioned=False):
     with socket.socket(socket.AF_UNIX) as sentinel:
         sentinel.bind(str(runtime / "wayland"))
         sentinel.listen()
-        sentinel.settimeout(0.1)
         env["WAYLAND_DISPLAY"] = str(runtime / "wayland")
         def untouched():
             assert not (runtime / "seki/ipc.sock").exists()
             assert not (root / "startup-marker").exists()
+            # Every command that calls this has exited, so a connection is already queued.
+            sentinel.settimeout(0.1)
             try:
                 connection, _ = sentinel.accept()
             except TimeoutError:
