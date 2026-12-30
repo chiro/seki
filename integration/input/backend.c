@@ -64,22 +64,27 @@ static bool acknowledged(void) {
  return ack_fd<0 || read(ack_fd,&byte,1)==1;
 }
 static int cycle(void *data) {
+ (void)data;
  static uint32_t group;
- if (active && acknowledged()) {
+ const char *trigger=getenv("SEKI_FIXTURE_CYCLE_TRIGGER");
+ bool ready=!trigger || access(trigger,F_OK)==0;
+ if (active && ready && acknowledged()) {
   group=1-group;
   struct timespec stamp; clock_gettime(CLOCK_MONOTONIC,&stamp);
-  wlr_keyboard_notify_modifiers(&keyboard,0,0,0,group);
+  wlr_keyboard_notify_modifiers(&keyboard,keyboard.modifiers.depressed,keyboard.modifiers.latched,keyboard.modifiers.locked,group);
   const char *path=getenv("SEKI_FIXTURE_LAYOUT_RECEIPTS");
   if (path) { FILE *file=fopen(path,"a"); if (!file) abort(); fprintf(file,"%lld %u\n",(long long)stamp.tv_sec*1000000000LL+stamp.tv_nsec,group); fclose(file); }
  }
- (void)data; wl_event_source_timer_update(cycle_timer,ack_fd<0 ? 2000 : 10);
+ wl_event_source_timer_update(cycle_timer,ack_fd>=0 ? 10 : (trigger ? (ready ? 500 : 50) : 2000));
  return 0;
 }
 static int add(void *data) {
  (void)data;
+ const char *replug=getenv("SEKI_FIXTURE_REPLUG_TRIGGER");
  if (stage==1) {
+  if (replug && access(replug,F_OK)!=0) { wl_event_source_timer_update(timer,50); return 0; }
   wl_list_remove(&repeat.link); wlr_keyboard_finish(&keyboard); wlr_keyboard_finish(&second); wlr_pointer_finish(&pointer); active=false;
-  fprintf(stderr,"fixture devices removed\n"); stage=2; wl_event_source_timer_update(timer,300); return 0;
+  fprintf(stderr,"fixture devices removed\n"); stage=2; wl_event_source_timer_update(timer,replug ? 50 : 300); return 0;
  }
  wlr_keyboard_init(&keyboard,&impl,"seki-private-backend-keyboard");
  wlr_keyboard_init(&second,&impl,"seki-private-second-keyboard");
@@ -96,7 +101,11 @@ static int add(void *data) {
  wl_signal_emit_mutable(&backend->events.new_input,&pointer.base);
  fprintf(stderr,"fixture devices added\n");
  active=true;
- if (stage==0) {stage=1; wl_event_source_timer_update(timer,600);}
+ if (stage==0) {
+  const char *added=getenv("SEKI_FIXTURE_ADDED_MARKER");
+  if (added) { int fd=open(added,O_WRONLY|O_CREAT|O_CLOEXEC,0600); if (fd<0) abort(); close(fd); }
+  stage=1; wl_event_source_timer_update(timer,replug ? 50 : 600);
+ }
  return 0;
 }
 static int hotplug(void *data) {
@@ -135,10 +144,10 @@ struct wlr_backend *wlr_backend_autocreate(struct wl_event_loop *loop, struct wl
   const char *ack=getenv("SEKI_FIXTURE_LAYOUT_ACK");
   if (ack && (mkfifo(ack,0600)!=0 || (ack_fd=open(ack,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)) abort();
   cycle_timer=wl_event_loop_add_timer(loop,cycle,NULL);
-  wl_event_source_timer_update(cycle_timer,2000);
+  wl_event_source_timer_update(cycle_timer,getenv("SEKI_FIXTURE_CYCLE_TRIGGER") ? 50 : 2000);
  }
  timer=wl_event_loop_add_timer(loop,add,NULL);
- wl_event_source_timer_update(timer,300);
+ wl_event_source_timer_update(timer,getenv("SEKI_FIXTURE_ADDED_MARKER") ? 50 : 300);
  if (getenv("SEKI_FIXTURE_HOTPLUG")) {
   hotplug_timer=wl_event_loop_add_timer(loop,hotplug,NULL);
   wl_event_source_timer_update(hotplug_timer,50);
