@@ -40,6 +40,9 @@ jobs:
       - name: Run latency report unit tests
         run: python3 -B tools/latency/test_report.py
 
+      - name: Run toolchain cache key unit tests
+        run: python3 -B .github/actions/toolchain/test_dependencies.py
+
       - name: Run C FFI sanitizer harness (ASan/UBSan)
         run: ci/check-cbits-sanitizers.sh
 

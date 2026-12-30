@@ -385,7 +385,7 @@ successfully.
 
 | Job | Checks |
 | --- | --- |
-| `static` | Formatting, vendored checksums, latency report tests, and the C sanitizer and CBMC checks |
+| `static` | Formatting, vendored checksums, latency report and cache key tests, and the C sanitizer and CBMC checks |
 | `unit` | A build of every component, dead code, generated bindings, `cabal test all`, and the phase types |
 | `package` | The source distribution and the public Haddock |
 | `optimized` | `cabal test all` with the optimization and static linking of the Nix package |
@@ -395,9 +395,10 @@ successfully.
 
 Each job mounts its toolchain from a cached squashfs image instead of
 downloading it. `.github/actions/toolchain` builds that image again when
-`flake.nix`, `flake.lock`, `seki.cabal`, or the action changes. Pull requests
-compile on top of the build products of the last `main` run. Runs on `main`
-always start from a clean tree.
+`flake.nix`, `flake.lock`, the dependencies in `seki.cabal`, or the action
+changes. Other edits to `seki.cabal`, such as a new module, keep the image. Pull
+requests compile on top of the build products of the last `main` run. Runs on
+`main` always start from a clean tree.
 
 Each integration shard always attempts to upload:
 
