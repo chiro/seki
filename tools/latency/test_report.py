@@ -531,6 +531,16 @@ class SourceComparisonTest(unittest.TestCase):
                                         {"Seki/Proto.hs": "module Seki.Proto where\nslow :: Int\nslow = 1\n"}),
                          {"runtime": False, "driver": False})
 
+    def test_a_component_with_only_conditional_source_directories_compares_the_package_root(self):
+        conditional = edit(self.proto(), "  hs-source-dirs: src-proto\n", "  if os(windows)\n    hs-source-dirs: src-proto\n")
+        self.assertEqual(self.identical({"seki.cabal": conditional, "Seki/Proto.hs": "module Seki.Proto where\n"},
+                                        {"Seki/Proto.hs": "module Seki.Proto where\nslow :: Int\nslow = 1\n"}),
+                         {"runtime": False, "driver": False})
+
+    def test_a_component_with_an_unconditional_source_directory_does_not_compare_the_package_root(self):
+        added = edit(self.proto(), "  hs-source-dirs: src-proto\n", "  if os(windows)\n    hs-source-dirs: src-windows\n  hs-source-dirs:\n    src-proto\n")
+        self.assertEqual(self.identical({"seki.cabal": added, "Notes.hs": "old\n"}, {"Notes.hs": "new\n"}), {"runtime": True, "driver": True})
+
     def test_an_integration_module_the_driver_does_not_list_is_a_driver_source(self):
         fixture = "integration/Seki/Integration/Fixture.hs"
         self.assertEqual(self.identical({fixture: "module Seki.Integration.Fixture where\n"}, {fixture: "module Seki.Integration.Fixture where\nn :: Int\nn = 1\n"}),
