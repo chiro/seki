@@ -75,6 +75,8 @@ FIELD = re.compile(r"\s*([A-Za-z][\w-]*)\s*:(.*)")
 
 PATH_TOKEN = re.compile(r'"([^"]*)"|([^\s,"]+)')
 
+FILELESS_OPTION = re.compile(r"-W[\w+=-]*|-O\w?|-f[\w-]+(=\d+)?|-X\w+|-D\w+(=\w*)?|-threaded|-rtsopts(=\w+)?|-with-rtsopts=.*")
+
 BUDGETS = {"pure_p99": ("pure", "p99_ms", 2), "manage_p99": ("manage", "p99_ms", 10),
            "render_p99": ("render", "p99_ms", 10), "wm_gc_max": ("wm_rts", "max_stw_pause_ms", 10)}
 
@@ -537,6 +539,11 @@ def cabal_paths(value):
     return [os.path.normpath(quoted or bare) for quoted, bare in PATH_TOKEN.findall(value)]
 
 
+def file_options(stanzas):
+    options = {quoted or bare for stanza in stanzas for name, value in cabal_fields(stanza) if name and name.endswith("-options") for quoted, bare in PATH_TOKEN.findall(value)}
+    return sorted(option for option in options if not FILELESS_OPTION.fullmatch(option))
+
+
 def within(path, parent):
     return parent == "." or path == parent or path.startswith(parent + "/")
 
@@ -572,9 +579,11 @@ def compare_sources(revisions):
     sources = {}
     for name, group in SOURCES.items():
         compared = {sha: build_inputs(stanzas, group["components"]) for sha, stanzas in cabal.items()}
-        paths = group["paths"] + source_paths([stanza for stanzas, _ in compared.values() for stanza in stanzas], group["paths"])
+        inputs = [stanza for stanzas, _ in compared.values() for stanza in stanzas] + [block for _, text in projects for block in cabal_stanzas(text)]
+        paths = group["paths"] + source_paths(inputs, group["paths"])
         linked = [link for link in links if link.startswith(("seki.cabal", "cabal.project")) or any(within(link, path) or within(path, link) for path in paths)]
-        found = shared + [(linked, "{} link{s} to another path, which the runner does not compare")]
+        found = shared + [(linked, "{} link{s} to another path, which the runner does not compare"),
+                          (file_options(inputs), "the compiler options include {}, which can name a file that the runner does not compare")]
         reason = "; ".join(message.format(listed(items), s="s" if len(items) == 1 else "") for items, message in found if items) or None
         identical = reason is None and all(
             compared[r["git_sha"]] == compared[first["git_sha"]]
