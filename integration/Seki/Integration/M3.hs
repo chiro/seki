@@ -148,7 +148,7 @@ sessionIsolation = withNestedRiver 1 $ \river -> do
       forM_ [1 .. 64 :: Int] (\n -> accepted (spawn (show n)))
       requireRuntimeExit done >>= assertEqual "stop handshake with pending work" (Right RiverStopped)
       submitExternal old (ExternalInput (windows (SS.view "3")) Nothing) >>= assertEqual "stopped session rejects completion" IngressClosed
-      readIORef launched >>= assertEqual "stop closes leftover batch" (map show [1 .. 31 :: Int])
+      readIORef launched >>= assertEqual "every command accepted before the stop ran" (map show [1 .. 64 :: Int])
       saved <- readRestoreState first
       second <- newPolicy config{policyRestore = Just saved} >>= requireRight "restored policy"
       next <- open second
