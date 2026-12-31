@@ -131,6 +131,7 @@ Default modifier: `Mod4` (Super).
 - [Design Specification](docs/internals/spec.md) — core design, protocol mapping, and milestones.
 - [Wire Protocol & Scanner](docs/internals/wire-protocol.md) — native Wayland transport, codec, and XML code generator.
 - [Scene Reconciliation](docs/internals/reconciliation.md) — manage/render sequences, proposals, focus, pointer ops, and fullscreen.
+- [State Machines & Model Checking](docs/internals/state-machines.md) — explicit session/reconciler state machines, `PhaseOp` plans, and finite-state model checking.
 - [Integration Testing](docs/internals/integration-testing.md) — running, filtering, and maintaining the real-river test suite.
 - [Latency & GC Benchmarks](docs/internals/latency.md) — measuring sequence latency and GC pauses.
 

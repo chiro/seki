@@ -86,6 +86,7 @@ extra-doc-files:
   docs/internals/spec.md
   docs/internals/wire-protocol.md
   docs/internals/reconciliation.md
+  docs/internals/state-machines.md
   docs/internals/integration-testing.md
   docs/internals/latency.md
   docs/history/plans/m1-plan.md
