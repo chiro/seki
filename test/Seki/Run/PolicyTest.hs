@@ -1,26 +1,29 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 module Seki.Run.PolicyTest (tests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar)
 import Control.Concurrent.STM (atomically, newEmptyTMVarIO, tryReadTMVar)
-import Control.Exception (IOException, SomeException, bracket, try)
-import Control.Monad (void)
+import Control.Exception (IOException, SomeException, bracket, onException, try)
+import Control.Monad (join, replicateM_, void)
 import Data.ByteString.Char8 qualified as Char8
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int32)
 import Data.List (isPrefixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
+import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Word (Word32)
 import Foreign.C.Error (Errno (..), eCHILD)
 import GHC.IO.Exception (IOException (..))
-import Seki.Internal.Core.Action (Action, kill, screenWorkspace, spawn, windows)
+import Seki.Internal.Core.Action (Action, exitSession, kill, restart, screenWorkspace, spawn, spawnOnce, windows)
 import Seki.Internal.Core.ManageHook (ManageHook, appId, doShift, idHook, (-->), (=?))
 import Seki.Internal.Core.PointerOp (HEdge (..), OpKind (..), ResizeEdges (..), VEdge (..))
+import Seki.Internal.Core.Restore (RestoreState (..))
 import Seki.Internal.Core.Scene (BorderColor (..), SceneStyle (..), defaultSceneStyle)
 import Seki.Internal.Core.StackSet (
   OutputId (..),
@@ -75,7 +78,9 @@ import Seki.Run.Policy (
   policyIngress,
   policyRuntimeHandlers,
   readPolicyState,
+  readRestoreState,
  )
+import Seki.Run.Restart (RestartRefusal (..), RestartTarget)
 import Seki.Run.Runtime (
   RiverExit (..),
   RiverInputSnapshot (..),
@@ -106,6 +111,10 @@ tests lock =
   testGroup
     "runtime policy"
     [ testCase "external commands and completions run only during bounded manage drains" testExternalManage
+    , testCase "a recorded-target restart applies commands queued behind its batch before it stops" testRestartQueuedCommand
+    , testCase "a recorded-target restart applies a command accepted after its batch was taken before it stops" testRestartRacingCommand
+    , testCase "a recorded-target restart refused while commands drain is not checked again" testRestartRefusedWhileDraining
+    , testCase "ending the session drops a recorded-target restart whose commands still drain" testExitWhileDraining
     , testCase "input changes are logged once per change" testInputChangeLog
     , testCase "rejects configuration errors before connecting" testConfigErrors
     , testCase "applies river events at the next manage_start" testEventsAtManageStart
@@ -782,3 +791,83 @@ testExternalManage = do
   _ <- prepareRiverManagePlan handlers snapshot
   readIORef launches >>= assertEqual "next manage completes finite burst" (map show [1 .. 33 :: Int])
   atomically (tryReadTMVar receipt) >>= assertEqual "applied no-op has monotonic revision" (Just 2)
+
+testRestartQueuedCommand, testRestartRacingCommand :: Assertion
+testRestartQueuedCommand = restartHandover (\filler late -> replicateM_ 31 filler >> late) (const (pure ()))
+testRestartRacingCommand = restartHandover (\_ _ -> pure ()) id
+
+{- | Restart a direct runtime while one more accepted command waits, either
+queued behind the restart's batch or submitted from the target check, which
+runs once the batch has been taken. River must see no stop until a later
+manage sequence has applied that command.
+-}
+restartHandover :: (IO () -> IO () -> IO ()) -> (IO () -> IO ()) -> Assertion
+restartHandover queued duringCheck =
+  withRuntimePair $ \target peer -> do
+    mockDone <- runMock $ flip onException (closeTransport peer) $ do
+      reader <- newFrameReader
+      (managerId, _, _) <- handshake reader peer
+      let send opcode = sendFrames peer [encodedFrame managerId (Opcode opcode) (pure ())]
+          expectRequest label opcode = do
+            frame <- receiveFrame reader peer
+            assertEqual "manager sender" managerId (rawFrameSender frame)
+            if rawFrameOpcode frame == manageDirty then expectRequest label opcode else assertEqual label (Opcode opcode) (rawFrameOpcode frame)
+      send 2
+      expectRequest "the restart's manage sequence finishes" 2
+      send 3
+      expectRequest "no stop while an accepted command waits" 4
+      send 2
+      expectRequest "the next manage sequence finishes" 2
+      expectRequest "stop follows once the queue is empty" 0
+      send 1
+      expectRequest "the finished manager is destroyed" 1
+    checking <- newIORef (pure ())
+    policy <- expectRight =<< newPolicy (recordedTargetConfig (\_ -> join (atomicModifyIORef' checking (pure (),)) >> pure (Right ())) (\_ -> pure ()))
+    receipt <- newEmptyTMVarIO
+    let submit input = External.submitExternal (policyIngress policy) input >>= assertEqual "accepted" External.Accepted
+        late = submit (ExternalInput (spawnOnce "late") (Just receipt))
+    writeIORef checking (duringCheck late)
+    session <- expectRight =<< openRiverSessionAt target defaultObjectLimit (policyRuntimeHandlers policy)
+    submit (ExternalInput restart Nothing)
+    queued (submit (ExternalInput (pure ()) Nothing)) late
+    result <- runRiverSession session
+    expectMockSuccess mockDone
+    assertEqual "the session stopped for the restart" (Right RiverStopped) result
+    atomically (tryReadTMVar receipt) >>= assertEqual "the waiting command's receipt" (Just 2)
+    saved <- readRestoreState policy
+    assertEqual "the waiting command's saved effect" (Set.singleton "late") (savedSpawnedOnce saved)
+    External.submitExternal (policyIngress policy) (ExternalInput (pure ()) Nothing) >>= assertEqual "admission after the stop" External.IngressClosed
+ where
+  manageDirty = Opcode 3
+
+testRestartRefusedWhileDraining :: Assertion
+testRestartRefusedWhileDraining = do
+  answers <- newIORef [Right (), Left TargetUnrecorded]
+  logs <- newIORef []
+  let check _ =
+        atomicModifyIORef' answers (\case answer : rest -> (rest, Just answer); [] -> ([], Nothing))
+          >>= maybe (assertFailure "the refused target was checked again") pure
+  policy <- expectRight =<< newPolicy (recordedTargetConfig check (\line -> modifyIORef' logs (<> [line])))
+  submitAll policy (restart : replicate 32 (pure ()))
+  replicateM_ 4 (manageHeadless policy)
+  readIORef answers >>= assertEqual "both checks ran" []
+  readIORef logs >>= assertEqual "one refusal is logged" ["restart refused: no executable path was recorded at startup"]
+  submitAll policy [pure ()]
+
+testExitWhileDraining :: Assertion
+testExitWhileDraining = do
+  checks <- newIORef (0 :: Int)
+  policy <- expectRight =<< newPolicy (recordedTargetConfig (\_ -> modifyIORef' checks (+ 1) >> pure (Right ())) (\_ -> pure ()))
+  submitAll policy (restart : replicate 31 (pure ()) <> [exitSession])
+  replicateM_ 3 (manageHeadless policy)
+  readIORef checks >>= assertEqual "the target is checked only before the exit" 1
+  submitAll policy [pure ()]
+
+recordedTargetConfig :: (RestartTarget -> IO (Either RestartRefusal ())) -> (String -> IO ()) -> PolicyConfig Int Full
+recordedTargetConfig = PolicyConfig [] [] Full [1, 2, 3] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] Nothing
+
+submitAll :: Policy Int Full -> [Action Int Full ()] -> Assertion
+submitAll policy = mapM_ (\action -> External.submitExternal (policyIngress policy) (ExternalInput action Nothing) >>= assertEqual "accepted" External.Accepted)
+
+manageHeadless :: Policy Int Full -> IO ()
+manageHeadless policy = void (prepareRiverManagePlan (policyRuntimeHandlers policy) (RiverRuntimeSnapshot emptyRiverInventory (InputUnavailable []) []))

@@ -44,7 +44,7 @@ A running session's lifecycle is currently split across four state holders:
    manage sequence.
 
 Examining the product of these four machines surfaced two concrete seam bugs.
-The first is fixed:
+Both are fixed:
 
 ### 1. `render_start` before the first `manage_start` ([#194](https://github.com/chiro/seki/issues/194))
 
@@ -68,23 +68,25 @@ manage sequence.
 
 `External.sealExternal` closes admission atomically only when the queue is
 empty, so stopping a session cannot discard already-`Accepted` IPC commands.
-`prepareManagePlan` gates `CheckedTarget` restarts on `sealExternal`, but
-`seal RecordedTarget` returns `pure True`:
+`prepareManagePlan` gated only `CheckedTarget` restarts on `sealExternal`:
 
-- When `canBuild` is `False`, `CheckedTarget` is unused and `Restart` is a
+- When `canBuild` is `False`, `CheckedTarget` is unused, and `Restart` was a
   one-shot `Intent` (`planRestart`) with no persistent state in `PolicyState`.
 - If more than 32 IPC commands were `Accepted` before `manage_start` (with
-  `restart` in the first batch of 32), or if a command is `Accepted`
+  `restart` in the first batch of 32), or if a command was `Accepted`
   concurrently between `drainExternal` and `quiesceWakes`, `prepareManagePlan`
-  returns `StopManaging` immediately. `Runtime` then calls `closeIngress`,
+  returned `StopManaging` immediately. `Runtime` then called `closeIngress`,
   dropping the remaining `Accepted` commands without filling their receipts or
   saving their effects in `readRestoreState`.
+
+`ActiveSession` now keeps the pending restart as its `HandoverGoal`, and both
+targets stop only after `sealExternal` succeeds. This reverses the M3
+rule that a recorded-target restart discards the commands behind its batch.
 
 ### Explicit policy lifecycle
 
 Both defects disappear when `PolicyState` models its initialization and
-handover states explicitly. `PolicyLifecycle` exists without its `HandoverGoal`,
-which #195 adds:
+handover states explicitly:
 
 ```haskell
 data PolicyLifecycle i

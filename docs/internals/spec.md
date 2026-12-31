@@ -406,7 +406,8 @@ request an asynchronous build. The CLI addresses the existing IPC owner in its
 runtime directory. One build runs at a time; requests during it collapse into
 one queued rebuild and invalidate its result. A byte-identical checked image
 does not restart. A direct runtime without installed build resources retains
-M2's recorded-target restart behavior.
+M2's recorded-target restart behavior, and it also drains accepted external
+commands before it stops.
 
 A failed build or candidate check leaves the process, profile, and windows in
 place. IPC reports the failure and full disk log path, with bounded diagnostic

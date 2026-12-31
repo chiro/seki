@@ -210,8 +210,13 @@ data PolicyState i l = PolicyState
 data PolicyLifecycle i
   = -- | Holds the saved state that the first manage sequence restores.
     AwaitingFirstManage (Maybe (RestoreState i))
-  | -- | The number of manage sequences so far and the scene the last one planned.
-    ActiveSession !Integer DesiredScene
+  | -- | The number of manage sequences so far, the scene the last one planned, and any restart in progress.
+    ActiveSession !Integer DesiredScene HandoverGoal
+
+data HandoverGoal
+  = KeepRunning
+  | -- | Stop for the recorded target once every accepted external input has been applied.
+    DrainForRecordedRestart
 
 -- | Validate tags, binding identities and modifiers, border width, and premultiplied colors before connecting.
 newPolicy :: (WorkspaceTag i) => PolicyConfig i l -> IO (Either (PolicyError i) (Policy i l))
@@ -337,7 +342,7 @@ prepareManagePlan policy snapshot = do
   outcome <- case stepFollowUp step of
     NoFollowUp -> pure KeepManaging
     EndRiverSession -> pure EndSession
-    CheckRecordedTarget -> checkRestart (const (pure ())) RecordedTarget
+    CheckRecordedTarget -> checkRestart (const abandonRestart) RecordedTarget
     CheckReadyTarget -> policyValidatedTarget policy >>= maybe (pure KeepManaging) (checkRestart (\refusal -> mapM_ (`refuseTarget` refusal) build) . CheckedTarget)
   when (outcome == KeepManaging) $ do
     owed <- atomicModifyIORef' (policyStartupBuild policy) (False,)
@@ -349,13 +354,13 @@ prepareManagePlan policy snapshot = do
     LogLine line -> policyLog config line
     RequestBuild -> mapM_ requestBuild build
     LaunchCommand command -> policyLaunch config command
+  abandonRestart = atomicModifyIORef' (policyState policy) $ \st -> case stateLifecycle st of
+    AwaitingFirstManage _ -> (st, ())
+    ActiveSession revision scene _ -> (st{stateLifecycle = ActiveSession revision scene KeepRunning}, ())
   checkRestart refused target =
     policyCheckRestart config target >>= \case
       Left refusal -> KeepManaging <$ (policyLog config ("restart refused: " <> describeRefusal refusal) >> refused (describeRefusal refusal))
-      Right () -> bool KeepManaging StopManaging <$> seal target
-  seal = \case
-    CheckedTarget _ -> sealExternal (policyIngress policy)
-    RecordedTarget -> pure True
+      Right () -> bool KeepManaging StopManaging <$> sealExternal (policyIngress policy)
 
 data ManageStep = ManageStep
   { stepRevision :: Integer
@@ -386,9 +391,9 @@ stepManage config canBuild snapshot external stored = (next, ManageStep revision
  where
   inventory = riverRuntimeInventory snapshot
   inputStatus = inputStatusValue (riverRuntimeInput snapshot)
-  (pending, revision) = case stateLifecycle stored of
-    AwaitingFirstManage saved -> (saved, 1)
-    ActiveSession completed _ -> (Nothing, completed + 1)
+  (pending, revision, goal) = case stateLifecycle stored of
+    AwaitingFirstManage saved -> (saved, 1, KeepRunning)
+    ActiveSession completed _ current -> (Nothing, completed + 1, current)
   previous = stateReconcile stored
   (unordered, notes) = maybe (stateCore stored, []) (\saved -> restoreCore (liveInventoryOf inventory) saved (stateCore stored)) pending
   restored = unordered{coreScreenOrder = screenOrder inventory}
@@ -408,7 +413,7 @@ stepManage config canBuild snapshot external stored = (next, ManageStep revision
     stored
       { stateCore = st
       , stateReconcile = reconciled
-      , stateLifecycle = ActiveSession revision scene
+      , stateLifecycle = ActiveSession revision scene handover
       , stateQueue = []
       , stateDrainedInventory = liveInventoryOf inventory
       , stateLastInputStatus = Just inputStatus
@@ -420,13 +425,16 @@ stepManage config canBuild snapshot external stored = (next, ManageStep revision
       <> map LaunchCommand (planLaunch intents)
       <> map LogLine (planNotices intents)
       <> [LaunchCommand command | (_, _, command) <- planPads intents]
+  handover
+    | planExit intents = KeepRunning
+    | not canBuild && planRestart intents = DrainForRecordedRestart
+    | otherwise = goal
   (buildRequest, followUp)
     | planExit intents = ([], EndRiverSession)
-    | otherwise = case (canBuild, planRestart intents) of
-        (True, True) -> ([RequestBuild], NoFollowUp)
-        (True, False) -> ([], CheckReadyTarget)
-        (False, True) -> ([], CheckRecordedTarget)
-        (False, False) -> ([], NoFollowUp)
+    | canBuild = if planRestart intents then ([RequestBuild], NoFollowUp) else ([], CheckReadyTarget)
+    | otherwise = case handover of
+        DrainForRecordedRestart -> ([], CheckRecordedTarget)
+        KeepRunning -> ([], NoFollowUp)
   liveWindow (WindowId w) =
     riverWindowObject <$> (mkObjectId w >>= (`lookupRiverWindow` inventory))
   isInteraction WindowInteraction{} = True
@@ -501,7 +509,7 @@ prepareRenderPlan :: Policy i l -> RiverRuntimeSnapshot -> IO (RenderM RenderOut
 prepareRenderPlan policy snapshot = do
   atomicModifyIORef' (policyState policy) $ \stored -> case stateLifecycle stored of
     AwaitingFirstManage _ -> (stored, pure (RenderOutcome True))
-    ActiveSession _ scene ->
+    ActiveSession _ scene _ ->
       let (next, plan) = reconcileRender (policySceneStyle (policyConfig policy)) scene snapshot (stateReconcile stored)
        in (stored{stateReconcile = next}, plan)
 

@@ -497,11 +497,11 @@ native compositor pixels and are outside timed intervals. Existing failure
 captures remain PPM. Session closure and stale-token rejection also have unit
 coverage.
 
-`m3-external-session` stops a real session with more than one batch queued,
-checks that the leftover batch is discarded, restores workspace state into a
-fresh session, and rejects delayed completions through the old producer.
-It covers internal restart handover on one river connection lifecycle,
-without an exec or an IPC transport.
+`m3-external-session` restarts a real session with more than one batch queued,
+checks that every accepted command runs before the stop, restores workspace
+state into a fresh session, and rejects delayed completions through the old
+producer. It covers internal restart handover on one river connection
+lifecycle, without an exec or an IPC transport.
 
 
 ## Bar IPC
