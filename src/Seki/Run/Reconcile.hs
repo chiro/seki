@@ -66,15 +66,57 @@ import Seki.Run.Runtime (RenderOutcome (..), RiverLayerFocus (..), RiverRuntimeS
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (ObjectId, mkObjectId, objectIdValue)
 
-data Proposal = NoProposal | AwaitingDimensions Size Integer deriving (Eq, Show)
+-- | Whether river has the window's one-time @use_ssd@ and @set_capabilities@.
+data WindowInit = WindowUninitialized | WindowInitialized deriving (Eq, Show)
 
--- | What river and the window's client were last told about fullscreen.
-data FullscreenApplied
-  = Windowed
-  | FullscreenOn (Object River.RiverOutputV1)
-  | -- | River dropped fullscreen with its output, and the client still believes it is fullscreen.
-    Released
+-- | A proposed size, settled by a dimensions report newer than the revision it was sent at.
+data PendingProposal = PendingProposal
+  { pendingRequested :: !Size
+  , pendingSentAtRevision :: !Integer
+  }
   deriving (Eq, Show)
+
+-- | The last settled proposal and the size the client last committed, which may differ.
+data SettledSize = SettledSize
+  { settledAccepted :: !Size
+  , settledCommitted :: !Size
+  }
+  deriving (Eq, Show)
+
+data FullscreenServerState
+  = CoveringOutput !(Object River.RiverOutputV1)
+  | -- | River dropped fullscreen with its output, and the client still believes it is fullscreen.
+    ReleasedByOutputRemoval
+  deriving (Eq, Show)
+
+{- | Only a settled window can be shown at a rectangle, even while its next
+proposal is pending. Fullscreen holds no proposal and no settled size, so an
+exit always starts unsettled (M2-D03).
+-}
+data WindowSizingMode
+  = WindowUnsettled !(Maybe PendingProposal)
+  | WindowSettled !SettledSize !(Maybe PendingProposal)
+  | WindowFullscreen !FullscreenServerState
+  deriving (Eq, Show)
+
+-- | What the last render showed. River shows a window until it is first told to hide it.
+data RenderedVisibility
+  = NeverRendered
+  | RenderedHidden
+  | RenderedFullscreen
+  | RenderedWindowed !Rect
+  deriving (Eq, Show)
+
+-- | Window properties that river keeps while the window is hidden or fullscreen.
+data WindowServerCache = WindowServerCache
+  { cachedTiledEdges :: !River.RiverWindowV1EdgesFlags
+  , cachedClip :: !(Maybe Size)
+  -- ^ The content clip box river has, 'Nothing' while disabled as river starts.
+  , cachedBorders :: !(Maybe (Int32, BorderColor))
+  }
+  deriving (Eq, Show)
+
+data ResizeNoticeState = ResizeIdle | ResizeInformed deriving (Eq, Show)
 
 -- | What a placement asks of fullscreen: none, whatever river and the client already have, or covering this output.
 data FullscreenGoal = NotFullscreen | KeepFullscreen | CoverOutput (Object River.RiverOutputV1)
@@ -85,21 +127,12 @@ needs ('Nothing' disables clipping), or river's fullscreen cover.
 data RenderTarget = Hidden | ShownAt Rect (Maybe Size) | Covering deriving (Eq, Show)
 
 data Applied = Applied
-  { appliedWindow :: Object River.RiverWindowV1
-  , initialized :: Bool
-  , tiled :: River.RiverWindowV1EdgesFlags
-  , proposal :: Proposal
-  , fullscreen :: FullscreenApplied
-  , settledRequest :: Maybe Size
-  , actual :: Maybe Size
-  , appliedRect :: Maybe Rect
-  , appliedClip :: Maybe Size
-  -- ^ The content clip box river has, 'Nothing' while disabled as river starts.
-  , appliedColor :: Maybe BorderColor
-  , appliedBorderWidth :: Maybe Int32
-  , appliedShown :: Maybe Bool
-  , informedResize :: Bool
-  -- ^ Whether the client was told of an interactive resize and not yet of its end.
+  { appliedWindow :: !(Object River.RiverWindowV1)
+  , appliedInit :: !WindowInit
+  , appliedSizing :: !WindowSizingMode
+  , appliedVisibility :: !RenderedVisibility
+  , appliedCache :: !WindowServerCache
+  , appliedResizeNotice :: !ResizeNoticeState
   }
   deriving (Eq, Show)
 
@@ -123,11 +156,11 @@ emptyReconcileState = ReconcileState Map.empty Map.empty [] Map.empty
 reconciledBoxes :: ReconcileState -> Map WindowId Rect
 reconciledBoxes (ReconcileState applied _ _ _) = Map.mapMaybe shownBox applied
  where
-  shownBox a = do
-    r <- appliedRect a
-    pure $ case appliedClip a of
+  shownBox a = case appliedVisibility a of
+    RenderedWindowed r -> Just $ case cachedClip (appliedCache a) of
       Nothing -> r
       Just c -> fromRight r (mkSize (min (rectWidth r) (sizeWidth c)) (min (rectHeight r) (sizeHeight c)) >>= mkRect (rectOrigin r))
+    _ -> Nothing
 
 -- | The op river runs on each seat: what seki last sent, not what the core wants.
 reconciledOps :: ReconcileState -> Map SeatId OpId
@@ -137,27 +170,39 @@ seatIdOf :: Object River.RiverSeatV1 -> SeatId
 seatIdOf = SeatId . objectIdValue . objectId
 
 fresh :: RiverWindowState -> Applied
-fresh window = Applied (riverWindowObject window) False River.RiverWindowV1EdgesFlagsNone NoProposal Windowed Nothing Nothing Nothing Nothing Nothing Nothing Nothing False
+fresh window =
+  Applied
+    { appliedWindow = riverWindowObject window
+    , appliedInit = WindowUninitialized
+    , appliedSizing = WindowUnsettled Nothing
+    , appliedVisibility = NeverRendered
+    , appliedCache = WindowServerCache River.RiverWindowV1EdgesFlagsNone Nothing Nothing
+    , appliedResizeNotice = ResizeIdle
+    }
 
 windowIdOf :: RiverWindowState -> WindowId
 windowIdOf = WindowId . objectIdValue . objectId . riverWindowObject
 
 -- | Each live window, in window order, with its state after the latest dimensions reports and output removals.
 liveStates :: RiverRuntimeSnapshot -> Map WindowId Applied -> [(RiverWindowState, Applied)]
-liveStates snapshot old = [(w, release (settle w (previous w))) | w <- riverInventoryWindows inventory]
+liveStates snapshot old = [(w, a{appliedSizing = release (settle w (appliedSizing a))}) | w <- riverInventoryWindows inventory, let a = previous w]
  where
   inventory = riverRuntimeInventory snapshot
   previous w = case Map.lookup (windowIdOf w) old of
     Just applied | appliedWindow applied == riverWindowObject w -> applied
     _ -> fresh w
-  settle w a = case proposal a of
-    AwaitingDimensions requested revision | riverWindowDimensionsRevision w > revision -> a{proposal = NoProposal, settledRequest = Just requested, actual = observed w}
-    NoProposal -> a{actual = observed w}
-    _ -> a
+  settle w sizing = case sizing of
+    WindowUnsettled (Just proposal) -> answer w proposal sizing
+    WindowSettled _ (Just proposal) -> answer w proposal sizing
+    WindowSettled settled Nothing | Just size <- observed w -> WindowSettled settled{settledCommitted = size} Nothing
+    _ -> sizing
+  answer w proposal waiting = case observed w of
+    Just size | riverWindowDimensionsRevision w > pendingSentAtRevision proposal -> WindowSettled (SettledSize (pendingRequested proposal) size) Nothing
+    _ -> waiting
   observed w = riverWindowDimensions w >>= \(RiverSize width height) -> either (const Nothing) Just (mkSize width height)
-  release a = case fullscreen a of
-    FullscreenOn o | (riverOutputObject <$> lookupRiverOutput (objectId o) inventory) /= Just o -> a{fullscreen = Released}
-    _ -> a
+  release sizing = case sizing of
+    WindowFullscreen (CoveringOutput o) | (riverOutputObject <$> lookupRiverOutput (objectId o) inventory) /= Just o -> WindowFullscreen ReleasedByOutputRemoval
+    _ -> sizing
 
 reconcileManage :: Bool -> DesiredScene -> RiverRuntimeSnapshot -> ReconcileState -> (ReconcileState, ManageM ())
 reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking backdrops) = (ReconcileState managed seats stacking backdrops, plan)
@@ -169,30 +214,30 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
     Fullscreen (OutputId o) -> maybe NotFullscreen (CoverOutput . riverOutputObject) (mkObjectId o >>= (`lookupRiverOutput` inventory))
     HiddenFullscreen -> KeepFullscreen
     _ -> NotFullscreen
-  coverStep (w, a) = fullscreenTransition (riverWindowObject w) (fullscreen a) (fullscreenGoal w)
-  resizeStep (w, a) = resizeTransition (riverWindowObject w) (informedResize a) (desired w)
+  coverStep (w, a) = fullscreenTransition (riverWindowObject w) (appliedSizing a) (fullscreenGoal w)
+  proposeStep (w, a) = case dueProposal w (desired w) covered of
+    Just (size, awaiting) -> (awaiting, proposeWindowDimensions (riverWindowObject w) (sizeWidth size) (sizeHeight size))
+    Nothing -> (covered, pure ())
+   where
+    covered = fst (coverStep (w, a))
+  resizeStep (w, a) = resizeTransition (riverWindowObject w) (appliedResizeNotice a) (desired w)
   update (w, a) =
-    let next =
-          a
-            { initialized = True
-            , tiled = tiledEdges (desired w) (tiled a)
-            , proposal = maybe (proposal a) (`AwaitingDimensions` riverWindowDimensionsRevision w) (dueProposal w (desired w) a)
-            , fullscreen = fst (coverStep (w, a))
-            , informedResize = fst (resizeStep (w, a))
-            }
-     in case fullscreen next of
-          FullscreenOn _ -> next{proposal = NoProposal, settledRequest = Nothing}
-          _ -> next
+    a
+      { appliedInit = WindowInitialized
+      , appliedSizing = fst (proposeStep (w, a))
+      , appliedCache = (appliedCache a){cachedTiledEdges = tiledEdges (desired w) (cachedTiledEdges (appliedCache a))}
+      , appliedResizeNotice = fst (resizeStep (w, a))
+      }
   managed = Map.fromList [(windowIdOf w, update (w, a)) | (w, a) <- live]
   eligible w = case (Map.lookup w managed, Map.lookup w (sceneWindows scene)) of
     (Just a, Just placement)
       | placementShown placement ->
-          appliedShown a == Just True
-            && case placement of
-              Fullscreen _ -> case fullscreen a of
-                FullscreenOn _ -> True
-                _ -> False
-              _ -> isJust (settledRequest a)
+          riverShows (appliedVisibility a) == Just True
+            && case (placement, appliedSizing a) of
+              (Fullscreen _, WindowFullscreen (CoveringOutput _)) -> True
+              (Fullscreen _, _) -> False
+              (_, WindowSettled _ _) -> True
+              _ -> False
     _ -> False
   focus = sceneFocus scene >>= \w -> if eligible w then Just w else Nothing
   seatSteps = map seatStep (riverRuntimeSeatBindings snapshot)
@@ -216,22 +261,19 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
       | otherwise = case focus >>= lookupWindow inventory of
           Just w -> focusWindow (riverBindingsSeat seat) (riverWindowObject w)
           Nothing -> clearFocus (riverBindingsSeat seat)
-  initialize (w, a) = unless (initialized a) $ do
+  initialize (w, a) = when (appliedInit a == WindowUninitialized) $ do
     useWindowSsd (riverWindowObject w)
     setWindowCapabilities (riverWindowObject w) River.RiverWindowV1CapabilitiesFlagsFullscreen
   applyTiled (w, a) =
-    let edges = tiledEdges (desired w) (tiled a)
-     in when (edges /= tiled a) (setWindowTiled (riverWindowObject w) edges)
-  propose (w, a) =
-    mapM_
-      (\size -> proposeWindowDimensions (riverWindowObject w) (sizeWidth size) (sizeHeight size))
-      (dueProposal w (desired w) a)
+    let current = cachedTiledEdges (appliedCache a)
+        edges = tiledEdges (desired w) current
+     in when (edges /= current) (setWindowTiled (riverWindowObject w) edges)
   plan = do
     mapM_ initialize live
     mapM_ (snd . coverStep) live
     mapM_ applyTiled live
     mapM_ (snd . resizeStep) live
-    mapM_ propose live
+    mapM_ (snd . proposeStep) live
     mapM_ setDefaultLayerShellOutput currentOutput
     mapM_ (\(_, _, request, _) -> request) seatSteps
     mapM_ (\(_, _, _, request) -> request) seatSteps
@@ -250,20 +292,19 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
   color w
     | not layerFocused && sceneFocus scene == Just w = sceneFocusedColor style
     | otherwise = sceneUnfocusedColor style
-  settledTargetRect w a = do
-    placement <- Map.lookup (windowIdOf w) (sceneWindows scene)
-    _ <- settledRequest a
-    size <- actual a
-    _ <- riverWindowNode w
-    origin <- topLeft placement size
-    either (const Nothing) Just (mkRect origin size)
-  target w a = case (Map.lookup (windowIdOf w) (sceneWindows scene), fullscreen a, riverWindowNode w) of
-    (Just Fullscreen{}, FullscreenOn _, Just _) -> Covering
-    (placement, _, _) -> maybe Hidden (`ShownAt` (placement >>= contentClip)) (settledTargetRect w a)
+  target w a = case (Map.lookup (windowIdOf w) (sceneWindows scene), appliedSizing a, riverWindowNode w) of
+    (Just Fullscreen{}, WindowFullscreen (CoveringOutput _), Just _) -> Covering
+    (Just placement, WindowSettled settled _, Just _)
+      | Just origin <- topLeft placement (settledCommitted settled)
+      , Right rect <- mkRect origin (settledCommitted settled) ->
+          ShownAt rect (contentClip placement)
+    _ -> Hidden
   targets = Map.fromList [(windowIdOf w, t) | (w, _, t) <- live]
   update (w, a, t) = case t of
-    ShownAt rect clip -> a{appliedRect = Just rect, appliedClip = clip, appliedShown = Just True, appliedColor = Just (color (windowIdOf w)), appliedBorderWidth = Just borderWidth}
-    _ -> a{appliedRect = Nothing, appliedShown = Just (t == Covering)}
+    Hidden -> a{appliedVisibility = RenderedHidden}
+    Covering -> a{appliedVisibility = RenderedFullscreen}
+    ShownAt rect clip -> a{appliedVisibility = RenderedWindowed rect, appliedCache = (appliedCache a){cachedClip = clip, cachedBorders = Just (bordersOf w)}}
+  bordersOf w = (max 0 (sceneBorderWidth style), color (windowIdOf w))
   stableOrder = sceneWindowOrder scene ++ [windowIdOf w | w <- windows, windowIdOf w `notElem` sceneWindowOrder scene]
   liveOrder = [w | w <- stableOrder, Just window <- [lookupWindow inventory w], Just _ <- [riverWindowNode window]]
   shownWindows = [w | w <- liveOrder, Just t <- [Map.lookup w targets], t /= Hidden]
@@ -273,37 +314,37 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
     mapMaybe (lookupWindow inventory >=> riverWindowNode) $
       stackWindows liveOrder (sceneRaiseOrder scene) covering shownWindows (sceneFocus scene) parents
   rendered = Map.fromList [(windowIdOf w, update (w, a, t)) | (w, a, t) <- live]
-  changedFocusVisibility = or [appliedShown a /= Just True && t /= Hidden | (w, a, t) <- live, sceneFocus scene == Just (windowIdOf w)]
+  changedFocusVisibility = or [riverShows (appliedVisibility a) /= Just True && t /= Hidden | (w, a, t) <- live, sceneFocus scene == Just (windowIdOf w)]
   focusRecovery = any needsFocus (riverRuntimeSeatBindings snapshot)
   needsFocus seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
     Just (SeatApplied handle revision previous override _)
       | handle == riverBindingsSeat seat
       , revision == riverSeatFocusRevision seat
       , riverSeatLayerFocus seat == RiverLayerFocusNone || override -> case sceneFocus scene of
-          Just w | Just a <- Map.lookup w rendered, appliedShown a == Just True -> previous /= Just (Just w)
+          Just w | Just a <- Map.lookup w rendered, riverShows (appliedVisibility a) == Just True -> previous /= Just (Just w)
           _ -> False
     _ -> False
-  superseded = any (\(w, a, _) -> isJust (dueProposal w (Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)) a)) live
+  superseded = any (\(w, a, _) -> isJust (dueProposal w (Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)) (appliedSizing a))) live
   opPending = any (\seat -> appliedOpOf seats seat /= desiredOpOf scene seat) (riverRuntimeSeatBindings snapshot)
-  borderWidth = max 0 (sceneBorderWidth style)
   position (w, a, t) = case t of
     ShownAt rect _
-      | appliedRect a /= Just rect ->
+      | appliedVisibility a /= RenderedWindowed rect ->
           mapM_ (\node -> setNodePosition node (rectX rect) (rectY rect)) (riverWindowNode w)
     _ -> pure ()
   clipping (w, a, t) = case t of
     ShownAt _ clip
-      | appliedClip a /= clip ->
+      | cachedClip (appliedCache a) /= clip ->
           setWindowContentClipBox (riverWindowObject w) 0 0 (maybe 0 sizeWidth clip) (maybe 0 sizeHeight clip)
     _ -> pure ()
-  borders (w, a, t) = when changed $ do
-    let BorderColor r g b alpha = color wid
-    setWindowBorders (riverWindowObject w) (River.RiverWindowV1EdgesFlags 15) borderWidth r g b alpha
+  borders (w, a, t) = case t of
+    ShownAt _ _
+      | cachedBorders (appliedCache a) /= Just (width, wanted) ->
+          setWindowBorders (riverWindowObject w) (River.RiverWindowV1EdgesFlags 15) width r g b alpha
+    _ -> pure ()
    where
-    wid = windowIdOf w
-    changed = isShownAt t && (appliedColor a /= Just (color wid) || appliedBorderWidth a /= Just borderWidth)
+    (width, wanted@(BorderColor r g b alpha)) = bordersOf w
   visibility (w, a, t) =
-    unless (appliedShown a == Just shown) $
+    unless (riverShows (appliedVisibility a) == Just shown) $
       (if shown then showWindow else hideWindow) (riverWindowObject w)
    where
     shown = t /= Hidden
@@ -362,10 +403,13 @@ reconcileBackdrop oldBackdrops output = do
               commitSurface (backdropSurface backdrop)
        in (ident, next, request)
 
-isShownAt :: RenderTarget -> Bool
-isShownAt = \case
-  ShownAt _ _ -> True
-  _ -> False
+-- | Whether river was last told to show the window, 'Nothing' before the first render.
+riverShows :: RenderedVisibility -> Maybe Bool
+riverShows = \case
+  NeverRendered -> Nothing
+  RenderedHidden -> Just False
+  RenderedFullscreen -> Just True
+  RenderedWindowed _ -> Just True
 
 -- | A 'Crop' tile clips its content to the tile's content box; nothing else clips.
 contentClip :: Placement -> Maybe Size
@@ -378,15 +422,15 @@ requests, follow a moved workspace with @fullscreen@ alone, and exit with
 both unless river already exited when the output went away. A hidden window
 keeps its state, so one that asked while hidden enters when shown.
 -}
-fullscreenTransition :: Object River.RiverWindowV1 -> FullscreenApplied -> FullscreenGoal -> (FullscreenApplied, ManageM ())
-fullscreenTransition window applied goal = case (applied, goal) of
-  (_, KeepFullscreen) -> (applied, pure ())
-  (FullscreenOn current, CoverOutput o) | current == o -> (applied, pure ())
-  (Windowed, CoverOutput o) -> (FullscreenOn o, fullscreenWindow window o >> informWindowFullscreen window)
-  (_, CoverOutput o) -> (FullscreenOn o, fullscreenWindow window o)
-  (FullscreenOn _, NotFullscreen) -> (Windowed, exitWindowFullscreen window >> informWindowNotFullscreen window)
-  (Released, NotFullscreen) -> (Windowed, informWindowNotFullscreen window)
-  (Windowed, NotFullscreen) -> (Windowed, pure ())
+fullscreenTransition :: Object River.RiverWindowV1 -> WindowSizingMode -> FullscreenGoal -> (WindowSizingMode, ManageM ())
+fullscreenTransition window sizing goal = case (sizing, goal) of
+  (_, KeepFullscreen) -> (sizing, pure ())
+  (WindowFullscreen (CoveringOutput current), CoverOutput o) | current == o -> (sizing, pure ())
+  (WindowFullscreen _, CoverOutput o) -> (WindowFullscreen (CoveringOutput o), fullscreenWindow window o)
+  (_, CoverOutput o) -> (WindowFullscreen (CoveringOutput o), fullscreenWindow window o >> informWindowFullscreen window)
+  (WindowFullscreen (CoveringOutput _), NotFullscreen) -> (WindowUnsettled Nothing, exitWindowFullscreen window >> informWindowNotFullscreen window)
+  (WindowFullscreen ReleasedByOutputRemoval, NotFullscreen) -> (WindowUnsettled Nothing, informWindowNotFullscreen window)
+  (_, NotFullscreen) -> (sizing, pure ())
 
 appliedOpOf :: Map ObjectId SeatApplied -> RiverSeatBindings -> Maybe OpId
 appliedOpOf seats seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
@@ -410,21 +454,29 @@ opTransition seat applied goal = case (applied, goal) of
   (Just _, _) -> (Nothing, endPointerOp seat)
 
 -- | Tell the client a resize op starts when its window becomes 'Resizing', and ends when it leaves it.
-resizeTransition :: Object River.RiverWindowV1 -> Bool -> Placement -> (Bool, ManageM ())
-resizeTransition window informed placement = case (informed, placement) of
-  (False, Resizing _ _) -> (True, informResizeStart window)
-  (True, Resizing _ _) -> (True, pure ())
-  (True, _) -> (False, informResizeEnd window)
-  (False, _) -> (False, pure ())
+resizeTransition :: Object River.RiverWindowV1 -> ResizeNoticeState -> Placement -> (ResizeNoticeState, ManageM ())
+resizeTransition window notice placement = case (notice, placement) of
+  (ResizeIdle, Resizing _ _) -> (ResizeInformed, informResizeStart window)
+  (ResizeInformed, Resizing _ _) -> (ResizeInformed, pure ())
+  (ResizeInformed, _) -> (ResizeIdle, informResizeEnd window)
+  (ResizeIdle, _) -> (ResizeIdle, pure ())
 
 lookupWindow :: RiverInventory -> WindowId -> Maybe RiverWindowState
 lookupWindow inventory (WindowId w) = mkObjectId w >>= (`lookupRiverWindow` inventory)
 
--- | The size to propose now, 'Nothing' while a proposal is pending or once the placement's size has settled.
-dueProposal :: RiverWindowState -> Placement -> Applied -> Maybe Size
-dueProposal window placement a = case proposal a of
-  NoProposal | size <- proposalSize window placement, size /= settledRequest a -> size
-  _ -> Nothing
+{- | The size to propose now and the state that awaits it, 'Nothing' while a
+proposal is pending, once the placement's size has settled, in fullscreen, or
+when the placement has no size.
+-}
+dueProposal :: RiverWindowState -> Placement -> WindowSizingMode -> Maybe (Size, WindowSizingMode)
+dueProposal window placement sizing = do
+  size <- proposalSize window placement
+  let pending = Just (PendingProposal size (riverWindowDimensionsRevision window))
+  awaiting <- case sizing of
+    WindowUnsettled Nothing -> Just (WindowUnsettled pending)
+    WindowSettled settled Nothing | settledAccepted settled /= size -> Just (WindowSettled settled pending)
+    _ -> Nothing
+  pure (size, awaiting)
 
 {- | The size to propose: a box's size, a 'Tolerate' tile's size clamped to the
 window's hint, or zero by zero so the client picks its own.
