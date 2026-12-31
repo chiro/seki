@@ -194,20 +194,24 @@ data Policy i l = Policy
 data PolicyState i l = PolicyState
   { stateCore :: CoreState i l
   , stateReconcile :: ReconcileState
-  , stateScene :: DesiredScene
+  , stateLifecycle :: PolicyLifecycle i
   , stateQueue :: [DrainView -> Maybe (CoreEvent i l)]
   -- ^ Newest first.
   , statePendingStartup :: Maybe (Action i l ())
   -- ^ The startup hook until an output arrives.
-  , statePendingRestore :: Maybe (RestoreState i)
-  -- ^ The saved state until the first manage sequence.
   , stateDrainedInventory :: LiveInventory
   {- ^ The keys the last drain saw. River closes every window when it
   processes stop, so the inventory at the session's end has none.
   -}
   , stateLastInputStatus :: Maybe Value
-  , stateRevision :: !Integer
   }
+
+-- | Whether a manage sequence has planned a scene yet.
+data PolicyLifecycle i
+  = -- | Holds the saved state that the first manage sequence restores.
+    AwaitingFirstManage (Maybe (RestoreState i))
+  | -- | The number of manage sequences so far and the scene the last one planned.
+    ActiveSession !Integer DesiredScene
 
 -- | Validate tags, binding identities and modifiers, border width, and premultiplied colors before connecting.
 newPolicy :: (WorkspaceTag i) => PolicyConfig i l -> IO (Either (PolicyError i) (Policy i l))
@@ -232,13 +236,11 @@ initialPolicyState config
             PolicyState
               { stateCore = st{coreScratchpadDefinitions = Map.fromList [(scratchpadName p, (scratchpadCommand p, FloatAt (scratchpadGeometry p))) | p <- policyScratchpads config]}
               , stateReconcile = emptyReconcileState
-              , stateScene = DesiredScene Map.empty [] [] [] Nothing Nothing Nothing
+              , stateLifecycle = AwaitingFirstManage (policyRestore config)
               , stateQueue = []
               , statePendingStartup = Just (policyStartupHook config)
-              , statePendingRestore = policyRestore config
               , stateDrainedInventory = LiveInventory Map.empty Map.empty
               , stateLastInputStatus = Nothing
-              , stateRevision = 0
               }
  where
   -- River excludes capslock and numlock bits from its modifier enum.
@@ -327,7 +329,7 @@ prepareManagePlan policy snapshot = do
   build <- readIORef (policyBuild policy)
   (next, step) <- atomicModifyIORef' (policyState policy) $ \stored ->
     let result@(next, _) = stepManage config (isJust build) snapshot [action | ExternalInput action _ <- external] stored in (next, result)
-  let revision = stateRevision next
+  let revision = stepRevision step
   mapM_ (runEffect build) (stepEffects step)
   observer <- readIORef (policyObserver policy)
   observer revision (stateCore next) snapshot
@@ -356,7 +358,8 @@ prepareManagePlan policy snapshot = do
     RecordedTarget -> pure True
 
 data ManageStep = ManageStep
-  { stepEffects :: [ManageEffect]
+  { stepRevision :: Integer
+  , stepEffects :: [ManageEffect]
   , stepFollowUp :: ManageFollowUp
   , stepPlan :: ManageM ()
   }
@@ -379,11 +382,13 @@ stepManage ::
   [Action i l ()] ->
   PolicyState i l ->
   (PolicyState i l, ManageStep)
-stepManage config canBuild snapshot external stored = (next, ManageStep effects followUp (mapM_ closeWindow (mapMaybe liveWindow (planClose intents)) >> plan))
+stepManage config canBuild snapshot external stored = (next, ManageStep revision effects followUp (mapM_ closeWindow (mapMaybe liveWindow (planClose intents)) >> plan))
  where
   inventory = riverRuntimeInventory snapshot
   inputStatus = inputStatusValue (riverRuntimeInput snapshot)
-  pending = statePendingRestore stored
+  (pending, revision) = case stateLifecycle stored of
+    AwaitingFirstManage saved -> (saved, 1)
+    ActiveSession completed _ -> (Nothing, completed + 1)
   previous = stateReconcile stored
   (unordered, notes) = maybe (stateCore stored, []) (\saved -> restoreCore (liveInventoryOf inventory) saved (stateCore stored)) pending
   restored = unordered{coreScreenOrder = screenOrder inventory}
@@ -403,12 +408,10 @@ stepManage config canBuild snapshot external stored = (next, ManageStep effects 
     stored
       { stateCore = st
       , stateReconcile = reconciled
-      , stateScene = scene
+      , stateLifecycle = ActiveSession revision scene
       , stateQueue = []
-      , statePendingRestore = Nothing
       , stateDrainedInventory = liveInventoryOf inventory
       , stateLastInputStatus = Just inputStatus
-      , stateRevision = stateRevision stored + 1
       }
   effects =
     [LogLine ("input: " <> Lazy.unpack (encode inputStatus)) | not (null (policyInputRules config)), stateLastInputStatus stored /= Just inputStatus]
@@ -494,7 +497,10 @@ parseResizeEdges (River.RiverWindowV1EdgesFlags bits)
 prepareRenderPlan :: Policy i l -> RiverRuntimeSnapshot -> IO (RenderM RenderOutcome)
 prepareRenderPlan policy snapshot = do
   atomicModifyIORef' (policyState policy) $ \stored ->
-    let (next, plan) = reconcileRender (policySceneStyle (policyConfig policy)) (stateScene stored) snapshot (stateReconcile stored)
+    let scene = case stateLifecycle stored of
+          AwaitingFirstManage _ -> DesiredScene Map.empty [] [] [] Nothing Nothing Nothing
+          ActiveSession _ planned -> planned
+        (next, plan) = reconcileRender (policySceneStyle (policyConfig policy)) scene snapshot (stateReconcile stored)
      in (stored{stateReconcile = next}, plan)
 
 readPolicyState :: Policy i l -> IO (CoreState i l)
