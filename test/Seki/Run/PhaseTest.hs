@@ -11,13 +11,21 @@ import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, def
 import Seki.Protocol.RiverLayerShellV1 qualified as LayerShell
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
 import Seki.Protocol.RiverXkbBindingsV1 qualified as Xkb
+import Seki.Protocol.Viewporter qualified as Viewporter
+import Seki.Protocol.Wayland qualified as Wayland
+import Seki.Run.MockRiver (objectWithId)
 import Seki.Run.Phase (
+  attachSurfaceBuffer,
+  clearFocus,
   closeWindow,
+  commitSurface,
   disableKeyBinding,
   enableKeyBinding,
   enablePointerBinding,
   endPointerOp,
   exitWindowFullscreen,
+  focusWindow,
+  fullscreenWindow,
   hideWindow,
   informResizeEnd,
   informResizeStart,
@@ -33,15 +41,18 @@ import Seki.Run.Phase (
   setDefaultLayerShellOutput,
   setKeyBindingLayoutOverride,
   setNodePosition,
+  setViewportDestination,
   setWindowBorders,
   setWindowCapabilities,
   setWindowContentClipBox,
+  setWindowDimensionBounds,
   setWindowTiled,
   showWindow,
   startPointerOp,
+  syncShellSurfaceNextCommit,
   useWindowSsd,
  )
-import Seki.Wire.Arguments (ArgumentEncoder, putInt, putObject, putUint, runArgumentEncoder)
+import Seki.Wire.Arguments (ArgumentEncoder, putInt, putNullableObject, putObject, putUint, runArgumentEncoder)
 import Seki.Wire.Binding (Interface (..))
 import Seki.Wire.Codec (decodeFrame)
 import Seki.Wire.Connection (Connection, closeConnection, newConnection)
@@ -68,17 +79,22 @@ tests =
     , testCase "submits XKB binding configuration in plan order" testKeyBindingManagePlan
     , testCase "submits the default layer-shell output in a manage plan" testLayerShellManagePlan
     , testCase "submits pointer op and binding requests in a manage plan" testPointerOpManagePlan
+    , testCase "submits seat focus requests in a manage plan" testFocusManagePlan
     , testCase "submits window render requests in plan order" testWindowRenderPlan
     , testCase "submits node render requests in plan order" testNodeRenderPlan
+    , testCase "submits shell-surface backdrop requests in a render plan" testBackdropRenderPlan
     , testCase "stops a plan at the first request failure" testPlanFailure
     ]
 
 testManagePlan :: Assertion
 testManagePlan =
   withInterfaceConnection River.riverWindowV1Interface $ \connection window peer -> do
+    output <- objectWithId 0xff000001 River.riverOutputV1Interface
     result <-
       runManageM connection $ do
         proposeWindowDimensions window 1920 1080
+        setWindowDimensionBounds window 800 600
+        fullscreenWindow window output
         useWindowSsd window
         setWindowTiled window (River.RiverWindowV1EdgesFlags 15)
         setWindowCapabilities window (River.RiverWindowV1CapabilitiesFlags 4)
@@ -90,6 +106,8 @@ testManagePlan =
     assertEqual "plan result" (Right 42) result
     reader <- newFrameReader
     expectRequest reader peer window (Opcode 3) (putInt 1920 >> putInt 1080)
+    expectRequest reader peer window (Opcode 23) (putInt 800 >> putInt 600)
+    expectRequest reader peer window (Opcode 19) (putObject (objectId output))
     expectRequest reader peer window (Opcode 7) (pure ())
     expectRequest reader peer window (Opcode 9) (putUint 15)
     expectRequest reader peer window (Opcode 14) (putUint 4)
@@ -129,6 +147,15 @@ testPointerOpManagePlan = do
     reader <- newFrameReader
     expectRequest reader peer binding (Opcode 1) (pure ())
 
+testFocusManagePlan :: Assertion
+testFocusManagePlan =
+  withInterfaceConnection River.riverSeatV1Interface $ \connection seat peer -> do
+    window <- objectWithId 0xff000001 River.riverWindowV1Interface
+    assertEqual "focus plan" (Right ()) =<< runManageM connection (focusWindow seat window >> clearFocus seat)
+    reader <- newFrameReader
+    expectRequest reader peer seat (Opcode 1) (putObject (objectId window))
+    expectRequest reader peer seat (Opcode 3) (pure ())
+
 testLayerShellManagePlan :: Assertion
 testLayerShellManagePlan =
   withInterfaceConnection LayerShell.riverLayerShellOutputV1Interface $ \connection layerShellOutput peer -> do
@@ -165,20 +192,44 @@ testWindowRenderPlan =
 testNodeRenderPlan :: Assertion
 testNodeRenderPlan =
   withInterfaceConnection River.riverNodeV1Interface $ \connection node peer -> do
+    other <- objectWithId 0xff000001 River.riverNodeV1Interface
     result <-
       runRenderM connection $ do
         setNodePosition node (-20) 30
         placeNodeTop node
         placeNodeBottom node
-        placeNodeAbove node node
-        placeNodeBelow node node
+        placeNodeAbove node other
+        placeNodeBelow node other
     assertEqual "node plan" (Right ()) result
     reader <- newFrameReader
     expectRequest reader peer node (Opcode 1) (putInt (-20) >> putInt 30)
     expectRequest reader peer node (Opcode 2) (pure ())
     expectRequest reader peer node (Opcode 3) (pure ())
-    expectRequest reader peer node (Opcode 4) (putObject (objectId node))
-    expectRequest reader peer node (Opcode 5) (putObject (objectId node))
+    expectRequest reader peer node (Opcode 4) (putObject (objectId other))
+    expectRequest reader peer node (Opcode 5) (putObject (objectId other))
+
+testBackdropRenderPlan :: Assertion
+testBackdropRenderPlan = do
+  withInterfaceConnection River.riverShellSurfaceV1Interface $ \connection shellSurface peer -> do
+    assertEqual "shell-surface plan" (Right ()) =<< runRenderM connection (syncShellSurfaceNextCommit shellSurface)
+    reader <- newFrameReader
+    expectRequest reader peer shellSurface (Opcode 2) (pure ())
+  withInterfaceConnection Wayland.wlSurfaceInterface $ \connection surface peer -> do
+    buffer <- objectWithId 0xff000001 Wayland.wlBufferInterface
+    result <-
+      runRenderM connection $ do
+        attachSurfaceBuffer surface (Just buffer) 3 4
+        attachSurfaceBuffer surface Nothing 0 0
+        commitSurface surface
+    assertEqual "surface plan" (Right ()) result
+    reader <- newFrameReader
+    expectRequest reader peer surface (Opcode 1) (putNullableObject (Just (objectId buffer)) >> putInt 3 >> putInt 4)
+    expectRequest reader peer surface (Opcode 1) (putNullableObject Nothing >> putInt 0 >> putInt 0)
+    expectRequest reader peer surface (Opcode 6) (pure ())
+  withInterfaceConnection Viewporter.wpViewportInterface $ \connection viewport peer -> do
+    assertEqual "viewport plan" (Right ()) =<< runRenderM connection (setViewportDestination viewport 640 480)
+    reader <- newFrameReader
+    expectRequest reader peer viewport (Opcode 2) (putInt 640 >> putInt 480)
 
 testPlanFailure :: Assertion
 testPlanFailure =
