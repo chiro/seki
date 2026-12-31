@@ -36,6 +36,7 @@ module Seki.Run.MockRiver (
   openRuntimePair,
   duplicateSocket,
   requireObjectId,
+  objectWithId,
   expectTransport,
   expectRight,
   handshake,
@@ -56,6 +57,7 @@ import Data.Text (Text)
 import Data.Word (Word32)
 import Network.Socket (Family (AF_UNIX), Socket, SocketType (Stream), close, defaultProtocol, socketPair, withFdSocket)
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
+import Seki.Protocol.Wayland qualified as Wayland
 import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.River (RiverWindowManagerHandlers (..))
 import Seki.Run.Runtime (ManageOutcome (..), RenderOutcome (..), RiverRuntimeHandlers (..))
@@ -71,8 +73,9 @@ import Seki.Wire.Arguments (
   runArgumentEncoder,
   runCompleteArgumentDecoder,
  )
-import Seki.Wire.Binding (DynamicNewId (..), getDynamicNewId)
+import Seki.Wire.Binding (DynamicNewId (..), Interface, getDynamicNewId)
 import Seki.Wire.Codec (decodeFrame, encodeFrame)
+import Seki.Wire.Connection.ObjectTable (Object, defaultObjectLimit, newObjectTable, registerServerObject)
 import Seki.Wire.Transport (
   ConnectionTarget (InheritedSocket),
   OwnedFd,
@@ -371,6 +374,13 @@ duplicateSocket connection = withFdSocket connection (dup . Fd)
 
 requireObjectId :: Word32 -> IO ObjectId
 requireObjectId rawId = maybe (assertFailure ("invalid object ID: " <> show rawId)) pure (mkObjectId rawId)
+
+-- | A typed handle for a compositor-allocated ID, made without a connection.
+objectWithId :: Word32 -> Interface interface -> IO (Object interface)
+objectWithId rawId interface = do
+  identifier <- requireObjectId rawId
+  (table, _) <- expectRight (newObjectTable defaultObjectLimit Wayland.wlDisplayInterface)
+  snd <$> expectRight (registerServerObject identifier interface 1 table)
 
 expectTransport :: (Show errorValue) => Either errorValue value -> IO value
 expectTransport = either (assertFailure . ("unexpected transport error: " <>) . show) pure
