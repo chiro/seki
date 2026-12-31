@@ -4,22 +4,25 @@ module Seki.Run.ReconcileTest (tests) where
 
 import Control.Exception (onException)
 import Data.ByteString qualified as ByteString
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Seki.Internal.Core.Action (sendMessage, windows)
-import Seki.Internal.Core.Geometry (mkSize)
-import Seki.Internal.Core.Layout (ChangeLayout (..), (|||))
+import Seki.Internal.Core.Geometry (Point (..), mkRect, mkSize)
+import Seki.Internal.Core.Layout (ChangeLayout (..), SizePolicy (..), (|||))
 import Seki.Internal.Core.ManageHook (idHook)
-import Seki.Internal.Core.Scene (defaultSceneStyle)
+import Seki.Internal.Core.Scene (DesiredScene (..), Placement (..), defaultSceneStyle)
 import Seki.Internal.Core.StackSet (OutputId (..), Screen (..), StackSet (..), WindowId (..), view)
 import Seki.Internal.Core.State (CoreState (..), Workspaces (..))
 import Seki.Internal.Layout.Full (Full (..))
 import Seki.Internal.Layout.Tall (Tall (..))
+import Seki.Protocol.RiverLayerShellV1 qualified as LayerShell
 import Seki.Protocol.RiverWindowManagementV1 qualified as River
-import Seki.Run.Inventory (RiverDimensionsHint (..))
-import Seki.Run.MockRiver (callbackDoneFrame, encodedFrame, expectMockSuccess, expectRight, handshake, newFrameReader, receiveExpectedRequest, receiveFrame, receiveGlobalBind, receiveKeyBindingRequest, receiveLayerShellOutputRequest, receiveLayerShellSeatRequest, receiveNewIdRequest, receiveRuntimeBinds, receiveStartupRequests, registryGlobalFrame, requireObjectId, runMock, sendFrames, withRuntimePair)
+import Seki.Run.Inventory (RiverDimensionsHint (..), addRiverWindow, applyRiverWindowEvent, attachRiverWindowNode, emptyRiverInventory)
+import Seki.Run.MockRiver (callbackDoneFrame, encodedFrame, expectMockSuccess, expectRight, handshake, newFrameReader, objectWithId, receiveExpectedRequest, receiveFrame, receiveGlobalBind, receiveKeyBindingRequest, receiveLayerShellOutputRequest, receiveLayerShellSeatRequest, receiveNewIdRequest, receiveRuntimeBinds, receiveStartupRequests, registryGlobalFrame, requireObjectId, runMock, sendFrames, withRuntimePair)
+import Seki.Run.Phase (PhaseOp (..), inspectPhaseM)
 import Seki.Run.Policy (PolicyConfig (..), newPolicy, policyRuntimeHandlers, readPolicyState)
-import Seki.Run.Reconcile (clampToHint)
-import Seki.Run.Runtime (RiverExit (..), openRiverSessionAt, runRiverSession)
+import Seki.Run.Reconcile (clampToHint, emptyReconcileState, reconcileManage, reconcileRender)
+import Seki.Run.Runtime (RenderOutcome (..), RiverExit (..), RiverInputSnapshot (..), RiverLayerFocus (..), RiverRuntimeSnapshot (..), RiverSeatBindings (..), openRiverSessionAt, runRiverSession)
 import Seki.Run.Xkb (RiverKeyBinding (..))
 import Seki.Wire.Arguments (DecodeResult (..), getNewId, getObject, getUint, putInt, putNewId, putNullableObject, putObject, putUint, runCompleteArgumentDecoder)
 import Seki.Wire.Connection.ObjectTable (defaultObjectLimit)
@@ -38,6 +41,7 @@ tests =
     , testCase "focuses the window again after river unlocks the session" testUnlockFocus
     , testCase "flags a single Tall window tiled on every edge" testSingleTall
     , testCase "reconciles per-output backdrops, handles shell-surface clicks, resets cursor shape, and tears down cleanly" testOutputBackdrop
+    , testCase "plans a new tile's proposal, reveal, and focus without a connection" testPurePlans
     , testGroup
         "Tolerate proposals"
         [ testCase "no hint, or a hint of zeros, leaves the tile size" $ do
@@ -55,6 +59,53 @@ tests =
     ]
  where
   size w h = either (error . show) id (mkSize w h)
+
+testPurePlans :: Assertion
+testPurePlans = do
+  window <- objectWithId 0xff000030 River.riverWindowV1Interface
+  node <- objectWithId 0xff000031 River.riverNodeV1Interface
+  seat <- objectWithId 0xff000032 River.riverSeatV1Interface
+  layerSeat <- objectWithId 0xff000033 LayerShell.riverLayerShellSeatV1Interface
+  tile <- expectRight (mkSize 96 76 >>= mkRect (Point 2 22))
+  unsettled <- expectRight (addRiverWindow window emptyRiverInventory >>= attachRiverWindowNode window node)
+  settled <- expectRight (applyRiverWindowEvent window (River.RiverWindowV1Dimensions 96 76) unsettled)
+  let windowId = WindowId 0xff000030
+      scene =
+        DesiredScene
+          { sceneWindows = Map.singleton windowId (Placed Crop tile)
+          , sceneWindowOrder = [windowId]
+          , sceneRaiseOrder = []
+          , sceneStacking = [windowId]
+          , sceneFocus = Just windowId
+          , sceneOutput = Nothing
+          , scenePointerOp = Nothing
+          }
+      snapshot inventory = RiverRuntimeSnapshot inventory (InputUnavailable []) [RiverSeatBindings seat layerSeat 0 RiverLayerFocusNone [] [] Nothing]
+      (proposed, firstManage) = reconcileManage False scene (snapshot unsettled) emptyReconcileState
+      (hidden, firstRender) = reconcileRender defaultSceneStyle scene (snapshot unsettled) proposed
+      (shown, secondRender) = reconcileRender defaultSceneStyle scene (snapshot settled) hidden
+      (_, secondManage) = reconcileManage False scene (snapshot settled) shown
+  inspectPhaseM firstManage
+    @?= (
+          [ UseWindowSsd window
+          , SetWindowCapabilities window River.RiverWindowV1CapabilitiesFlagsFullscreen
+          , SetWindowTiled window (River.RiverWindowV1EdgesFlags 15)
+          , ProposeWindowDimensions window 96 76
+          , ClearFocus seat
+          ]
+        , ()
+        )
+  inspectPhaseM firstRender @?= ([PlaceNodeTop node, HideWindow window], RenderOutcome False)
+  inspectPhaseM secondRender
+    @?= (
+          [ SetNodePosition node 2 22
+          , SetWindowContentClipBox window 0 0 96 76
+          , SetWindowBorders window (River.RiverWindowV1EdgesFlags 15) 2 0 0x80000000 0xffffffff 0xffffffff
+          , ShowWindow window
+          ]
+        , RenderOutcome True
+        )
+  inspectPhaseM secondManage @?= ([FocusWindow seat window], ())
 
 testSettlement :: Assertion
 testSettlement = withRuntimePair $ \target peer -> do

@@ -493,7 +493,10 @@ stacking. Each operation is available only in the phase type allowed by the
 pinned river XML; finish
 requests are deliberately absent because the runtime owns completion.
 
-These plans are pure ordered request lists, not general IO transformers. They
+These plans are pure ordered lists of `PhaseOp` values, not general IO
+transformers. `inspectPhaseM` returns a plan's requests and result, and
+`PhaseOp` has `Eq` and `Show` instances, so a test can compare exact plans
+without a connection. The runtime encodes each `PhaseOp` as it submits it. Plans
 have `Functor`, `Applicative`, and `Monad` instances for composition but no
 operation for lifting arbitrary IO. `RiverRuntimeHandlers` pairs the low-level
 object/event handlers with IO callbacks that prepare the next plans from a

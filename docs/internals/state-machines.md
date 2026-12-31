@@ -262,20 +262,9 @@ data SeatOpState
 
 [`Phase.hs`](../../src/Seki/Run/Phase.hs) enforces river's phase separation at
 compile time with phantom tags `ManagePhase` and `RenderPhase`, verified by
-[`ci/check-phase-types.sh`](../../ci/check-phase-types.sh). Internally,
-however, `PhaseM` currently lowers every call immediately into an existential
-`PlannedRequest` holding a `RequestEncoder OwnedFd`.
-
-Because `RequestEncoder` is an opaque byte-serialization closure, `ManageM ()`
-and `RenderM RenderOutcome` cannot derive `Eq` or `Show` and cannot be
-inspected without sending frames over a `Connection`. That is why
-[`ReconcileTraceTest.hs`](../../test/Seki/Run/ReconcileTraceTest.hs) runs its
-properties over OS `socketpair`s with a mock server thread (`withMaxSuccess 30`)
-and matches raw numeric opcodes.
-
-Backing `PhaseM phase` with a phase-indexed GADT `PhaseOp phase` keeps the
-exact same public smart constructors and phantom-phase safety while turning
-every plan into inspectable pure data:
+[`ci/check-phase-types.sh`](../../ci/check-phase-types.sh). A plan stores its
+requests as a sequence of `PhaseOp phase`, a GADT indexed by the same tags, so a
+pure test can compare exact plans without a `Connection`:
 
 ```haskell
 data PhaseOp phase where
@@ -328,9 +317,12 @@ deriving instance Show (PhaseOp phase)
 inspectPhaseM :: PhaseM phase a -> ([PhaseOp phase], a)
 ```
 
-`runPhaseM` interprets each `PhaseOp phase` into its generated `RequestEncoder`
-at submission time. Socket-pair tests remain for wire integration, while pure
-model checking drives `stepManage` and `reconcileRender` directly in memory.
+`runPhaseM` picks the generated `RequestEncoder` for each `PhaseOp phase` at
+submission time. [`PhaseTest.hs`](../../test/Seki/Run/PhaseTest.hs) pins the wire
+encoding of every operation.
+[`ReconcileTraceTest.hs`](../../test/Seki/Run/ReconcileTraceTest.hs) still runs
+the reconciler over a socket pair against a mock river. Pure model checking can
+drive `stepManage` and `reconcileRender` in memory.
 
 ## Zero-dependency finite-state model checking ([#198](https://github.com/chiro/seki/issues/198))
 

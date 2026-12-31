@@ -118,7 +118,7 @@ actual_exports=$(
 
 tested_exports=$(
   {
-    printf '%s\n' ManageM RenderM runManageM runRenderM
+    printf '%s\n' ManageM RenderM ManagePhase RenderPhase 'PhaseOp(..)' inspectPhaseM runManageM runRenderM
     for expr in "${manage_requests[@]}" "${render_requests[@]}"; do
       printf '%s\n' "${expr%% *}"
     done
