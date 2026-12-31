@@ -15,6 +15,7 @@ import Seki.Protocol.Viewporter qualified as Viewporter
 import Seki.Protocol.Wayland qualified as Wayland
 import Seki.Run.MockRiver (objectWithId)
 import Seki.Run.Phase (
+  PhaseOp (..),
   attachSurfaceBuffer,
   clearFocus,
   closeWindow,
@@ -31,6 +32,7 @@ import Seki.Run.Phase (
   informResizeStart,
   informWindowFullscreen,
   informWindowNotFullscreen,
+  inspectPhaseM,
   placeNodeAbove,
   placeNodeBelow,
   placeNodeBottom,
@@ -69,7 +71,7 @@ import Seki.Wire.Types (FrameDecode (..), Opcode (..), RawFrame (..))
 import System.Posix.IO (closeFd, dup)
 import System.Posix.Types (Fd (..))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
+import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
 
 tests :: TestTree
 tests =
@@ -83,6 +85,7 @@ tests =
     , testCase "submits window render requests in plan order" testWindowRenderPlan
     , testCase "submits node render requests in plan order" testNodeRenderPlan
     , testCase "submits shell-surface backdrop requests in a render plan" testBackdropRenderPlan
+    , testCase "inspects plans and their results without a connection" testInspectPlans
     , testCase "stops a plan at the first request failure" testPlanFailure
     ]
 
@@ -230,6 +233,22 @@ testBackdropRenderPlan = do
     assertEqual "viewport plan" (Right ()) =<< runRenderM connection (setViewportDestination viewport 640 480)
     reader <- newFrameReader
     expectRequest reader peer viewport (Opcode 2) (putInt 640 >> putInt 480)
+
+testInspectPlans :: Assertion
+testInspectPlans = do
+  window <- objectWithId 0xff000001 River.riverWindowV1Interface
+  seat <- objectWithId 0xff000002 River.riverSeatV1Interface
+  node <- objectWithId 0xff000003 River.riverNodeV1Interface
+  other <- objectWithId 0xff000004 River.riverNodeV1Interface
+  let managePlan = do
+        width <- 640 <$ useWindowSsd window
+        proposeWindowDimensions window width 480
+        focusWindow seat window
+        pure (width + 1)
+  inspectPhaseM managePlan @?= ([UseWindowSsd window, ProposeWindowDimensions window 640 480, FocusWindow seat window], 641)
+  inspectPhaseM (placeNodeAbove node other *> setNodePosition node 1 2)
+    @?= ([PlaceNodeAbove node other, SetNodePosition node 1 2], ())
+  assertBool "arguments distinguish requests" (SetNodePosition node 1 2 /= SetNodePosition node 2 1)
 
 testPlanFailure :: Assertion
 testPlanFailure =
