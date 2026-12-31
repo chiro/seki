@@ -52,7 +52,7 @@ import Data.Either (fromRight)
 import Data.Int (Int32)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Seki.Internal.Core.Geometry (Point (..), Rect, Size, mkRect, mkSize, rectHeight, rectOrigin, rectSize, rectWidth, rectX, rectY, sizeHeight, sizeWidth)
 import Seki.Internal.Core.Layout (SizePolicy (..))
 import Seki.Internal.Core.PointerOp (HEdge (..), OpId, ResizeEdges (..), SeatId (..), VEdge (..))
@@ -136,8 +136,24 @@ data Applied = Applied
   }
   deriving (Eq, Show)
 
--- | The seat, its layer focus revision, the focus seki last sent, whether it overrode layer focus, and the op river runs.
-data SeatApplied = SeatApplied (Object River.RiverSeatV1) Integer (Maybe (Maybe WindowId)) Bool (Maybe OpId) deriving (Eq, Show)
+-- | Whether seki took keyboard focus back from a non-exclusive layer surface.
+data LayerFocusClaim = RespectingLayer | ReclaimedNonExclusive deriving (Eq, Show)
+
+-- | The focus seki last sent at the seat's focus revision, where 'Nothing' is @clear_focus@.
+data SeatFocusState
+  = FocusUnsent
+  | FocusSynchronized !(Maybe WindowId) !LayerFocusClaim
+  deriving (Eq, Show)
+
+data SeatOpState = SeatOpIdle | SeatOpRunning !OpId deriving (Eq, Show)
+
+data SeatApplied = SeatApplied
+  { appliedSeat :: !(Object River.RiverSeatV1)
+  , appliedFocusRevision :: !Integer
+  , appliedFocus :: !SeatFocusState
+  , appliedOp :: !SeatOpState
+  }
+  deriving (Eq, Show)
 
 -- | What river last received for one output's transparent backdrop shell surface.
 data BackdropApplied = BackdropApplied
@@ -164,7 +180,7 @@ reconciledBoxes (ReconcileState applied _ _ _) = Map.mapMaybe shownBox applied
 
 -- | The op river runs on each seat: what seki last sent, not what the core wants.
 reconciledOps :: ReconcileState -> Map SeatId OpId
-reconciledOps (ReconcileState _ seats _ _) = Map.fromList [(seatIdOf seat, op) | SeatApplied seat _ _ _ (Just op) <- Map.elems seats]
+reconciledOps (ReconcileState _ seats _ _) = Map.fromList [(seatIdOf (appliedSeat s), op) | s <- Map.elems seats, SeatOpRunning op <- [appliedOp s]]
 
 seatIdOf :: Object River.RiverSeatV1 -> SeatId
 seatIdOf = SeatId . objectIdValue . objectId
@@ -242,20 +258,18 @@ reconcileManage reclaim scene snapshot (ReconcileState old oldSeats stacking bac
   focus = sceneFocus scene >>= \w -> if eligible w then Just w else Nothing
   seatSteps = map seatStep (riverRuntimeSeatBindings snapshot)
   seats = Map.fromList [(identifier, value) | (identifier, value, _, _) <- seatSteps]
-  seatStep seat = (identifier, SeatApplied (riverBindingsSeat seat) revision nextFocus overridden nextOp, request, opRequest)
+  seatStep seat = (identifier, SeatApplied (riverBindingsSeat seat) (riverSeatFocusRevision seat) nextFocus nextOp, request, opRequest)
    where
     identifier = objectId (riverBindingsSeat seat)
-    revision = riverSeatFocusRevision seat
-    previous = Map.lookup identifier oldSeats
-    (lastFocus, reclaimed) = case previous of
-      Just (SeatApplied handle r f override _) | handle == riverBindingsSeat seat && r == revision -> (f, override)
-      _ -> (Nothing, False)
+    lastFocus = fromMaybe FocusUnsent (appliedFocusOf oldSeats seat)
+    reclaimed = claimsLayer lastFocus
     (nextOp, opRequest) = opTransition (riverBindingsSeat seat) (appliedOpOf oldSeats seat) (desiredOpOf scene seat)
-    layer = riverSeatLayerFocus seat
-    allowed = layer == RiverLayerFocusNone || (layer == RiverLayerFocusNonExclusive && (reclaim || reclaimed))
-    send = allowed && (lastFocus /= Just focus || (reclaim && layer == RiverLayerFocusNonExclusive && not reclaimed))
-    nextFocus = if send then Just focus else lastFocus
-    overridden = reclaimed || (send && layer == RiverLayerFocusNonExclusive)
+    nonExclusive = riverSeatLayerFocus seat == RiverLayerFocusNonExclusive
+    allowed = riverSeatLayerFocus seat == RiverLayerFocusNone || (nonExclusive && (reclaim || reclaimed))
+    send = allowed && (not (synchronizedTo focus lastFocus) || (reclaim && nonExclusive && not reclaimed))
+    nextFocus
+      | send = FocusSynchronized focus (if nonExclusive then ReclaimedNonExclusive else RespectingLayer)
+      | otherwise = lastFocus
     request
       | not send = pure ()
       | otherwise = case focus >>= lookupWindow inventory of
@@ -285,9 +299,7 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
   inventory = riverRuntimeInventory snapshot
   windows = riverInventoryWindows inventory
   live = [(w, a, target w a) | (w, a) <- liveStates snapshot old]
-  layerOwns seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
-    Just (SeatApplied handle revision _ override _) | handle == riverBindingsSeat seat && revision == riverSeatFocusRevision seat -> riverSeatLayerFocus seat /= RiverLayerFocusNone && not override
-    _ -> riverSeatLayerFocus seat /= RiverLayerFocusNone
+  layerOwns seat = riverSeatLayerFocus seat /= RiverLayerFocusNone && not (any claimsLayer (appliedFocusOf seats seat))
   layerFocused = any layerOwns (riverRuntimeSeatBindings snapshot)
   color w
     | not layerFocused && sceneFocus scene == Just w = sceneFocusedColor style
@@ -316,13 +328,12 @@ reconcileRender style scene snapshot (ReconcileState old seats oldStacking oldBa
   rendered = Map.fromList [(windowIdOf w, update (w, a, t)) | (w, a, t) <- live]
   changedFocusVisibility = or [riverShows (appliedVisibility a) /= Just True && t /= Hidden | (w, a, t) <- live, sceneFocus scene == Just (windowIdOf w)]
   focusRecovery = any needsFocus (riverRuntimeSeatBindings snapshot)
-  needsFocus seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
-    Just (SeatApplied handle revision previous override _)
-      | handle == riverBindingsSeat seat
-      , revision == riverSeatFocusRevision seat
-      , riverSeatLayerFocus seat == RiverLayerFocusNone || override -> case sceneFocus scene of
-          Just w | Just a <- Map.lookup w rendered, riverShows (appliedVisibility a) == Just True -> previous /= Just (Just w)
-          _ -> False
+  needsFocus seat = case (appliedFocusOf seats seat, sceneFocus scene) of
+    (Just sent, Just w)
+      | not (layerOwns seat)
+      , Just a <- Map.lookup w rendered
+      , riverShows (appliedVisibility a) == Just True ->
+          not (synchronizedTo (Just w) sent)
     _ -> False
   superseded = any (\(w, a, _) -> isJust (dueProposal w (Map.findWithDefault Omitted (windowIdOf w) (sceneWindows scene)) (appliedSizing a))) live
   opPending = any (\seat -> appliedOpOf seats seat /= desiredOpOf scene seat) (riverRuntimeSeatBindings snapshot)
@@ -432,26 +443,41 @@ fullscreenTransition window sizing goal = case (sizing, goal) of
   (WindowFullscreen ReleasedByOutputRemoval, NotFullscreen) -> (WindowUnsettled Nothing, informWindowNotFullscreen window)
   (_, NotFullscreen) -> (sizing, pure ())
 
-appliedOpOf :: Map ObjectId SeatApplied -> RiverSeatBindings -> Maybe OpId
-appliedOpOf seats seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
-  Just (SeatApplied handle _ _ _ op) | handle == riverBindingsSeat seat -> op
+-- | The seat's focus state, 'Nothing' for a new seat or once river may have moved the focus since.
+appliedFocusOf :: Map ObjectId SeatApplied -> RiverSeatBindings -> Maybe SeatFocusState
+appliedFocusOf seats seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
+  Just applied | appliedSeat applied == riverBindingsSeat seat && appliedFocusRevision applied == riverSeatFocusRevision seat -> Just (appliedFocus applied)
   _ -> Nothing
 
-desiredOpOf :: DesiredScene -> RiverSeatBindings -> Maybe OpId
+claimsLayer :: SeatFocusState -> Bool
+claimsLayer = \case
+  FocusSynchronized _ ReclaimedNonExclusive -> True
+  _ -> False
+
+synchronizedTo :: Maybe WindowId -> SeatFocusState -> Bool
+synchronizedTo focus = \case
+  FocusSynchronized sent _ -> sent == focus
+  FocusUnsent -> False
+
+appliedOpOf :: Map ObjectId SeatApplied -> RiverSeatBindings -> SeatOpState
+appliedOpOf seats seat = case Map.lookup (objectId (riverBindingsSeat seat)) seats of
+  Just applied | appliedSeat applied == riverBindingsSeat seat -> appliedOp applied
+  _ -> SeatOpIdle
+
+desiredOpOf :: DesiredScene -> RiverSeatBindings -> SeatOpState
 desiredOpOf scene seat = case scenePointerOp scene of
-  Just (s, op) | s == seatIdOf (riverBindingsSeat seat) -> Just op
-  _ -> Nothing
+  Just (s, op) | s == seatIdOf (riverBindingsSeat seat) -> SeatOpRunning op
+  _ -> SeatOpIdle
 
 {- | Move the op river runs toward the desired one. Replacing an op only ends
 it, since river ignores a start in the sequence that ends an op (M2-D07); the
 render then asks for the sequence that starts the new one.
 -}
-opTransition :: Object River.RiverSeatV1 -> Maybe OpId -> Maybe OpId -> (Maybe OpId, ManageM ())
+opTransition :: Object River.RiverSeatV1 -> SeatOpState -> SeatOpState -> (SeatOpState, ManageM ())
 opTransition seat applied goal = case (applied, goal) of
-  (Nothing, Nothing) -> (Nothing, pure ())
-  (Nothing, Just d) -> (Just d, startPointerOp seat)
-  (Just a, Just d) | a == d -> (applied, pure ())
-  (Just _, _) -> (Nothing, endPointerOp seat)
+  (SeatOpIdle, SeatOpRunning _) -> (goal, startPointerOp seat)
+  (SeatOpRunning _, _) | applied /= goal -> (SeatOpIdle, endPointerOp seat)
+  _ -> (applied, pure ())
 
 -- | Tell the client a resize op starts when its window becomes 'Resizing', and ends when it leaves it.
 resizeTransition :: Object River.RiverWindowV1 -> ResizeNoticeState -> Placement -> (ResizeNoticeState, ManageM ())
