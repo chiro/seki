@@ -58,8 +58,8 @@ events had not run yet, and the scene was an empty `DesiredScene`.
 If river had already enumerated surviving windows into `RiverInventory` when
 that early `render_start` arrived, `prepareRenderPlan` ran `reconcileRender`
 against the empty `DesiredScene`, classified every enumerated window as
-`Hidden`, emitted `river_window_v1.hide` for each one, recorded
-`appliedShown = Just False` in `stateReconcile`, and returned
+`Hidden`, emitted `river_window_v1.hide` for each one, recorded each one as
+hidden in `stateReconcile`, and returned
 `RenderOutcome False` (sending no `manage_dirty`). `PolicyLifecycle` now has an
 `AwaitingFirstManage` state, in which a render does none of this and requests a
 manage sequence.
@@ -122,141 +122,115 @@ Transition rules:
 
 ## Explicit reconciler state machines ([#197](https://github.com/chiro/seki/issues/197))
 
-In [`Reconcile.hs`](../../src/Seki/Run/Reconcile.hs), per-window state is
-currently a 13-field record (`Applied`) and per-seat state is a 5-argument
-positional constructor (`SeatApplied`). Factoring each into orthogonal sum
-types eliminates unrepresentable combinations and makes every protocol
-handshake local to one transition function.
+[`Reconcile.hs`](../../src/Seki/Run/Reconcile.hs) keeps one `Applied` per
+window and one `SeatApplied` per seat. Each is a record of independent sum
+types, so the invalid combinations have no representation and each protocol
+handshake is local to one transition function.
 
 ### Per-window sub-machines
 
-`Applied` decomposes into four independent state machines plus river's sticky
-window property cache:
+`Applied` holds four independent state machines plus river's sticky window
+property cache:
 
 1. **Initialization (`WindowInit`):**
    ```haskell
    data WindowInit = WindowUninitialized | WindowInitialized
-     deriving (Eq, Ord, Show)
    ```
    Controls one-time `use_ssd` and `set_capabilities(fullscreen)` emission in
    `reconcileManage`.
 
 2. **Sizing and fullscreen mode (`WindowSizingMode`):**
-   `proposal`, `settledRequest`, `actual`, and `fullscreen` are not
-   independent: a settled window always has an observed size, and entering
-   fullscreen drops any pending or settled windowed proposal so `dimensions`
-   commits while fullscreen settle nothing (M2-D03).
+   A settled window always has a committed size, and entering fullscreen drops
+   any pending or settled windowed proposal so `dimensions` commits while
+   fullscreen settle nothing (M2-D03).
    ```haskell
    data PendingProposal = PendingProposal
      { pendingRequested :: !Size
-     , pendingSentAtRev :: !Integer
+     , pendingSentAtRevision :: !Integer
      }
-     deriving (Eq, Ord, Show)
+
+   data SettledSize = SettledSize
+     { settledAccepted :: !Size
+     , settledCommitted :: !Size
+     }
 
    data FullscreenServerState
      = CoveringOutput !(Object River.RiverOutputV1)
      | ReleasedByOutputRemoval
-     deriving (Eq, Show)
 
    data WindowSizingMode
-     = WindowUnsettled
-         { unsettledObserved :: !(Maybe Size)
-         , unsettledProposal :: !(Maybe PendingProposal)
-         }
-     | WindowSettled
-         { settledAccepted :: !Size
-         , settledCommitted :: !Size
-         , settledProposal :: !(Maybe PendingProposal)
-         }
-     | WindowFullscreen
-         { fullscreenServer :: !FullscreenServerState
-         , fullscreenObserved :: !(Maybe Size)
-         }
-     deriving (Eq, Show)
+     = WindowUnsettled !(Maybe PendingProposal)
+     | WindowSettled !SettledSize !(Maybe PendingProposal)
+     | WindowFullscreen !FullscreenServerState
    ```
    - `WindowUnsettled`: never shown or focused. Transitions to `WindowSettled`
-     when `riverWindowDimensionsRevision > pendingSentAtRev` with a valid
-     `RiverSize`.
+     when `riverWindowDimensionsRevision > pendingSentAtRevision`. An unsettled
+     window stores no observed size, because nothing reads one before it settles.
    - `WindowSettled`: shown and focus-eligible when placed, even while
-     `settledProposal` is `Just _` (using `settledCommitted` at the target
+     its next proposal is pending (using `settledCommitted` at the target
      placement, clipped under `Crop`).
-   - `WindowFullscreen`: structurally carries no windowed `settledAccepted` or
-     `PendingProposal`. If `CoveringOutput o` loses `o` from `RiverInventory`,
-     `liveStates` transitions to `ReleasedByOutputRemoval` (river exited
+   - `WindowFullscreen`: carries no `SettledSize` or `PendingProposal`. If
+     `CoveringOutput o` loses `o` from `RiverInventory`, `liveStates` transitions to `ReleasedByOutputRemoval` (river exited
      fullscreen with the output, while the client still believes it is
      fullscreen). Exiting fullscreen transitions back to `WindowUnsettled` and
      proposes the target tile or float in the same manage sequence.
 
 3. **Rendered visibility vs. sticky compositor cache (`RenderedVisibility` and
    `WindowServerCache`):**
-   Today `appliedRect :: Maybe Rect` both caches `setNodePosition` deltas and
-   decides which windows appear in `reconciledBoxes` (used to start pointer
-   ops), relying on `Hidden` and `Covering` clearing `appliedRect = Nothing`
-   while leaving `appliedClip`, `appliedColor`, and `appliedBorderWidth` intact
-   because river retains those properties across `hide` and `fullscreen`.
-   Separating rendered visibility from cached server properties makes both
-   invariants explicit:
+   River retains the tiled edges, clip box, and borders across `hide` and
+   `fullscreen`, so they are cached apart from what the last render showed:
    ```haskell
    data RenderedVisibility
      = NeverRendered
      | RenderedHidden
      | RenderedFullscreen
      | RenderedWindowed !Rect
-     deriving (Eq, Show)
 
    data WindowServerCache = WindowServerCache
      { cachedTiledEdges :: !River.RiverWindowV1EdgesFlags
      , cachedClip :: !(Maybe Size)
      , cachedBorders :: !(Maybe (Int32, BorderColor))
      }
-     deriving (Eq, Show)
    ```
-   `reconciledBoxes` then matches directly on `RenderedWindowed rect` (clamped
-   by `cachedClip`), and focus eligibility checks whether `RenderedVisibility`
-   is `RenderedWindowed _` (with `WindowSettled`) or `RenderedFullscreen` (with
-   `WindowFullscreen (CoveringOutput _)`).
+   `reconciledBoxes`, which pointer ops start from, reads the rectangle of
+   `RenderedWindowed`, clamped by `cachedClip`. A shown placement is
+   focus-eligible when the last render showed the window in either form and its
+   sizing is `WindowSettled`, or `WindowFullscreen (CoveringOutput _)` for a
+   `Fullscreen` placement. The two are not matched pairwise: a tile that enters
+   fullscreen is still `RenderedWindowed` during that manage sequence, and
+   requiring `RenderedFullscreen` would send `clear_focus`.
 
 4. **Interactive resize notice (`ResizeNoticeState`):**
    ```haskell
    data ResizeNoticeState = ResizeIdle | ResizeInformed
-     deriving (Eq, Ord, Show)
    ```
    Emits `inform_resize_start` before the first proposal under `Resizing`, and
    `inform_resize_end` on the manage sequence that leaves `Resizing`.
 
 ### Per-seat sub-machines
 
-`SeatApplied` decomposes into keyboard focus arbitration and river's active
-pointer operation:
+`SeatApplied` holds the seat handle, the focus revision its focus was sent at,
+and two state machines for keyboard focus and river's active pointer op:
 
 ```haskell
 data LayerFocusClaim = RespectingLayer | ReclaimedNonExclusive
-  deriving (Eq, Ord, Show)
 
 data SeatFocusState
-  = FocusUnsent !Integer
-  | FocusSynchronized
-      { focusEpoch :: !Integer
-      , focusTarget :: !(Maybe WindowId)
-      , focusLayerClaim :: !LayerFocusClaim
-      }
-  deriving (Eq, Ord, Show)
+  = FocusUnsent
+  | FocusSynchronized !(Maybe WindowId) !LayerFocusClaim
 
-data SeatOpState
-  = SeatOpIdle
-  | SeatOpRunning !OpId
-  deriving (Eq, Ord, Show)
+data SeatOpState = SeatOpIdle | SeatOpRunning !OpId
 ```
 
 - Any change to `riverSeatFocusRevision` (layer-shell focus events or
-  `session_unlocked`) resets `SeatFocusState` to `FocusUnsent newRev`, forcing
-  the next allowed manage sequence to re-establish focus.
-- Replacing `SeatOpRunning old` with `Just new` (`old /= new`) transitions
-  `SeatOpRunning old --[endPointerOp]--> SeatOpIdle` in manage sequence $n$,
-  sets `opPending = True` (`RenderOutcome True` -> `manage_dirty`) in render
-  sequence $n$, and transitions
-  `SeatOpIdle --[startPointerOp]--> SeatOpRunning new` in manage sequence
-  $n + 1$ (M2-D07).
+  `session_unlocked`) makes `appliedFocusOf` return `Nothing`. The next manage
+  sequence then starts from `FocusUnsent` and, if allowed, sends the focus
+  again.
+- Replacing `SeatOpRunning old` with `SeatOpRunning new` takes two sequences
+  (M2-D07). Manage sequence $n$ sends `op_end` and moves to `SeatOpIdle`.
+  Render sequence $n$ sets `opPending`, which requests another manage sequence.
+  Manage sequence $n + 1$ sends `op_start_pointer` and moves to
+  `SeatOpRunning new`.
 
 ## Inspectable phase plans ([#196](https://github.com/chiro/seki/issues/196))
 
@@ -398,7 +372,7 @@ bisimilar normal form before inserting into the `visited :: Set WorldState`
 table:
 
 - Window dimension revisions normalize per window to `0` when no proposal is
-  pending, or `(0, 1)` depending on whether `currentRev > pendingSentAtRev`.
+  pending, or `(0, 1)` depending on whether `currentRev > pendingSentAtRevision`.
 - Seat focus revisions normalize to `0` when `SeatFocusState` matches the seat's
   current revision, or `(0, 1)` when stale.
 - Active `OpId` values renumber densely (`0`, `1`) in order of appearance across
@@ -471,7 +445,7 @@ for two upcoming areas without expanding initial scope:
    with regression traces in `ReconcileTraceTest` / `PolicyTest`.
 2. **Introduce `PhaseOp phase` and `inspectPhaseM` in `Seki.Run.Phase` ([#196](https://github.com/chiro/seki/issues/196))**,
    keeping `ci/check-phase-types.sh` and wire output unchanged.
-3. **Refactor `ReconcileState` (`Applied`, `SeatApplied`) into explicit sum types ([#197](https://github.com/chiro/seki/issues/197))**
-   verified by existing trace and pure-latency suites.
+3. **Refactor `ReconcileState` (`Applied`, `SeatApplied`) into explicit sum types ([#197](https://github.com/chiro/seki/issues/197))**,
+   done, verified by existing trace and pure-latency suites.
 4. **Add `AbstractRiverModel` and the BFS/SCC finite-state model checker to `seki-test` ([#198](https://github.com/chiro/seki/issues/198))**,
    validating failure reporting against planted protocol/convergence bugs.
