@@ -73,6 +73,7 @@ tests =
     , testCase "a restart that passes its check sends stop after manage_finish and destroy on finished" testRestartStops
     , testCase "exitSession sends exit_session after manage_finish, even after a restart in the same action" testExitSession
     , testCase "a restore keeps saved windows in their tile and places the rest by the manage hook" testRestoreTrace
+    , testCase "M2-D08: a render sequence before the first manage sequence changes no surviving window and asks for a manage sequence" testRenderBeforeRestore
     , pointerProperty
     ]
  where
@@ -1165,3 +1166,51 @@ testRestoreTrace = withRuntimePair $ \target peer -> do
   readIORef logged >>= (@?= ["restore: 2 saved windows are gone"])
   again <- readRestoreState policy
   map savedStack (savedWorkspaces again) @?= [Just (Stack (key "m1") [] [key "m2"]), Just (Stack (key "new") [] [])]
+
+{- | River enumerates two saved windows, then delivers the render sequence its
+last manager left pending. The restore still runs at the first manage
+sequence, and the render after it hides the window under the Full tile, which
+river has not been told yet.
+-}
+testRenderBeforeRestore :: Assertion
+testRenderBeforeRestore = withRuntimePair $ \target peer -> do
+  front <- requireObjectId 0xff0000f0
+  behind <- requireObjectId 0xff0000f1
+  output <- requireObjectId 0xff0000f2
+  let key = WindowKey . Text.pack
+      saved = RestoreState [SavedWorkspace 1 Nothing (show Full) (Just (Stack (key "front") [] [key "behind"]))] [] Set.empty Set.empty []
+      config = PolicyConfig [] [] Full [1 :: Int] [] defaultSceneStyle (\_ -> pure ()) idHook (pure ()) [] (Just saved) (const (pure (Right ()))) (\_ -> pure ())
+  done <- runMock $ flip onException (closeTransport peer) $ do
+    reader <- newFrameReader
+    (manager, _, layerShell) <- handshake reader peer
+    sendFrames peer [event manager 6 (putNewId front), event manager 6 (putNewId behind), event manager 7 (putNewId output)]
+    nodes <- mapM (\w -> receiveNewIdRequest reader peer w (Opcode 2)) [front, behind]
+    ls <- receiveLayerShellOutputRequest reader peer layerShell output
+    sendFrames
+      peer
+      [ event front 17 (putString "front")
+      , event behind 17 (putString "behind")
+      , event output 2 (putInt 0 >> putInt 0)
+      , event output 3 (putInt 200 >> putInt 100)
+      , event ls 0 (putInt 0 >> putInt 0 >> putInt 200 >> putInt 100)
+      , event manager 3 (pure ())
+      ]
+    early <- readUntil reader peer manager 4
+    [(rawFrameSender f, rawFrameOpcode f) | f <- early] @?= []
+    sendFrames peer [event manager 2 (pure ())]
+    first <- readUntil reader peer manager 2
+    requests manager 3 first @?= [mempty]
+    fullTile <- encodedPayload (putInt 196 >> putInt 96)
+    requests front 3 first @?= [fullTile]
+    requests behind 3 first @?= []
+    sendFrames peer [event front 2 (putInt 196 >> putInt 96), event manager 3 (pure ())]
+    render <- readUntil reader peer manager 4
+    [rawFrameSender f | f <- render, rawFrameSender f `elem` nodes, rawFrameOpcode f == Opcode 2] @?= reverse nodes
+    (requests front 5 render, requests front 4 render) @?= ([mempty], [])
+    (requests behind 5 render, requests behind 4 render) @?= ([], [mempty])
+    closeTransport peer
+  policy <- expectRight =<< newPolicy config
+  session <- expectRight =<< openRiverSessionAt target defaultObjectLimit (policyRuntimeHandlers policy)
+  result <- runRiverSession session
+  expectMockSuccess done
+  result @?= Right RiverEnded

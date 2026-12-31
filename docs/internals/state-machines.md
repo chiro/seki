@@ -37,31 +37,32 @@ A running session's lifecycle is currently split across four state holders:
 2. `Lifecycle` in [`Runtime.hs`](../../src/Seki/Run/Runtime.hs) (`Managing`,
    `Stopping`, `Finished Bool`).
 3. Initialization and restart fields in `PolicyState`
-   ([`Policy.hs`](../../src/Seki/Run/Policy.hs)): `stateRevision` starting at
-   `0`, an empty placeholder `stateScene`, `statePendingRestore`,
+   ([`Policy.hs`](../../src/Seki/Run/Policy.hs)): `stateLifecycle`,
    `statePendingStartup`, and transient `ManageFollowUp`.
 4. `ExternalIngress` in [`External.hs`](../../src/Seki/Run/External.hs): an
    `open` flag plus a 256-slot FIFO drained in batches of at most 32 inputs per
    manage sequence.
 
-Examining the product of these four machines surfaced two concrete seam bugs on
-`main`:
+Examining the product of these four machines surfaced two concrete seam bugs.
+The first is fixed:
 
 ### 1. `render_start` before the first `manage_start` ([#194](https://github.com/chiro/seki/issues/194))
 
 River keeps one sequence state across window-manager connections, so a new
 manager that binds while its predecessor's render sequence was pending can
 receive `render_start` before its first `manage_start` (M2-D08). `Sequence.hs`
-allows `AwaitingInitialManage -> Rendering`, but `PolicyState` has no
-corresponding pre-first-manage state: `statePendingRestore` and queued creation
-events have not run yet, and `stateScene` holds an empty `DesiredScene`.
+allows `AwaitingInitialManage -> Rendering`, but `PolicyState` had no
+corresponding pre-first-manage state: the saved state and queued creation
+events had not run yet, and the scene was an empty `DesiredScene`.
 
-If river has already enumerated surviving windows into `RiverInventory` when
-that early `render_start` arrives, `prepareRenderPlan` runs `reconcileRender`
-against the empty `DesiredScene`, classifies every enumerated window as
-`Hidden`, emits `river_window_v1.hide` for each one, records
-`appliedShown = Just False` in `stateReconcile`, and returns
-`RenderOutcome False` (sending no `manage_dirty`).
+If river had already enumerated surviving windows into `RiverInventory` when
+that early `render_start` arrived, `prepareRenderPlan` ran `reconcileRender`
+against the empty `DesiredScene`, classified every enumerated window as
+`Hidden`, emitted `river_window_v1.hide` for each one, recorded
+`appliedShown = Just False` in `stateReconcile`, and returned
+`RenderOutcome False` (sending no `manage_dirty`). `PolicyLifecycle` now has an
+`AwaitingFirstManage` state, in which a render does none of this and requests a
+manage sequence.
 
 ### 2. `RecordedTarget` handover bypassing `sealExternal` ([#195](https://github.com/chiro/seki/issues/195))
 
@@ -82,8 +83,8 @@ empty, so stopping a session cannot discard already-`Accepted` IPC commands.
 ### Explicit policy lifecycle
 
 Both defects disappear when `PolicyState` models its initialization and
-handover states explicitly instead of encoding them implicitly in
-`stateRevision == 0` and one-shot `ManageFollowUp` values:
+handover states explicitly. `PolicyLifecycle` exists without its `HandoverGoal`,
+which #195 adds:
 
 ```haskell
 data PolicyLifecycle i

@@ -89,7 +89,7 @@ import Seki.Run.Pointer (RiverPointerBinding (..))
 import Seki.Run.Reconcile (ReconcileState, emptyReconcileState, reconcileManage, reconcileRender, reconciledBoxes, reconciledOps)
 import Seki.Run.Restart (RestartRefusal, RestartTarget (..), describeRefusal)
 import Seki.Run.River (RiverWindowManagerHandlers (..))
-import Seki.Run.Runtime (ManageOutcome (..), PointerBindingEvent (..), RenderOutcome, RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
+import Seki.Run.Runtime (ManageOutcome (..), PointerBindingEvent (..), RenderOutcome (..), RiverRuntimeHandlers (..), RiverRuntimeSnapshot (..))
 import Seki.Run.Xkb (RiverKeyBinding (..))
 import Seki.Wire.Connection.ObjectTable (Object, objectId)
 import Seki.Wire.Types (mkObjectId, objectIdValue)
@@ -494,14 +494,16 @@ parseResizeEdges (River.RiverWindowV1EdgesFlags bits)
     (False, True) -> Right (Just farEdge)
     (False, False) -> Right Nothing
 
+{- | Before the first manage sequence no scene exists to render, so the plan
+leaves every window as river has it and asks for that manage sequence.
+-}
 prepareRenderPlan :: Policy i l -> RiverRuntimeSnapshot -> IO (RenderM RenderOutcome)
 prepareRenderPlan policy snapshot = do
-  atomicModifyIORef' (policyState policy) $ \stored ->
-    let scene = case stateLifecycle stored of
-          AwaitingFirstManage _ -> DesiredScene Map.empty [] [] [] Nothing Nothing Nothing
-          ActiveSession _ planned -> planned
-        (next, plan) = reconcileRender (policySceneStyle (policyConfig policy)) scene snapshot (stateReconcile stored)
-     in (stored{stateReconcile = next}, plan)
+  atomicModifyIORef' (policyState policy) $ \stored -> case stateLifecycle stored of
+    AwaitingFirstManage _ -> (stored, pure (RenderOutcome True))
+    ActiveSession _ scene ->
+      let (next, plan) = reconcileRender (policySceneStyle (policyConfig policy)) scene snapshot (stateReconcile stored)
+       in (stored{stateReconcile = next}, plan)
 
 readPolicyState :: Policy i l -> IO (CoreState i l)
 readPolicyState policy = stateCore <$> readIORef (policyState policy)
