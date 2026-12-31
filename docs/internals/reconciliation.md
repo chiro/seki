@@ -47,6 +47,10 @@ A window without settled dimensions remains explicitly hidden. An existing
 selection retains its last settled size while a new proposal is pending.
 This policy also applies when a previously hidden window becomes selected.
 
+A `render_start` can arrive before the first `manage_start` (M2-D08), when no
+scene exists yet. That render sends no window or backdrop request, records
+nothing, and requests a manage sequence.
+
 ## Focus follows shown windows
 
 Manage reconciliation focuses any selection already shown by a render sequence,
